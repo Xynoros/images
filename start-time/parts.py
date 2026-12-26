@@ -7,20 +7,17 @@ from pathlib import Path
 record = Path(sys.argv[1]) / "archivist/record/src"
 
 NAMES = [
-    "index taken away",
     "streams found",
     "event files listed",
     "event files read",
     "events parsed",
     "views built",
-    "views made text",
-    "view files written",
-    "index files written",
-    "names of places compared",
-    "every view read again",
-    "of the writing: directories made",
-    "of the writing: files written",
-    "of the writing: files renamed",
+    "views made right",
+    "index made right",
+    "of the index: what does not belong deleted",
+    "of both: held files read and compared",
+    "of both: files written",
+    "view files listed",
 ]
 
 
@@ -39,10 +36,11 @@ def change(file, *changes):
 
 
 change("record.rs",
-    ("        self.index.clear()?;\n", f"        {timed('index taken away', 'self.index.clear()')}?;\n"),
     ("        let streams = self.log.streams()?;\n", f"        let streams = {timed('streams found', 'self.log.streams()')}?;\n"),
     ("let Some(view) = view::build(id, events) else", f"let Some(view) = {timed('views built', 'view::build(id, events)')} else"),
-    ("        let held = self.views.all().unwrap_or_else(", f"        let before = crate::parts::memory(\"VmRSS\");\n        let held = {timed('every view read again', 'self.views.all()')}.unwrap_or_else("),
+    ("let path = self.views.save_if_changed(id, &view)?;", f"let path = {timed('views made right', 'self.views.save_if_changed(id, &view)')}?;"),
+    ("in self.index.rebuild(&held)? {", f"in {timed('index made right', 'self.index.rebuild(&held)')}? {{"),
+    ("        let files = self.views.files().unwrap_or_else(", f"        let before = crate::parts::memory(\"VmRSS\");\n        let files = {timed('view files listed', 'self.views.files()')}.unwrap_or_else("),
     ("                rebuilt.reaped.push(path);\n            }\n        }\n        Ok(rebuilt)\n", "                rebuilt.reaped.push(path);\n            }\n        }\n        crate::parts::say(before);\n        Ok(rebuilt)\n"),
 )
 change("log.rs",
@@ -50,16 +48,22 @@ change("log.rs",
     ("        let held = match std::fs::read(path) {\n            Ok(held) => held,\n            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),", f"        let held = match {timed('event files read', 'std::fs::read(path)')} {{\n            Ok(held) => held,\n            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),"),
     ("            match event_in(line) {\n                Some(event) => into.events.push(event),", f"            match {timed('events parsed', 'event_in(line)')} {{\n                Some(event) => into.events.push(event),"),
 )
-change("view.rs",
-    ("        write_whole(&self.path(resource_id)?, &indented(view))\n", f"        let path = self.path(resource_id)?;\n        let text = {timed('views made text', 'indented(view)')};\n        {timed('view files written', 'write_whole(&path, &text)')}\n"),
-)
 change("index.rs",
-    ("        write_whole(&self.path(place), &indented(&entry))?;\n        self.remember(place, ways);\n", f"        {timed('index files written', 'write_whole(&self.path(place), &indented(&entry))')}?;\n        {timed('names of places compared', 'self.remember(place, ways)')};\n"),
+    ("        sweep(\n            &self.dir,\n            &held.keys().map(|place| self.path(place)).collect(),\n        )?;\n", f"        {timed('of the index: what does not belong deleted', 'sweep(&self.dir, &held.keys().map(|place| self.path(place)).collect())')}?;\n"),
 )
 change("lib.rs",
-    ("        std::fs::create_dir_all(parent).map_err(|e| failed(\"cannot create\", parent, e))?;\n", f"        {timed('of the writing: directories made', 'std::fs::create_dir_all(parent)')}.map_err(|e| failed(\"cannot create\", parent, e))?;\n"),
-    ("    std::fs::write(&beside, text).map_err(", f"    {timed('of the writing: files written', 'std::fs::write(&beside, text)')}.map_err("),
-    ("    std::fs::rename(&beside, path).map_err(", f"    {timed('of the writing: files renamed', 'std::fs::rename(&beside, path)')}.map_err("),
+    ("""    let same_size = std::fs::symlink_metadata(path)
+        .is_ok_and(|held| held.is_file() && held.len() == text.len() as u64);
+    if same_size && std::fs::read(path).is_ok_and(|held| held == text.as_bytes()) {
+        return Ok(());
+    }
+    write_whole(path, text)
+""", f"""    let same = {timed('of both: held files read and compared', '{ let same_size = std::fs::symlink_metadata(path).is_ok_and(|held| held.is_file() && held.len() == text.len() as u64); same_size && std::fs::read(path).is_ok_and(|held| held == text.as_bytes()) }')};
+    if same {{
+        return Ok(());
+    }}
+    {timed('of both: files written', 'write_whole(path, text)')}
+"""),
 )
 library = record / "lib.rs"
 library.write_text(library.read_text() + """
@@ -93,7 +97,7 @@ pub mod parts {
         println!("{}", serde_json::json!({
             "message": "Parts of the rebuild",
             "seconds": seconds,
-            "megabytes": { "before every view is read again": before, "at most": memory("VmHWM") },
+            "megabytes": { "before the views are listed": before, "at most": memory("VmHWM") },
         }));
     }
 }
