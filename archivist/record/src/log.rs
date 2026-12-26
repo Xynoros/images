@@ -824,6 +824,7 @@ mod tests {
     use super::{EVENTS_PER_FILE, Log, NotAppended, StreamName};
     use crate::Object;
     use crate::agents::a_text_made_by;
+    use crate::ahead::READ_AT_ONCE;
     use crate::record::Record;
     use crate::traced::{self, Seen};
     use serde_json::{Value, json};
@@ -1582,6 +1583,101 @@ mod tests {
         }
         let nowhere = Log::new(&a_place()).misplaced();
         assert_eq!(nowhere.expect("there is nothing to look through"), None);
+    }
+
+    /// The directories of so many resources' streams below `root`, each with a
+    /// file in it and none in the first shard of another.
+    fn streams_apart(root: &Path, count: usize) -> Vec<PathBuf> {
+        let log = Log::new(root);
+        let mut firsts = BTreeSet::new();
+        let dirs = (0..).map(|n| log.stream_dir(&of(&format!("text-{n}"))));
+        let apart = dirs.filter(|dir| firsts.insert(dir.ancestors().nth(2).map(Path::to_path_buf)));
+        let streams: Vec<PathBuf> = apart.take(count).collect();
+        for dir in &streams {
+            std::fs::create_dir_all(dir).expect("the stream's directory is made");
+            std::fs::write(dir.join(archivist_layout_event_file_name(1)), lines(1..=1))
+                .expect("its file is written");
+        }
+        streams
+    }
+
+    #[test]
+    fn a_misplaced_event_file_is_found_wherever_it_is_among_many_streams() {
+        let root = a_place();
+        let streams = streams_apart(&root, 3 * READ_AT_ONCE + 1);
+        let log = Log::new(&root);
+        let found = || log.misplaced().expect("the tree is looked through");
+        let nowhere = found();
+        let misplaced: Vec<PathBuf> = streams
+            .iter()
+            .map(|stream| {
+                let below = stream.join("below");
+                std::fs::create_dir(&below).expect("the directory is made");
+                below.join(archivist_layout_event_file_name(1))
+            })
+            .collect();
+        let named: Vec<Option<String>> = misplaced
+            .iter()
+            .map(|file| {
+                std::fs::write(file, "").expect("the file is written");
+                let named = found();
+                std::fs::remove_file(file).expect("the file is removed");
+                named
+            })
+            .collect();
+        for file in &misplaced {
+            std::fs::write(file, "").expect("the file is written");
+        }
+        let one_of_them = found();
+        std::fs::remove_dir_all(&root).expect("the test's directory is removed");
+
+        assert_eq!(nowhere, None);
+        let within = |file: &PathBuf| {
+            let within = file.strip_prefix(&root).expect("it is below the root");
+            Some(within.display().to_string())
+        };
+        let expected: Vec<Option<String>> = misplaced.iter().map(within).collect();
+        assert_eq!(named, expected);
+        assert!(expected.contains(&one_of_them), "{one_of_them:?}");
+    }
+
+    /// What is in one that is no stream's cannot be told, and might be events.
+    #[test]
+    fn a_directory_that_cannot_be_listed_ends_the_search_unless_it_is_a_streams() {
+        let test =
+            "log::tests::a_directory_that_cannot_be_listed_ends_the_search_unless_it_is_a_streams";
+        let root = a_place();
+        let streams = streams_apart(&root, 2 * READ_AT_ONCE);
+        let stream = &streams[READ_AT_ONCE + 7];
+        let shard = stream.parent().expect("it is in a shard");
+        for (unlisted, said) in [
+            (stream.as_path(), "looked through: None".to_owned()),
+            (shard, format!("cannot list {}", shard.display())),
+        ] {
+            let failing = [
+                "strace",
+                "-f",
+                "-qq",
+                "-o",
+                "/dev/null",
+                "-P",
+                unlisted.to_str().expect("a path of letters"),
+                "-e",
+                "trace=getdents64",
+                "-e",
+                "inject=getdents64:error=EIO",
+            ];
+            let Some(ran) = traced::again(test, &failing, &root) else {
+                match Log::new(&std::env::temp_dir()).misplaced() {
+                    Ok(misplaced) => println!("looked through: {misplaced:?}"),
+                    Err(error) => println!("{error}"),
+                }
+                return;
+            };
+            let printed = String::from_utf8_lossy(&ran.stdout);
+            assert!(ran.status.success() && printed.contains(&said), "{printed}");
+        }
+        std::fs::remove_dir_all(&root).expect("the test's directory is removed");
     }
 
     #[test]
