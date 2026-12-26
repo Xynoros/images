@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# build.sh OUT NAME=COMMIT[:AT_ONCE|:parts] ...: the Archivist of each commit, built for
+# build.sh OUT NAME=COMMIT[:AT_ONCE] ...: the Archivist of each commit, built for
 # release as its image is, in the toolchain's container, against the SDK's
-# crates from the bundle. Each is OUT/NAME. With AT_ONCE, its start flushes so
-# many files at once. With "parts", it times the parts of its rebuild.
+# crates from the bundle. Each is OUT/NAME. With AT_ONCE, its start reads so
+# many files at once.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT"
@@ -21,11 +21,9 @@ for built in "${@:2}"; do
   mkdir "$source"
   git archive "${commit%:*}" | tar -C "$source" -xf -
   cp -R "$ROOT/protocol" "$source/"
-  if [[ "$commit" == *:parts ]]; then
-    python3 "$ROOT/start-time/parts.py" "$source"
-  elif [[ "$commit" == *:* ]]; then
-    sed -i "s/^const FLUSHED_AT_ONCE: usize = .*;/const FLUSHED_AT_ONCE: usize = ${commit#*:};/" "$source/archivist/record/src/log.rs"
-    grep -x "const FLUSHED_AT_ONCE: usize = ${commit#*:};" "$source/archivist/record/src/log.rs"
+  if [[ "$commit" == *:* ]]; then
+    sed -i "s/^pub const READ_AT_ONCE: usize = .*;/pub const READ_AT_ONCE: usize = ${commit#*:};/" "$source/archivist/record/src/ahead.rs"
+    grep -x "pub const READ_AT_ONCE: usize = ${commit#*:};" "$source/archivist/record/src/ahead.rs"
   fi
 done
 "$RT" run --rm --volume "$work/sources:/sources:ro" --volume "$work/cargo-local:/sdk/cargo-local:ro" --volume "$out:/out" \

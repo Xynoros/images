@@ -336,6 +336,8 @@ def start(program, work, root, state, port, gateway, under=(), while_healthy=lam
             time.sleep(0.01)
     if healthy is not None:
         while_healthy()
+        status = Path(f"/proc/{process.pid}/status").read_text()
+        said["memory"] = (next(int(line.split()[1]) // 1024 for line in status.splitlines() if line.startswith("VmHWM")), {})
     # strace lets what it runs go on without it, so the Archivist is stopped, and strace ends after it.
     archivist = process.pid
     if under:
@@ -369,6 +371,7 @@ def parts(healthy, said, lines, resources):
     return {
         **{name: measured[name] for name in ("seconds", "megabytes") if name in measured},
         "healthy": round(healthy, 3),
+        "MB at most": said["memory"][0],
         "until the gateway is confirmed": round(confirmed, 3),
         "flush": round(rebuilding - confirmed, 3),
         "rebuild": round(rebuilt - rebuilding, 3),
@@ -385,6 +388,14 @@ def _found(entry, name):
             if found is not None:
                 return found
     return None
+
+
+def outcome_of(state):
+    """What a start left: every view, index entry and projection, by its place and bytes."""
+    whole = hashlib.sha256()
+    for path in sorted(path for path in state.rglob("*") if path.is_file()):
+        whole.update(f"{path.relative_to(state)}\0".encode() + path.read_bytes() + b"\0")
+    return whole.hexdigest()
 
 
 def measure(args, resources, events, gateway):
@@ -427,15 +438,24 @@ def measure(args, resources, events, gateway):
         found["starts"].append(row)
         print(json.dumps(row), flush=True)
 
-    for _ in range(args.runs):
-        for kind, (name, program) in itertools.product(args.states, args.archivist.items()):
+    outcomes = {}
+    builds = list(args.archivist.items())
+    for run in range(args.runs):
+        # Each run begins with another build, so that none is always the first.
+        turned = builds[run % len(builds):] + builds[:run % len(builds)]
+        for kind, (name, program) in itertools.product(args.states, turned):
             if kind in ("copied", "cloned"):
                 copy, wrote = fresh(kind)
                 outcome = start(program, work, copy, work / "copy-state", args.port, gateway)
                 record(name, kind, parts(*outcome, resources), wrote)
+                outcomes.setdefault(outcome_of(work / "copy-state"), set()).add(name)
+                if len(outcomes) > 1:
+                    raise SystemExit(f"The builds do not leave the same: {outcomes}")
             else:
                 {"settled": settle, "cold": forget}[kind]()
                 record(name, kind, parts(*start(program, work, root, state, args.port, gateway), resources))
+    if outcomes:
+        print(json.dumps({"each left the same": sorted(*outcomes.values())}), flush=True)
     if args.starts_alone:
         shutil.rmtree(work, ignore_errors=True)
         return found
@@ -474,42 +494,35 @@ def measure(args, resources, events, gateway):
     return found
 
 
+PARTS = (
+    ("Healthy after", lambda row: row["healthy"]),
+    ("misplaced files looked for", lambda row: row["seconds"]["misplaced files looked for"]),
+    ("signing in", lambda row: row["until the gateway is confirmed"] - row["seconds"]["misplaced files looked for"]),
+    ("the flush", lambda row: row["flush"]),
+    ("streams found", lambda row: row["seconds"]["streams found"]),
+    ("streams read, views made right", lambda row: row["seconds"]["streams read, and views made right"]),
+    ("the index walked", lambda row: row["seconds"]["the index walked"]),
+    ("index entries made right", lambda row: row["seconds"]["the index made right"] - row["seconds"]["the index walked"]),
+    ("view files listed", lambda row: row["seconds"]["view files listed"]),
+    ("after the rebuild", lambda row: row["after it"]),
+)
+
+
 def table(results):
-    """The medians, as a Markdown table."""
+    """The medians in seconds, as a Markdown table, and the most memory of any run."""
     rows = [
-        "| Resources | Events | Files | Directories | MB | State | Archivist | Healthy after, s | Flush, s | Rebuild, s | The rest, s |",
-        "|---:|---:|---:|---:|---:|---|---|---:|---:|---:|---:|",
+        "| Resources of events | State | Archivist | " + " | ".join(name for name, _ in PARTS) + " | Longest | MB at most |",
+        "|---:|---|---|" + "---:|" * (len(PARTS) + 2),
     ]
     for log in results["logs"]:
-        for kind, name in dict.fromkeys((row["state"], row["archivist"]) for row in log["starts"]):
+        for kind, name in sorted(dict.fromkeys((row["state"], row["archivist"]) for row in log["starts"]), key=lambda one: one[0]):
             starts = [row for row in log["starts"] if (row["state"], row["archivist"]) == (kind, name)]
-            middle = {key: statistics.median(row[key] for row in starts) for key in ("healthy", "flush", "rebuild")}
-            rest = middle["healthy"] - middle["flush"] - middle["rebuild"]
-            most = max(row["healthy"] for row in starts)
             rows.append(
-                f"| {log['resources']:,} | {log['events']:,} | {log['files']:,} | {log['directories']:,} | {log['megabytes']:,} | {kind} | {name} "
-                f"| {middle['healthy']:.2f} (most {most:.2f}) | {middle['flush']:.2f} | {middle['rebuild']:.2f} | {rest:.2f} |"
+                f"| {log['resources']:,} of {log['events'] // log['resources']:,} | {kind} | {name} | "
+                + " | ".join(f"{statistics.median(part(row) for row in starts):.2f}" for _, part in PARTS)
+                + f" | {max(row['healthy'] for row in starts):.2f} | {max(row['MB at most'] for row in starts):,} |"
             )
-    return "\n".join(rows + parts_table(results))
-
-
-def parts_table(results):
-    """The medians of the rebuild's parts, as another Markdown table, where they were timed."""
-    columns = {}
-    for log in results["logs"]:
-        for row in log["starts"]:
-            if "seconds" in row:
-                shown = {**row["seconds"], "the rebuild": row["rebuild"], **{f"MB {name}": much for name, much in row["megabytes"].items()}}
-                columns.setdefault(f"{log['resources']:,} of {log['events'] // log['resources']}, {row['state']}", []).append(shown)
-    if not columns:
-        return []
-    names = list(next(iter(columns.values()))[0])
-    return [
-        "",
-        "| Seconds | " + " | ".join(columns) + " |",
-        "|---|" + "---:|" * len(columns),
-        *(f"| {name} | " + " | ".join(f"{statistics.median(row[name] for row in rows):,.2f}" for rows in columns.values()) + " |" for name in names),
-    ]
+    return "\n".join(rows)
 
 
 def main():

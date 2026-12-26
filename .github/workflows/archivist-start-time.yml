@@ -12,9 +12,11 @@ permissions:
   contents: read
 
 env:
-  # A rebuild that writes only what has changed, and on top of it the lists answered from memory.
-  VIEWS: d07f66b7
-  MEMORY: 900edc06
+  # images#237, with a clock; on top of it the streams, views and index entries read
+  # several at once; and on top of that the directories, too.
+  NOW: f231dbf7
+  FILES: 70fb1d7a
+  DIRECTORIES: 242a73dd
 
 concurrency:
   group: archivist-start-time
@@ -47,7 +49,7 @@ jobs:
       - name: Build the Archivist
         env:
           SDK_ARTIFACTS: ${{ runner.temp }}/sdk-artifacts
-        run: start-time/build.sh "$RUNNER_TEMP/built" "views=$VIEWS" "memory=$MEMORY"
+        run: start-time/build.sh "$RUNNER_TEMP/built" "now=$NOW" "8=$FILES:8" "32=$FILES:32" "64=$FILES:64" "32-and-directories=$DIRECTORIES:32"
       - uses: actions/upload-artifact@v7
         with:
           name: archivist-for-start-time
@@ -63,18 +65,27 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: the lists
-            asks: --log 10000x5 --log 50000x5
-          - name: the lists, every file in one directory
-            asks: --together --log 10000x5 --log 50000x5
-          - name: the lists, resources with many annotations
-            asks: --log 100x2500 --log 5x50000
-          # Without the build that reads every view: it would take more memory than the machine has.
-          - name: the lists, 100,000 resources
-            asks: --log 100000x5
-            builds: memory
-          - name: the start
-            logs: --log 10000x5 --log 50000x5
+          - name: the runner's disk
+            asks: --log 10000x5 --log 50000x5 --states settled,cold,copied --runs 3
+          - name: the runner's disk, 100,000 resources
+            asks: --log 100000x5 --states settled,cold,copied --runs 3
+          - name: an ordinary file system
+            disk: ordinary
+            asks: --log 10000x5 --log 50000x5 --states settled,cold,copied --runs 3
+          - name: long histories
+            asks: --log 1000x250 --log 100x2500 --log 5x50000 --states settled,cold --runs 3
+          - name: a slower disk
+            disk: slower
+            asks: --log 10000x5 --states settled,cold,copied --runs 3
+          - name: a slower disk, 50,000 resources
+            disk: slower
+            asks: --log 50000x5 --states cold --runs 2
+          - name: a folder served by one thread
+            folder: one
+            asks: --log 10000x5 --states settled,cold,copied --runs 3
+          - name: a folder served by several threads
+            folder: several
+            asks: --log 10000x5 --states settled,cold,copied --runs 3
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/download-artifact@v8
@@ -82,8 +93,11 @@ jobs:
           name: archivist-for-start-time
           path: ${{ runner.temp }}/built
       - name: Make the file system
-        if: matrix.ext4
-        run: start-time/file-system.sh "$RUNNER_TEMP/start-time" 0
+        if: matrix.disk
+        run: start-time/file-system.sh "$RUNNER_TEMP/start-time" "${{ matrix.disk == 'slower' && 5 || 0 }}"
+      - name: Serve the folder
+        if: matrix.folder
+        run: start-time/shared-folder.sh "$RUNNER_TEMP/start-time" ${{ matrix.folder }}
       - name: What the machine and its disk are
         run: |
           mkdir -p "$RUNNER_TEMP/start-time"
@@ -94,23 +108,13 @@ jobs:
           lsblk -o NAME,TYPE,SIZE,FSTYPE,MOUNTPOINTS,MODEL,VENDOR,ROTA,SCHED
           grep -H . /sys/block/*/queue/write_cache /sys/block/*/queue/fua || true
           sysctl vm.dirty_background_ratio vm.dirty_ratio vm.dirty_expire_centisecs vm.dirty_writeback_centisecs
-      - name: Ask for the lists
-        if: matrix.asks
-        env:
-          BUILT: ${{ runner.temp }}/built
-        run: |
-          chmod +x "$BUILT"/*
-          for name in ${{ matrix.builds || 'views memory' }}; do builds+=(--archivist "$name=$BUILT/$name"); done
-          python3 start-time/listing.py "${builds[@]}" ${{ matrix.asks }} --runs 3 --work "$RUNNER_TEMP/start-time" | tee "$RUNNER_TEMP/said.txt"
-          { echo "### ${{ matrix.name }}"; echo; grep '^|' "$RUNNER_TEMP/said.txt"; } >> "$GITHUB_STEP_SUMMARY"
       - name: Measure
-        if: matrix.logs
         env:
           BUILT: ${{ runner.temp }}/built
         run: |
           chmod +x "$BUILT"/*
-          for name in views memory; do builds+=(--archivist "$name=$BUILT/$name"); done
-          python3 start-time/measure.py --starts-alone "${builds[@]}" ${{ matrix.logs }} --states settled,cold,copied --runs 3 \
+          for name in now 8 32 64 32-and-directories; do builds+=(--archivist "$name=$BUILT/$name"); done
+          python3 start-time/measure.py --starts-alone "${builds[@]}" ${{ matrix.asks }} \
             --out "$RUNNER_TEMP/results.json" --work "$RUNNER_TEMP/start-time" | tee "$RUNNER_TEMP/said.txt"
           { echo "### ${{ matrix.name }}"; echo; grep '^|' "$RUNNER_TEMP/said.txt"; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
