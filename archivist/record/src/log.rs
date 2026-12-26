@@ -1,5 +1,6 @@
 //! The event log: a stream of files for each resource, one for the
-//! vocabulary and one for each principal, each line a stored event.
+//! vocabulary, one for each principal and one for each conversation, each line
+//! a stored event.
 
 use crate::shard::{hashed, shard_path};
 use crate::{Object, RecordError, disk, failed};
@@ -13,10 +14,11 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use xynolog::service_tables;
 use xynolog::service_texts::{
-    archivist_layout_event_file_name, archivist_layout_streams_principal_path,
+    archivist_layout_chosen_files_given_text_path, archivist_layout_event_file_name,
+    archivist_layout_streams_conversation_path, archivist_layout_streams_principal_path,
     archivist_layout_streams_resource_path, archivist_messages_logged_not_an_event_fields_what,
 };
-use xynolog::types::{ArchivistLayout, PrincipalDid, ResourceId};
+use xynolog::types::{ArchivistLayout, ConversationId, PrincipalDid, ResourceId};
 use xynolog_core::spec::spec;
 use xynolog_core::streams::StreamName;
 
@@ -47,8 +49,9 @@ pub struct Appended {
     /// The stored events: each as given, then its id, timestamp and sequence
     /// number.
     pub events: Vec<Object>,
-    /// What is to be staged: the stream's directory when it is new, and the
-    /// files appended to.
+    /// What is to be staged: the stream's directory when it is new, unless it
+    /// is a conversation's, and the files appended to. A conversation's holds
+    /// its messages' files too, and one may be half written.
     pub changed: Vec<PathBuf>,
 }
 
@@ -179,10 +182,22 @@ pub fn event_in(line: &[u8]) -> Option<Object> {
     let Ok(Value::Object(event)) = serde_json::from_slice(line) else {
         return None;
     };
+    is_whole(&event).then_some(event)
+}
+
+fn is_whole(event: &Object) -> bool {
     STATED
         .iter()
         .all(|(member, shape)| event.get(*member).is_some_and(|said| shape.is_valid(said)))
-        .then_some(event)
+}
+
+/// Whether an event written as `line` can be read again: as a line of the log,
+/// and within the page of events that a reader of its stream is answered with,
+/// which has it two levels deeper.
+fn is_read_again(line: &[u8]) -> bool {
+    let page = [&b"{\"events\":["[..], line, b"]}"].concat();
+    serde_json::from_slice::<Value>(&page)
+        .is_ok_and(|page| page["events"][0].as_object().is_some_and(is_whole))
 }
 
 /// The number of the event file named `name`: its digits, when the layout
@@ -237,8 +252,8 @@ impl Log {
         }
     }
 
-    /// A stream's directory: a resource's is filed by the shard of its id,
-    /// and a principal's by its DID's.
+    /// A stream's directory: a resource's and a conversation's are filed by
+    /// the shard of its id, and a principal's by its DID's.
     pub fn stream_dir(&self, stream: &StreamName) -> PathBuf {
         self.root.join(match stream {
             StreamName::Resource(id) => archivist_layout_streams_resource_path(&shard_path(id), id),
@@ -246,11 +261,14 @@ impl Log {
             StreamName::Principal(did) => {
                 archivist_layout_streams_principal_path(&shard_path(did), &hashed(did))
             }
+            StreamName::Conversation(id) => {
+                archivist_layout_streams_conversation_path(&shard_path(id), id)
+            }
         })
     }
 
-    /// Where the shards of the resources' streams are, or the principals',
-    /// from the path of one with neither a shard nor a name.
+    /// Where the shards of the resources' streams are, or the principals' or
+    /// the conversations', from the path of one with neither a shard nor a name.
     fn shards(&self, path: String) -> PathBuf {
         self.root.join(path).components().collect()
     }
@@ -261,6 +279,15 @@ impl Log {
 
     fn principals(&self) -> PathBuf {
         self.shards(archivist_layout_streams_principal_path("", ""))
+    }
+
+    fn conversations(&self) -> PathBuf {
+        self.shards(archivist_layout_streams_conversation_path("", ""))
+    }
+
+    /// Where the texts given to models are, beside the conversations' shards.
+    fn given_texts(&self) -> PathBuf {
+        self.shards(archivist_layout_chosen_files_given_text_path(""))
     }
 
     /// The files of the stream in `dir`, by number.
@@ -328,7 +355,8 @@ impl Log {
 
     /// The directories two shards below `base`, where streams would be. One
     /// that is no shard is noted, and not looked in.
-    fn sharded(base: &Path, notes: &mut Vec<String>) -> Result<Vec<PathBuf>, RecordError> {
+    fn sharded(&self, base: &Path, notes: &mut Vec<String>) -> Result<Vec<PathBuf>, RecordError> {
+        let given_texts = self.given_texts();
         let dirs = |dir: &Path| -> Result<Vec<(String, PathBuf)>, RecordError> {
             let mut found = Vec::new();
             for entry in listed(dir)? {
@@ -349,7 +377,8 @@ impl Log {
             |dir: &Path| -> Result<Vec<PathBuf>, RecordError> {
                 let (shards, others): (Vec<_>, Vec<_>) =
                     dirs(dir)?.into_iter().partition(|(name, _)| is_shard(name));
-                notes.extend(others.iter().map(|(_, other)| {
+                let others = others.iter().filter(|(_, other)| *other != given_texts);
+                notes.extend(others.map(|(_, other)| {
                     format!("{} is not a shard of the event log", other.display())
                 }));
                 Ok(shards.into_iter().map(|(_, shard)| shard).collect())
@@ -369,6 +398,12 @@ impl Log {
         Some(StreamName::Resource(id)).filter(|stream| self.stream_dir(stream) == dir)
     }
 
+    /// The conversation whose stream's directory `dir` is, by the name it has.
+    fn conversation_at(&self, dir: &Path) -> Option<StreamName> {
+        let id = ConversationId::new(dir.file_name()?.to_str()?).ok()?;
+        Some(StreamName::Conversation(id)).filter(|stream| self.stream_dir(stream) == dir)
+    }
+
     /// The principal whose stream's directory `dir` is, by the first event in
     /// it: its name is a hash, which says nobody's DID.
     fn principal_at(&self, dir: &Path) -> Result<Option<StreamName>, RecordError> {
@@ -380,7 +415,8 @@ impl Log {
     }
 
     /// Every stream of the log: the vocabulary's, whether or not it is
-    /// begun, and that of each resource and each principal that has one.
+    /// begun, and that of each resource, principal and conversation that has
+    /// one.
     pub fn streams(&self) -> Result<Streams, RecordError> {
         let mut streams = Streams {
             names: vec![StreamName::Vocabulary],
@@ -388,13 +424,19 @@ impl Log {
             unread: Vec::new(),
         };
         let none = |dir: &Path| format!("{} is not a stream of the event log", dir.display());
-        for dir in Log::sharded(&self.resources(), &mut streams.notes)? {
+        for dir in self.sharded(&self.resources(), &mut streams.notes)? {
             match self.resource_at(&dir) {
                 Some(stream) => streams.names.push(stream),
                 None => streams.notes.push(none(&dir)),
             }
         }
-        for dir in Log::sharded(&self.principals(), &mut streams.notes)? {
+        for dir in self.sharded(&self.conversations(), &mut streams.notes)? {
+            match self.conversation_at(&dir) {
+                Some(stream) => streams.names.push(stream),
+                None => streams.notes.push(none(&dir)),
+            }
+        }
+        for dir in self.sharded(&self.principals(), &mut streams.notes)? {
             match self.principal_at(&dir) {
                 Ok(Some(stream)) => streams.names.push(stream),
                 Ok(None) => streams.notes.push(none(&dir)),
@@ -404,12 +446,15 @@ impl Log {
         Ok(streams)
     }
 
-    /// Whether `dir` is where a stream is: the vocabulary's, a resource's or
-    /// a principal's. In a directory that is filed as a principal's and holds
+    /// Whether `dir` is where a stream is: the vocabulary's, a resource's, a
+    /// conversation's or a principal's. In a directory that is filed as a principal's and holds
     /// no event that can be read, nothing says that it is not one: an append
     /// that began the stream, and was cut short, leaves it so.
     fn is_a_streams(&self, dir: &Path) -> bool {
-        if dir == self.stream_dir(&StreamName::Vocabulary) || self.resource_at(dir).is_some() {
+        if dir == self.stream_dir(&StreamName::Vocabulary)
+            || self.resource_at(dir).is_some()
+            || self.conversation_at(dir).is_some()
+        {
             return true;
         }
         match self.first_event(dir) {
@@ -636,7 +681,7 @@ impl Log {
             );
             let line = serde_json::to_vec(&event).expect("a JSON object serializes");
             // One nested too deeply to be read again would be lost once written.
-            if event_in(&line).is_none() {
+            if !is_read_again(&line) {
                 let why = "the event could not be read back";
                 return Err(failed("cannot append to", &current.path, why).into());
             }
@@ -649,7 +694,8 @@ impl Log {
 
         self.write(&dir, &parts)?;
         self.positions.insert(stream.clone(), position);
-        let mut changed: Vec<PathBuf> = fresh.then_some(dir).into_iter().collect();
+        let whole = fresh && !matches!(stream, StreamName::Conversation(_));
+        let mut changed: Vec<PathBuf> = whole.then_some(dir).into_iter().collect();
         changed.extend(parts.into_iter().map(|part| part.path));
         Ok(Appended {
             events: stored,
@@ -700,8 +746,8 @@ impl Log {
     /// says why.
     pub fn flush(&self) -> Result<(), RecordError> {
         let mut streams = vec![self.stream_dir(&StreamName::Vocabulary)];
-        for base in [self.resources(), self.principals()] {
-            streams.extend(Log::sharded(&base, &mut Vec::new())?);
+        for base in [self.resources(), self.principals(), self.conversations()] {
+            streams.extend(self.sharded(&base, &mut Vec::new())?);
         }
         let mut files = Vec::new();
         let mut directories = BTreeSet::from([self.root.clone()]);
@@ -743,9 +789,10 @@ mod tests {
     use xynolog::channels::{Channel, MarkArchived, PrincipalProfiled, YieldCreated};
     use xynolog::service_tables::archivist_messages;
     use xynolog::service_texts::{
-        archivist_layout_event_file_name, archivist_messages_logged_not_an_event_fields_what,
+        archivist_layout_chosen_files_given_text_path, archivist_layout_event_file_name,
+        archivist_messages_logged_not_an_event_fields_what,
     };
-    use xynolog::types::{PrincipalDid, ResourceId};
+    use xynolog::types::{ConversationId, PrincipalDid, ResourceId};
 
     const SOMEBODY: &str = "did:web:example.org:users:somebody";
 
@@ -1074,7 +1121,12 @@ mod tests {
     fn an_append_answers_once_its_events_and_the_names_of_their_files_are_on_the_disk() {
         let test = "log::tests::an_append_answers_once_its_events_and_the_names_of_their_files_are_on_the_disk";
         let somebodys = StreamName::Principal(PrincipalDid::new(SOMEBODY).expect("a DID"));
-        let streams = [StreamName::Vocabulary, of("a-stream"), somebodys];
+        let streams = [
+            StreamName::Vocabulary,
+            of("a-stream"),
+            somebodys,
+            of_a_conversation("c-1"),
+        ];
         let root = a_place();
         std::fs::create_dir_all(&root).expect("the test's directory is made");
         let Some(seen) = traced::seen(test, &root) else {
@@ -1272,26 +1324,35 @@ mod tests {
         assert!(!begun);
     }
 
+    /// A reader of the stream is answered with a page of events, in which each
+    /// is nested two levels deeper than in the log.
     #[test]
-    fn an_event_that_could_not_be_read_back_is_refused() {
+    fn an_event_that_could_not_be_read_back_in_a_page_of_events_is_refused() {
         let root = a_place();
         let mut log = Log::new(&root);
         let stream = &of("a-stream");
-        let mut deep = an_event();
-        let nested = (0..127).fold(json!(1), |inner, _| json!([inner]));
-        deep.insert("payload".into(), json!({ "nested": nested }));
-        let refused = log.append(stream, vec![deep]).is_err();
-        let appended = log.append(stream, vec![an_event()]);
+        let nested = |levels: usize| {
+            let mut event = an_event();
+            let nested = (0..levels).fold(json!(1), |inner, _| json!([inner]));
+            event.insert("payload".into(), json!({ "nested": nested }));
+            event
+        };
+        let deepest_read = 123;
+        let refused = [deepest_read + 1, deepest_read + 3]
+            .map(|levels| log.append(stream, vec![nested(levels)]).is_err());
+        let appended = log.append(stream, vec![nested(deepest_read)]);
         let read = log.read(stream);
         std::fs::remove_dir_all(&root).expect("the test's directory is removed");
 
-        assert!(refused);
+        assert_eq!(refused, [true, true]);
         assert_eq!(
             appended.expect("it is appended").events[0]["metadata"],
             json!({ "sequenceNumber": 1 })
         );
         let read = read.expect("the stream is read");
         assert_eq!((read.events.len(), read.unread.len()), (1, 0));
+        let page = json!({ "events": read.events }).to_string();
+        serde_json::from_str::<serde_json::Value>(&page).expect("a page of it is read");
     }
 
     #[test]
@@ -1416,9 +1477,71 @@ mod tests {
 
         let rebuilt = rebuilt.expect("the views are rebuilt");
         assert_eq!(rebuilt.views, 1);
-        let failed: Vec<_> = rebuilt.failed.iter().map(|(stream, _)| stream).collect();
+        let failed: Vec<_> = rebuilt
+            .unread
+            .failed
+            .iter()
+            .map(|(stream, _)| stream)
+            .collect();
         assert_eq!(failed, ["resources/other"]);
         assert!(kept.expect("its view is read").is_some());
+    }
+
+    fn of_a_conversation(id: &str) -> StreamName {
+        StreamName::Conversation(ConversationId::new(id).expect("an id"))
+    }
+
+    /// Its directory may hold a file that is still being written.
+    #[test]
+    fn what_is_staged_of_a_new_conversation_is_its_file_and_not_its_directory() {
+        let root = a_place();
+        let mut log = Log::new(&root);
+        for (stream, is_whole) in [(of_a_conversation("c-1"), false), (of("res-1"), true)] {
+            let dir = log.stream_dir(&stream);
+            let file = dir.join(archivist_layout_event_file_name(1));
+            for (nth, begun) in [("first", true), ("second", false)] {
+                let appended = log.append(&stream, vec![an_event()]);
+                let staged = appended.expect("it is appended").changed;
+                let expected = match begun && is_whole {
+                    true => vec![dir.clone(), file.clone()],
+                    false => vec![file.clone()],
+                };
+                assert_eq!(staged, expected, "the {nth} event of {stream}");
+            }
+        }
+        std::fs::remove_dir_all(&root).expect("the test's directory is removed");
+    }
+
+    /// The texts given to models are beside the conversations' shards, and a
+    /// message is beside its conversation's events: neither is a stream.
+    #[test]
+    fn a_conversations_stream_is_listed_and_the_files_kept_with_it_are_none() {
+        let root = a_place();
+        let mut log = Log::new(&root);
+        let stream = of_a_conversation("c-1");
+        log.append(&stream, vec![an_event()])
+            .expect("it is appended");
+        let beside = |path: PathBuf| {
+            std::fs::create_dir_all(path.parent().expect("it is in a directory"))
+                .expect("the directory is made");
+            std::fs::write(path, "Hello").expect("the file is written");
+        };
+        beside(root.join(archivist_layout_chosen_files_given_text_path("ab12")));
+        beside(
+            log.stream_dir(&stream)
+                .join("167a862cf334a87ab0f9742e837dfef8"),
+        );
+        let stray = log.conversations().join("notes");
+        std::fs::create_dir(&stray).expect("a directory that is no shard is made");
+
+        let listed = log.streams();
+        let misplaced = log.misplaced();
+        std::fs::remove_dir_all(&root).expect("the test's directory is removed");
+        let listed = listed.expect("the streams are listed");
+        assert_eq!(listed.names, [StreamName::Vocabulary, stream]);
+        assert_eq!(listed.notes.len(), 1, "{:?}", listed.notes);
+        assert!(listed.notes[0].contains(&stray.display().to_string()));
+        assert_eq!(misplaced.expect("the tree is looked through"), None);
     }
 
     /// The line of an event `did` sent.
@@ -1449,12 +1572,15 @@ mod tests {
             dir.display().to_string()
         };
         let (one, other, somebodys) = (at(&of("one")), at(&of("other")), at(&of_somebody));
+        let conversation = at(&of_a_conversation("c-1"));
+        let another = at(&of_a_conversation("c-2"));
         let anothers = sent_by("did:web:example.org:users:another");
         let theirs = sent_by(SOMEBODY);
         let first = &archivist_layout_event_file_name(1);
         let second = &archivist_layout_event_file_name(2);
         for (dir, held) in [
             (&one, &anothers),
+            (&conversation, &anothers),
             (&at(&StreamName::Vocabulary), &anothers),
             (&somebodys, &theirs),
             // Begun, and its first line not written, or not whole.
@@ -1465,11 +1591,17 @@ mod tests {
             assert!(!is_misplaced(dir, second, held), "{dir}: {held}");
         }
         let shard_of_other = other.strip_suffix("/other").expect("its id is its name");
+        let shard_of_another = another.strip_suffix("/c-2").expect("its id is its name");
         let empty = String::new();
         for (dir, held) in [
             (&somebodys, &anothers),
             (&format!("{shard_of_other}/one"), &theirs),
             (&format!("{one}/one"), &empty),
+            (&format!("{shard_of_another}/c-1"), &empty),
+            (&format!("{shard_of_another}/C-2"), &empty),
+            (&".xynolog/conversations".to_owned(), &empty),
+            (&".xynolog/conversations/given".to_owned(), &empty),
+            (&".xynolog/conversations/c-1".to_owned(), &empty),
             (&format!("{}/words", at(&StreamName::Vocabulary)), &empty),
             (&".xynolog/events/__system__".to_owned(), &empty),
             (&".xynolog/events".to_owned(), &empty),

@@ -236,7 +236,7 @@ fn a_resource_whose_log_cannot_be_read_keeps_its_file_and_its_place() {
             .record()
             .rebuild()
             .expect("the rest is rebuilt");
-        assert_eq!(rebuilt.failed.len(), 1);
+        assert_eq!(rebuilt.unread.failed.len(), 1);
 
         let root = json!({ "path": "" });
         let listed = asked(&kb, BrowseDirectoryRequested::NAME, root).await;

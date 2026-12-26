@@ -19,6 +19,7 @@ struct Entry {
     entity_types: Box<[u32]>,
     annotations: u32,
     archived: bool,
+    made_for_conversation: bool,
 }
 
 /// Every resource. A new one is mostly the newest, and goes on the end.
@@ -90,6 +91,7 @@ impl Catalog {
             annotations: u32::try_from(annotations.map_or(0, Vec::len))
                 .expect("a view that is held in memory has fewer annotations"),
             archived: resource.get("archived").and_then(Value::as_bool) == Some(true),
+            made_for_conversation: resource.get("madeAs").is_some(),
         }
     }
 
@@ -124,13 +126,15 @@ impl Catalog {
         }
     }
 
-    /// The resources that are `archived` or are not, and that have
-    /// `entity_type`, where the one or the other is asked for: newest first and
-    /// by id among equals, from `offset` on and at most `limit` of them.
+    /// The resources that are `archived` or are not, that have `entity_type`,
+    /// and that are `made_for_conversation` or are not, each where it is asked
+    /// for: newest first and by id among equals, from `offset` on and at most
+    /// `limit` of them.
     pub fn page(
         &self,
         archived: Option<bool>,
         entity_type: Option<&str>,
+        made_for_conversation: Option<bool>,
         offset: u64,
         limit: u64,
     ) -> Page {
@@ -143,6 +147,7 @@ impl Catalog {
         for entry in self.entries.iter().rev() {
             if archived.is_some_and(|archived| entry.archived != archived)
                 || number.is_some_and(|number| !entry.entity_types.contains(number))
+                || made_for_conversation.is_some_and(|made| entry.made_for_conversation != made)
             {
                 continue;
             }
@@ -187,6 +192,7 @@ impl Catalog {
                 "entityTypes": entry.entity_types.iter().map(name).collect::<Vec<_>>(),
                 "annotations": entry.annotations,
                 "archived": entry.archived,
+                "madeForConversation": entry.made_for_conversation,
             })
         };
         self.entries.iter().map(entry).collect()
@@ -214,12 +220,18 @@ mod tests {
     use crate::view;
     use serde_json::json;
 
+    /// The resources made for a conversation.
+    const MADE_FOR_ONE: [&str; 3] = ["a", "b", "c"];
+
     /// A view of the resource `id`, created in the second `second`.
     fn viewed(id: &str, second: usize, archived: bool, entity_types: &[&str]) -> Object {
         let mut view = view::empty(id);
         view["resource"]["dateCreated"] = json!(format!("2026-12-26T10:00:{second:02}.000Z"));
         view["resource"]["archived"] = json!(archived);
         view["resource"]["entityTypes"] = json!(entity_types);
+        if MADE_FOR_ONE.contains(&id) {
+            view["resource"]["madeAs"] = json!("message");
+        }
         view
     }
 
@@ -267,25 +279,30 @@ mod tests {
 
     #[test]
     fn a_page_is_a_part_of_what_is_asked_for_newest_first_and_by_id_among_equals() {
-        for catalog in catalogs() {
-            for archived in [None, Some(false), Some(true)] {
-                for entity_type in [None, Some("Person"), Some("Place"), Some("Letter")] {
-                    let expected: Vec<&str> = LISTED
-                        .iter()
-                        .filter(|(_, _, is, _)| archived.is_none_or(|archived| *is == archived))
-                        .filter(|(_, _, _, types)| {
-                            entity_type.is_none_or(|one| types.contains(&one))
-                        })
-                        .map(|(id, ..)| *id)
-                        .collect();
-                    for offset in 0..9 {
-                        for limit in [0, 1, 2, 50] {
-                            let page = catalog.page(archived, entity_type, offset, limit);
-                            let part = expected.iter().skip(offset as usize).take(limit as usize);
-                            let asked = format!("{archived:?} {entity_type:?} {offset} {limit}");
-                            assert!(ids(&page).iter().eq(part), "{asked}: {:?}", ids(&page));
-                            assert_eq!(page.total, expected.len() as u64, "{asked}");
-                        }
+        let made = [None, Some(false), Some(true)];
+        let asked = [None, Some(false), Some(true)]
+            .into_iter()
+            .flat_map(|archived| made.map(|made| (archived, made)));
+        for (catalog, (archived, made)) in catalogs()
+            .iter()
+            .flat_map(|catalog| asked.clone().map(move |asked| (catalog, asked)))
+        {
+            for entity_type in [None, Some("Person"), Some("Place"), Some("Letter")] {
+                let expected: Vec<&str> = LISTED
+                    .iter()
+                    .filter(|(_, _, is, _)| archived.is_none_or(|archived| *is == archived))
+                    .filter(|(_, _, _, types)| entity_type.is_none_or(|one| types.contains(&one)))
+                    .filter(|(id, ..)| made.is_none_or(|made| MADE_FOR_ONE.contains(id) == made))
+                    .map(|(id, ..)| *id)
+                    .collect();
+                for offset in 0..9 {
+                    for limit in [0, 1, 2, 50] {
+                        let page = catalog.page(archived, entity_type, made, offset, limit);
+                        let part = expected.iter().skip(offset as usize).take(limit as usize);
+                        let asked =
+                            format!("{archived:?} {entity_type:?} {made:?} {offset} {limit}");
+                        assert!(ids(&page).iter().eq(part), "{asked}: {:?}", ids(&page));
+                        assert_eq!(page.total, expected.len() as u64, "{asked}");
                     }
                 }
             }
@@ -299,9 +316,9 @@ mod tests {
             let mut changed = viewed("b", 3, true, &["Letter"]);
             changed["annotations"]["annotations"] = json!([{ "id": "ann-1" }]);
             catalog.put("b", &changed, true);
-            assert_eq!(ids(&catalog.page(None, Some("Letter"), 0, 50)), ["b"]);
+            assert_eq!(ids(&catalog.page(None, Some("Letter"), None, 0, 50)), ["b"]);
             assert_eq!(
-                ids(&catalog.page(None, None, 0, 50)),
+                ids(&catalog.page(None, None, None, 0, 50)),
                 LISTED.map(|(id, ..)| id)
             );
             let told = catalog.told(&HashSet::from(["b".to_owned(), "nobody".to_owned()]));
@@ -311,7 +328,7 @@ mod tests {
 
             let elsewhere = viewed("b", 8, false, &[]);
             catalog.put("b", &elsewhere, true);
-            let listed = ids(&catalog.page(None, None, 0, 50));
+            let listed = ids(&catalog.page(None, None, None, 0, 50));
             assert_eq!(listed, ["g", "b", "a", "e", "f", "c", "d"]);
         }
     }
