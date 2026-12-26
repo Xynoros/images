@@ -9,17 +9,25 @@ use xynolog::channels::{
     BrowseDirectoryRequested, BrowseResourcesRequested, Channel, MarkArchive, YieldCreated,
     YieldMoved,
 };
+use xynolog::service_texts::archivist_layout_storage_uri_index_path;
 use xynolog_archivist_record::Object;
 use xynolog_archivist_record::agents::a_text_made_by;
+use xynolog_archivist_record::shard::{hashed, shard_path};
 use xynolog_archivist_record::traced;
 
-/// What `kb` answers `command` on `channel` with.
-async fn asked(kb: &Kb, channel: &str, command: Value) -> Value {
+/// What `kb` answers `command` on `channel` with: its response, or its failure.
+async fn answered(kb: &Kb, channel: &str, command: Value) -> Result<Value, Value> {
     let reply = bus::handle(&kb.archivist, channel, &object(command)).await;
     let reply = reply.expect("the command is answered");
-    let result = operation(channel).expect("it is an operation").result;
-    assert_eq!(reply.channel, result, "{}", reply.payload);
-    reply.payload["response"].clone()
+    match reply.channel == operation(channel).expect("it is an operation").result {
+        true => Ok(reply.payload["response"].clone()),
+        false => Err(reply.payload),
+    }
+}
+
+async fn asked(kb: &Kb, channel: &str, command: Value) -> Value {
+    let answer = answered(kb, channel, command).await;
+    answer.unwrap_or_else(|failure| panic!("{channel}: {failure}"))
 }
 
 /// The resources listed for `command`, each by its id, and how many there are.
@@ -144,5 +152,30 @@ fn a_file_two_resources_have_is_the_one_the_index_names() {
         let moved = event(YieldMoved::NAME, &named, away);
         kb.archivist.append(vec![moved]).expect("it is moved");
         assert_eq!(told_of(&kb, "a.txt").await["tracked"], json!(false));
+    });
+}
+
+/// Whose the file is cannot be told then, and somebody has to look at the entry.
+#[test]
+fn a_directory_whose_file_has_a_damaged_index_entry_is_refused_by_the_entrys_path() {
+    by_hand(async {
+        let kb = Kb::new();
+        kb.resource("file://a.png", PICTURE).await;
+        std::fs::create_dir(kb.path("file://beside")).expect("a directory is made");
+        let place = "file://a.png";
+        let entry = archivist_layout_storage_uri_index_path(&shard_path(place), &hashed(place));
+        let entry = kb.base.join("state").join(entry);
+        let whole = std::fs::read(&entry).expect("the entry is read");
+        std::fs::write(&entry, &whole[..whole.len() / 2]).expect("it is cut short");
+
+        let root = json!({ "path": "" });
+        let refused = answered(&kb, BrowseDirectoryRequested::NAME, root).await;
+        let refused = refused.expect_err("it is refused");
+        let message = refused["message"].as_str().expect("it says why");
+        let named = entry.to_str().expect("a path of letters");
+        assert!(message.contains(named), "{message}");
+        let beside = json!({ "path": "beside" });
+        let beside = answered(&kb, BrowseDirectoryRequested::NAME, beside).await;
+        beside.expect("another directory is listed");
     });
 }

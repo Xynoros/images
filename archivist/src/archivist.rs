@@ -356,11 +356,12 @@ impl Archivist {
         &self,
         uris: impl Iterator<Item = &'a String>,
     ) -> Result<HashMap<String, Told>, Refusal> {
-        let mut holders = Vec::new();
-        for uri in uris {
-            let holder = tokio::task::block_in_place(|| self.record().index.resolve(uri))?;
-            holders.extend(holder.map(|holder| (uri, holder)));
-        }
+        let holder = |uri: &'a String| match self.record().index.resolve(uri) {
+            Ok(holder) => Some(Ok((uri, holder?))),
+            Err(error) => Some(Err(error)),
+        };
+        let holders: Vec<(&String, String)> =
+            tokio::task::block_in_place(|| uris.filter_map(holder).collect::<Result<_, _>>())?;
         let ids = holders.iter().map(|(_, holder)| holder.clone()).collect();
         let told = self.catalog(|catalog| catalog.told(&ids))?;
         Ok(holders
