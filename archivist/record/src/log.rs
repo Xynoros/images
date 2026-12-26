@@ -1,6 +1,7 @@
 //! The event log: a stream of files for each resource, one for the
 //! vocabulary and one for each principal, each line a stored event.
 
+use crate::ahead::{LARGEST_AHEAD, small};
 use crate::shard::{hashed, shard_path};
 use crate::{Object, RecordError, disk, failed};
 use jsonschema::Validator;
@@ -156,6 +157,9 @@ pub struct Stream {
     pub unread: Vec<String>,
 }
 
+/// What [`Log::fetch`] read.
+pub(crate) type Fetched = Result<Option<Vec<(PathBuf, Vec<u8>)>>, RecordError>;
+
 /// The streams of the log, as its directories say.
 pub struct Streams {
     pub names: Vec<StreamName>,
@@ -275,13 +279,17 @@ impl Log {
 
     /// The events of one file, and a note for each line that is not one.
     fn read_file(path: &Path, into: &mut Stream) -> Result<(), RecordError> {
-        let held = match std::fs::read(path) {
-            Ok(held) => held,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(error) => {
-                return Err(failed("failed to read event log entry", path, error));
-            }
-        };
+        match std::fs::read(path) {
+            Ok(held) => Log::take_in(path, &held, into),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(failed("failed to read event log entry", path, error)),
+        }
+        Ok(())
+    }
+
+    /// The events in `held`, which the file at `path` holds, and a note for each
+    /// line that is not one.
+    fn take_in(path: &Path, held: &[u8], into: &mut Stream) {
         for (index, line) in held.split(|byte| *byte == b'\n').enumerate() {
             if line.trim_ascii().is_empty() {
                 continue;
@@ -296,7 +304,47 @@ impl Log {
                     )),
             }
         }
-        Ok(())
+    }
+
+    /// The files of a stream, read ahead of [`Log::read_fetched`]: each with what
+    /// it holds. None for a stream that is larger than is read ahead.
+    pub(crate) fn fetch(&self, stream: &StreamName) -> Fetched {
+        let dir = self.stream_dir(stream);
+        let mut files = Vec::new();
+        let mut left = LARGEST_AHEAD;
+        for number in self.files(&dir)? {
+            let path = dir.join(archivist_layout_event_file_name(number));
+            match small(&path, left) {
+                Ok(Some(held)) => {
+                    left -= held.len().min(left as usize) as u64;
+                    files.push((path, held));
+                }
+                Ok(None) => return Ok(None),
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(failed("failed to read event log entry", &path, error)),
+            }
+        }
+        Ok(Some(files))
+    }
+
+    /// Every event of a stream, as [`Log::read`] has them, from what was read
+    /// ahead of it.
+    pub(crate) fn read_fetched(
+        &self,
+        stream: &StreamName,
+        fetched: Fetched,
+    ) -> Result<Stream, RecordError> {
+        let Some(files) = fetched? else {
+            return self.read(stream);
+        };
+        let mut read = Stream {
+            events: Vec::new(),
+            unread: Vec::new(),
+        };
+        for (path, held) in files {
+            Log::take_in(&path, &held, &mut read);
+        }
+        Ok(read)
     }
 
     /// Every event of a stream, file by file in file order.

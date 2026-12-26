@@ -1,5 +1,6 @@
 //! A resource's view: what the events of its stream add up to.
 
+use crate::ahead::Found;
 use crate::index::place_of;
 use crate::log::listed;
 use crate::shard::shard_path;
@@ -517,14 +518,15 @@ impl Views {
     }
 
     /// Write a resource's view unless its file holds it already, and answer
-    /// where that is.
+    /// where that is. `found` is what is there.
     pub fn save_if_changed(
         &self,
         resource_id: &str,
         view: &Object,
+        found: Found,
     ) -> Result<PathBuf, RecordError> {
         let path = self.path(resource_id)?;
-        write_if_changed(&path, &indented(view))?;
+        write_if_changed(&path, &indented(view), found)?;
         Ok(path)
     }
 
