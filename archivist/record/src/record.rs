@@ -59,6 +59,12 @@ fn subject(event: &Object) -> Option<&Value> {
     }
 }
 
+/// The places of the files of the resource `id`, whose view is `view`.
+fn places_of(id: &ResourceId, view: &Object) -> impl Iterator<Item = (String, ResourceId)> {
+    let places = view::places(view).into_iter();
+    places.map(|place| (place, id.clone()))
+}
+
 impl Record {
     /// The record of the working tree at `root`, with its views in
     /// `state_dir`.
@@ -196,8 +202,7 @@ impl Record {
             return Ok(None);
         };
         let path = self.views.save_if_changed(id, &view)?;
-        let places = view::places(&view).into_iter();
-        held.extend(places.map(|place| (place, id.clone())));
+        held.extend(places_of(id, &view));
         gathering.add(id, &view);
         Ok(Some(path))
     }
@@ -205,7 +210,8 @@ impl Record {
     /// Make the views and projections what the log says: replay the
     /// vocabulary's stream and every principal's, rebuild every resource's
     /// view and its index entries, and delete every view whose resource has
-    /// no stream.
+    /// no stream. A resource whose stream fails keeps its view, and the places
+    /// it names that no other resource has.
     pub fn rebuild(&mut self) -> Result<Rebuilt, RecordError> {
         let mut rebuilt = Rebuilt::default();
         self.catalog = None;
@@ -219,6 +225,7 @@ impl Record {
         let mut known: HashSet<String> = HashSet::new();
         let mut read: HashSet<PathBuf> = HashSet::new();
         let mut held = BTreeMap::new();
+        let mut held_by_failed = BTreeMap::new();
         let mut gathering = Gathering::default();
         let mut all_gathered = true;
         for stream in streams.names {
@@ -243,12 +250,14 @@ impl Record {
                     read.extend(view);
                     viewed
                 }
-                // The view of a resource whose stream fails is kept.
                 Err(error) => {
                     rebuilt.failed.push((stream.to_string(), error.to_string()));
                     if let StreamName::Resource(id) = &stream {
                         match self.views.get(id)? {
-                            Some(view) => gathering.add(id, &view),
+                            Some(view) => {
+                                held_by_failed.extend(places_of(id, &view));
+                                gathering.add(id, &view);
+                            }
                             None => all_gathered = false,
                         }
                         read.insert(self.views.path(id)?);
@@ -261,6 +270,9 @@ impl Record {
             }
         }
 
+        for (place, id) in held_by_failed {
+            held.entry(place).or_insert(id);
+        }
         for (id, error) in self.index.rebuild(&held)? {
             let stream = StreamName::Resource(id).to_string();
             rebuilt.failed.push((stream, error.to_string()));
@@ -366,6 +378,16 @@ mod tests {
             record.rebuild().expect("the views are rebuilt");
             std::fs::remove_dir_all(state).expect("the views are deleted");
             listed(&mut record)
+        }
+
+        /// The views and the index as a rebuild elsewhere makes them.
+        fn made_by_the_log(&self) -> [Below; 2] {
+            let state = self.root.join("elsewhere");
+            let mut record = Record::new(&self.root, &state);
+            record.rebuild().expect("the views are rebuilt");
+            let made = ["resources", INDEX].map(|part| below(&state.join(part)));
+            std::fs::remove_dir_all(state).expect("the views are deleted");
+            made
         }
 
         fn rebuilt(&mut self) -> Rebuilt {
@@ -810,6 +832,62 @@ mod tests {
         assert_eq!(listed(&mut kept.record), before);
     }
 
+    /// A text at `shared.txt`, which has a picture at a place of its own.
+    fn two_files(id: &str) -> [Object; 2] {
+        let picture = json!({
+            "mediaType": "image/png",
+            "checksum": "cd34",
+            "rel": "source",
+            "storageUri": format!("file://{id}.png"),
+        });
+        let added = json!({ "representation": picture });
+        [
+            created_at(id, "shared.txt"),
+            event(YieldRepresentationAdded::NAME, ALICE, Some(id), added),
+        ]
+    }
+
+    /// Each is the one that fails, so that it is read first once and last once.
+    #[test]
+    fn a_resource_whose_stream_cannot_be_read_keeps_the_places_no_other_has() {
+        for (failing, other) in [("res-1", "res-2"), ("res-2", "res-1")] {
+            let mut kept = Kept::new();
+            for id in ["res-1", "res-2"] {
+                two_files(id).iter().for_each(|event| kept.append(event));
+            }
+            let holder = |kept: &Kept, file: &str| {
+                let holder = kept.record.index.resolve(&format!("file://{file}"));
+                holder.expect("the index is read")
+            };
+            let (own, others) = (format!("{failing}.png"), format!("{other}.png"));
+            let stream = kept.file(&format!("resources/{failing}"));
+            let aside = kept.root.join("aside");
+            std::fs::rename(&stream, &aside).expect("the log's file is put aside");
+            made_unreadable(&stream);
+            for _ in 0..2 {
+                assert_eq!(kept.rebuilt().failed.len(), 1);
+                assert_eq!(holder(&kept, "shared.txt").as_deref(), Some(other));
+                assert_eq!(holder(&kept, &own).as_deref(), Some(failing));
+                assert_eq!(holder(&kept, &others).as_deref(), Some(other));
+            }
+
+            // A view that cannot be read names no place.
+            let view = kept.record.views.path(failing).expect("a path");
+            std::fs::remove_file(&view).expect("the view is taken away");
+            made_unreadable(&view);
+            kept.rebuilt();
+            assert_eq!(holder(&kept, &own), None);
+            assert_eq!(holder(&kept, "shared.txt").as_deref(), Some(other));
+
+            std::fs::remove_file(&stream).expect("the link is removed");
+            std::fs::rename(&aside, &stream).expect("the log's file is put back");
+            assert_eq!(kept.rebuilt().failed.len(), 0);
+            let state = kept.root.join("state");
+            let made = ["resources", INDEX].map(|part| below(&state.join(part)));
+            assert!(made == kept.made_by_the_log(), "{failing}: {made:?}");
+        }
+    }
+
     /// A copy of a view beside the views is no second resource.
     #[test]
     fn a_view_in_a_file_that_is_not_its_resources_is_in_no_list() {
@@ -862,9 +940,11 @@ mod tests {
         event
     }
 
+    type Below = BTreeMap<PathBuf, Option<Vec<u8>>>;
+
     /// Everything below `dir`: each file with its bytes, each link as one, and
     /// each directory.
-    fn below(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    fn below(dir: &Path) -> Below {
         let mut found = BTreeMap::new();
         let mut pending = vec![dir.to_path_buf()];
         while let Some(at) = pending.pop() {
@@ -894,12 +974,7 @@ mod tests {
         kept.append(&created_at("res-1", "one.txt"));
         kept.append(&created_at("res-2", "two.txt"));
         let state = kept.root.join("state");
-        let expected = {
-            let fresh = kept.root.join("fresh");
-            let mut record = Record::new(&kept.root, &fresh);
-            record.rebuild().expect("the views are rebuilt");
-            [below(&fresh.join("resources")), below(&fresh.join(INDEX))]
-        };
+        let expected = kept.made_by_the_log();
         let catalog = kept.listed_by_the_log();
         let view = kept.record.views.path("res-1").expect("a path");
         let entry_of = |place: &str| {
