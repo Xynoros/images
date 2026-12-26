@@ -42,8 +42,8 @@ pub fn attribution(requester: &str, executor: &str) -> Attribution {
 
 /// The payload of a `yield:created` of a small text called `name`, which the
 /// person `did` made and asked for.
-#[cfg(test)]
-pub(crate) fn a_text_made_by(did: &str, name: &str) -> serde_json::Value {
+#[cfg(any(test, feature = "testing"))]
+pub fn a_text_made_by(did: &str, name: &str) -> serde_json::Value {
     use xynolog::types::{ContentFormat, OneOrMoreAgents, ResourceCreatedPayload};
     let by = attribution(did, did);
     serde_json::json!(ResourceCreatedPayload::new(
