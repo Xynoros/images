@@ -151,10 +151,10 @@ impl Record {
     /// up to, where the file cannot be read as one.
     pub fn every_view(&self) -> Result<Vec<Object>, RecordError> {
         let mut views = Vec::new();
-        for (path, view) in self.views.all()? {
+        for path in self.views.files()? {
             // The name of a resource's file is its id. Another file is nobody's.
             let id = path.file_stem().and_then(OsStr::to_str);
-            views.extend(match (view, id.map(ResourceId::new)) {
+            views.extend(match (view::read(&path), id.map(ResourceId::new)) {
                 (Some(view), _) => Some(view),
                 (None, Some(Ok(id))) => view::build(&id, &self.resource_events(&id)?),
                 (None, _) => None,
@@ -164,20 +164,20 @@ impl Record {
     }
 
     /// Make a resource's view and its index entries what `events` add up to.
-    /// Answers whether it has a view: with no events it has none.
+    /// Answers where its view is: with no events it has none.
     fn rebuild_view(
         &mut self,
         id: &ResourceId,
         events: &[Object],
         ways: &mut Ways,
-    ) -> Result<bool, RecordError> {
+    ) -> Result<Option<PathBuf>, RecordError> {
         let Some(view) = view::build(id, events) else {
-            return Ok(false);
+            return Ok(None);
         };
-        self.views.save(id, &view)?;
+        let path = self.views.save(id, &view)?;
         self.index
             .follow(id, &BTreeSet::new(), &view::places(&view), ways)?;
-        Ok(true)
+        Ok(Some(path))
     }
 
     /// Make the views and projections what the log says: replay the
@@ -196,6 +196,7 @@ impl Record {
             rebuilt.failed.push((dir, error.to_string()));
         }
         let mut known: HashSet<String> = HashSet::new();
+        let mut written: HashSet<PathBuf> = HashSet::new();
         for stream in streams.names {
             let outcome = self.log.read(&stream).and_then(|read| {
                 rebuilt.notes.extend(read.unread);
@@ -205,13 +206,15 @@ impl Record {
                         for event in &read.events {
                             self.projections.apply(event)?;
                         }
-                        Ok(false)
+                        Ok(None)
                     }
                 }
             });
             let viewed = match outcome {
-                Ok(viewed) => {
+                Ok(view) => {
+                    let viewed = view.is_some();
                     rebuilt.views += usize::from(viewed);
+                    written.extend(view);
                     viewed
                 }
                 // The view of a resource whose stream fails is kept.
@@ -225,14 +228,17 @@ impl Record {
             }
         }
 
-        let held = self.views.all().unwrap_or_else(|error| {
+        let files = self.views.files().unwrap_or_else(|error| {
             xynolog_logging::error(
                 "The views of resources with no stream were not deleted",
                 json!({ "component": "archivist", "error": error.to_string() }),
             );
             Vec::new()
         });
-        for (path, view) in held {
+        // What was just written is not read again: together, the views can take
+        // more memory than there is.
+        for path in files.into_iter().filter(|path| !written.contains(path)) {
+            let view = view::read(&path);
             let of = view
                 .as_ref()
                 .and_then(|view| view.get("resource"))
@@ -633,5 +639,68 @@ mod tests {
 
         std::fs::remove_file(&shard).expect("the link is removed");
         assert_eq!(kept.rebuilt().reaped, [path]);
+    }
+
+    /// A file it did not write is read, to see whose view it holds.
+    #[test]
+    fn a_rebuild_reads_no_view_it_has_written() {
+        let test = "record::tests::a_rebuild_reads_no_view_it_has_written";
+        let at = std::env::temp_dir().join(format!("xynolog-record-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&at).expect("a directory for the other process");
+        let trace = at.join("trace");
+        let watching = [
+            "strace",
+            "-f",
+            "-qq",
+            "-s",
+            "4096",
+            "-e",
+            "trace=write,/^open",
+            "-o",
+            trace.to_str().expect("a path of letters"),
+        ];
+        let Some(ran) = crate::traced::again(test, &watching, &at) else {
+            let mut kept = Kept::new();
+            for id in ["written", "failing"] {
+                kept.append(&created(id));
+            }
+            let failing = kept.file("resources/failing");
+            std::fs::remove_file(&failing).expect("the log's file is taken away");
+            made_unreadable(&failing);
+            let views = kept.root.join("state/resources");
+            let mut left_over = kept.viewed("written");
+            let elsewhere = views.join("elsewhere.json");
+            std::fs::write(&elsewhere, crate::indented(&left_over)).expect("it is written");
+            let no_view = views.join("no-view.json");
+            std::fs::write(&no_view, "{}").expect("it is written");
+            left_over["resource"]["@id"] = json!("left-over");
+            kept.record
+                .views
+                .save("left-over", &left_over)
+                .expect("a view with no stream is written");
+            let path = |id| kept.record.views.path(id).expect("a path");
+            let (left_over, stays) = (path("left-over"), [path("failing"), elsewhere, no_view]);
+
+            crate::traced::say("rebuild");
+            let rebuilt = kept.rebuilt();
+            assert_eq!((rebuilt.views, rebuilt.failed.len()), (1, 1));
+            assert_eq!(rebuilt.reaped, [left_over]);
+            assert!(stays.iter().all(|path| path.exists()), "{stays:?}");
+            return;
+        };
+        let traced = std::fs::read_to_string(&trace).expect("the trace is read");
+        std::fs::remove_dir_all(&at).expect("the directory is removed");
+        let printed = String::from_utf8_lossy(&ran.stderr);
+        assert!(ran.status.success(), "{printed}");
+
+        let (_, rebuild) = traced.split_once("---rebuild---").expect("it is said");
+        let mut read: Vec<_> = rebuild
+            .lines()
+            .filter_map(|line| line.split('"').nth(1)?.split_once("/state/resources/"))
+            .filter_map(|(_, path)| path.rsplit('/').next()?.strip_suffix(".json"))
+            .collect();
+        read.sort_unstable();
+        let not_written = ["elsewhere", "failing", "left-over", "no-view"];
+        assert_eq!(read, not_written);
     }
 }
