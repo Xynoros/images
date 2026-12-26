@@ -477,41 +477,60 @@ impl Log {
 
     /// An event file somewhere under `.xynolog/` where no stream is, by its
     /// path in the working tree. Its events are in no view and in no read.
-    /// Of several, the first come upon. A link to a directory is not
+    /// Of several, it is any one of them. A link to a directory is not
     /// followed: what it leads to is not in the tree.
     pub fn misplaced(&self) -> Result<Option<String>, RecordError> {
-        let mut level = vec![PathBuf::from(".xynolog")];
-        let mut misplaced = None;
-        while !level.is_empty() && misplaced.is_none() {
+        // The streams' first shards are two below. A thread keeps to what is in
+        // one of them, so that a disk that reads one block at a time finds what
+        // it reads next to what it has just read.
+        let mut parts = vec![PathBuf::from(".xynolog")];
+        for _ in 0..2 {
             let mut below = Vec::new();
-            let look = |path: &PathBuf| self.looked_in(path);
-            ahead(&level, look, |path, looked| {
-                let dir = self.root.join(path);
-                let (directories, held) = match looked {
-                    Ok(looked) => looked,
-                    // Reading the stream says why.
-                    Err(_) if self.is_a_streams(&dir) => return Ok(()),
-                    Err(error) => return Err(error),
-                };
-                below.extend(directories);
-                if let Some(file) = held
-                    && misplaced.is_none()
-                    && !self.is_a_streams(&dir)
-                {
-                    misplaced = Some(file.display().to_string());
+            for path in &parts {
+                let (directories, misplaced) = self.looked_in(path)?;
+                if misplaced.is_some() {
+                    return Ok(misplaced);
                 }
-                Ok(())
-            })?;
-            level = below;
+                below.extend(directories);
+            }
+            parts = below;
         }
-        Ok(misplaced)
+        let searched = ahead(
+            &parts,
+            |part| self.misplaced_in(part),
+            |_, found| match found {
+                Ok(None) => Ok(()),
+                ends_it => Err(ends_it),
+            },
+        );
+        searched.err().unwrap_or(Ok(None))
+    }
+
+    /// [`Log::misplaced`], of the directory at `part` and what is below it.
+    fn misplaced_in(&self, part: &Path) -> Result<Option<String>, RecordError> {
+        let mut pending = vec![part.to_path_buf()];
+        while let Some(path) = pending.pop() {
+            let (directories, misplaced) = self.looked_in(&path)?;
+            if misplaced.is_some() {
+                return Ok(misplaced);
+            }
+            pending.extend(directories);
+        }
+        Ok(None)
     }
 
     /// The directories in the one at `path`, below the root, and an event file
-    /// in it.
-    fn looked_in(&self, path: &Path) -> Result<(Vec<PathBuf>, Option<PathBuf>), RecordError> {
+    /// in it that is misplaced there.
+    fn looked_in(&self, path: &Path) -> Result<(Vec<PathBuf>, Option<String>), RecordError> {
+        let dir = self.root.join(path);
+        let entries = match listed(&dir) {
+            Ok(entries) => entries,
+            // Reading the stream says why.
+            Err(_) if self.is_a_streams(&dir) => return Ok((Vec::new(), None)),
+            Err(error) => return Err(error),
+        };
         let (mut directories, mut held) = (Vec::new(), None);
-        for entry in listed(&self.root.join(path))? {
+        for entry in entries {
             let within = path.join(entry.file_name());
             let kind = entry
                 .file_type()
@@ -522,7 +541,10 @@ impl Log {
                 held = Some(within);
             }
         }
-        Ok((directories, held))
+        let misplaced = held
+            .filter(|_| !self.is_a_streams(&dir))
+            .map(|file| file.display().to_string());
+        Ok((directories, misplaced))
     }
 
     /// A stream's events from sequence `from` on, in log order, and at most
