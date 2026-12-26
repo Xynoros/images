@@ -1,7 +1,7 @@
 //! The event log: a stream of files for each resource, one for the
 //! vocabulary and one for each principal, each line a stored event.
 
-use crate::ahead::{LARGEST_AHEAD, small};
+use crate::ahead::{LARGEST_AHEAD, ahead, small};
 use crate::shard::{hashed, shard_path};
 use crate::{Object, RecordError, disk, failed};
 use jsonschema::Validator;
@@ -480,34 +480,49 @@ impl Log {
     /// Of several, the first come upon. A link to a directory is not
     /// followed: what it leads to is not in the tree.
     pub fn misplaced(&self) -> Result<Option<String>, RecordError> {
-        let mut pending = vec![PathBuf::from(".xynolog")];
-        while let Some(path) = pending.pop() {
-            let dir = self.root.join(&path);
-            let entries = match listed(&dir) {
-                Ok(entries) => entries,
-                // Reading the stream says why.
-                Err(_) if self.is_a_streams(&dir) => continue,
-                Err(error) => return Err(error),
-            };
-            let mut held = None;
-            for entry in entries {
-                let within = path.join(entry.file_name());
-                let kind = entry
-                    .file_type()
-                    .map_err(|error| failed("cannot look at", &entry.path(), error))?;
-                if kind.is_dir() {
-                    pending.push(within);
-                } else if file_number(&entry.file_name().to_string_lossy()).is_some() {
-                    held = Some(within);
+        let mut level = vec![PathBuf::from(".xynolog")];
+        let mut misplaced = None;
+        while !level.is_empty() && misplaced.is_none() {
+            let mut below = Vec::new();
+            let look = |path: &PathBuf| self.looked_in(path);
+            ahead(&level, look, |path, looked| {
+                let dir = self.root.join(path);
+                let (directories, held) = match looked {
+                    Ok(looked) => looked,
+                    // Reading the stream says why.
+                    Err(_) if self.is_a_streams(&dir) => return Ok(()),
+                    Err(error) => return Err(error),
+                };
+                below.extend(directories);
+                if let Some(file) = held
+                    && misplaced.is_none()
+                    && !self.is_a_streams(&dir)
+                {
+                    misplaced = Some(file.display().to_string());
                 }
-            }
-            if let Some(file) = held
-                && !self.is_a_streams(&dir)
-            {
-                return Ok(Some(file.display().to_string()));
+                Ok(())
+            })?;
+            level = below;
+        }
+        Ok(misplaced)
+    }
+
+    /// The directories in the one at `path`, below the root, and an event file
+    /// in it.
+    fn looked_in(&self, path: &Path) -> Result<(Vec<PathBuf>, Option<PathBuf>), RecordError> {
+        let (mut directories, mut held) = (Vec::new(), None);
+        for entry in listed(&self.root.join(path))? {
+            let within = path.join(entry.file_name());
+            let kind = entry
+                .file_type()
+                .map_err(|error| failed("cannot look at", &entry.path(), error))?;
+            if kind.is_dir() {
+                directories.push(within);
+            } else if file_number(&entry.file_name().to_string_lossy()).is_some() {
+                held = Some(within);
             }
         }
-        Ok(None)
+        Ok((directories, held))
     }
 
     /// A stream's events from sequence `from` on, in log order, and at most

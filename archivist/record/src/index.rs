@@ -9,6 +9,7 @@ use crate::shard::{hashed, shard_path};
 use crate::{Object, RecordError, failed, indented, read_object, write_if_changed, write_whole};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fs::DirEntry;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use xynolog::service_texts::archivist_layout_storage_uri_index_path;
@@ -49,25 +50,29 @@ fn entry(place: &str, resource_id: &str) -> String {
 fn sweep(dir: &Path, kept: &HashSet<PathBuf>) -> Result<bool, RecordError> {
     let mut left = false;
     for found in listed(dir)? {
-        let path = found.path();
-        let kind = found
-            .file_type()
-            .map_err(|error| failed("cannot look at", &path, error))?;
-        let removed = if kind.is_dir() {
-            if sweep(&path, kept)? {
-                left = true;
-                continue;
-            }
-            std::fs::remove_dir(&path)
-        } else if kind.is_file() && kept.contains(&path) {
-            left = true;
-            continue;
-        } else {
-            std::fs::remove_file(&path)
-        };
-        removed.map_err(|error| failed("cannot remove", &path, error))?;
+        left |= is_left(&found, kept)?;
     }
     Ok(left)
+}
+
+/// Whether what was found in a directory is left there, once it is swept.
+fn is_left(found: &DirEntry, kept: &HashSet<PathBuf>) -> Result<bool, RecordError> {
+    let path = found.path();
+    let kind = found
+        .file_type()
+        .map_err(|error| failed("cannot look at", &path, error))?;
+    let removed = if kind.is_dir() {
+        if sweep(&path, kept)? {
+            return Ok(true);
+        }
+        std::fs::remove_dir(&path)
+    } else if kind.is_file() && kept.contains(&path) {
+        return Ok(true);
+    } else {
+        std::fs::remove_file(&path)
+    };
+    removed.map_err(|error| failed("cannot remove", &path, error))?;
+    Ok(false)
 }
 
 impl UriIndex {
@@ -185,9 +190,12 @@ impl UriIndex {
                 .map_err(|error| failed("cannot remove", &self.dir, error))?;
         }
         timed("the index walked", || {
-            sweep(
-                &self.dir,
-                &held.keys().map(|place| self.path(place)).collect(),
+            let kept = held.keys().map(|place| self.path(place)).collect();
+            // Each of the first shards is swept by one thread.
+            ahead(
+                &listed(&self.dir)?,
+                |shard| is_left(shard, &kept),
+                |_, left| left.map(drop),
             )
         })?;
         let mut written = Vec::with_capacity(held.len());
