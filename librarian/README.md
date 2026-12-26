@@ -15,7 +15,7 @@ launcher starts it with `xynolog start`.
 | Image | `ghcr.io/xynolog/xynolog-librarian` |
 | Port | 24104 (`/health`, and nothing else: everything it answers is on the bus) |
 | Command | `/usr/local/bin/xynolog-librarian --config /etc/xynolog/librarian.json` |
-| Code | Rust, in this directory: [src](src), and its crate [answers](answers) |
+| Code | Rust: [src](src) in this directory, and its crate [librarian-answers](../packages/rust/librarian-answers/README.md) |
 | Specification | [protocol/contract/LIBRARIAN.md](https://github.com/xynolog/protocol/blob/main/contract/LIBRARIAN.md) |
 | Judged by | [protocol/conformance/ocaml/librarian](https://github.com/xynolog/protocol/blob/main/conformance/ocaml/librarian/README.md) |
 | Published | to no package index: the image only |
@@ -169,7 +169,7 @@ Its two crates are members of the Rust workspace in
 | Crate | What it is |
 | --- | --- |
 | `xynolog-librarian`, [src](src) | The process: what it is started with, what it refuses to start on, the drivers it makes, its health |
-| `xynolog-librarian-answers`, [answers](answers) | What it answers, worked out from the graph, the vector index, the record and a model, each behind a trait |
+| `xynolog-librarian-answers`, [packages/rust/librarian-answers](../packages/rust/librarian-answers/README.md) | What it answers, worked out from the graph, the vector index, the record and a model, each behind a trait |
 
 [`make test-rust`](../Makefile) runs every crate's tests. They start no store and ask no model:
 the answers crate's run over stores in the process, and the binary's run the process against an

@@ -36,30 +36,22 @@ COPY version.json ./
 COPY packages/rust/Cargo.toml packages/rust/Cargo.lock packages/rust/
 COPY archivist/Cargo.toml archivist/
 COPY archivist/src archivist/src
-COPY archivist/record/Cargo.toml archivist/record/
-COPY archivist/record/src archivist/record/src
-COPY archivist/staging/Cargo.toml archivist/staging/
-COPY archivist/staging/src archivist/staging/src
 COPY gateway/Cargo.toml gateway/
 COPY gateway/src gateway/src
 COPY dispatcher/Cargo.toml dispatcher/
 COPY dispatcher/src dispatcher/src
 COPY smelter/Cargo.toml smelter/
 COPY smelter/src smelter/src
-COPY smelter/follow/Cargo.toml smelter/follow/
-COPY smelter/follow/src smelter/follow/src
 COPY librarian/Cargo.toml librarian/
 COPY librarian/src librarian/src
-COPY librarian/answers/Cargo.toml librarian/answers/
-COPY librarian/answers/src librarian/answers/src
 COPY weaver/Cargo.toml weaver/
 COPY weaver/src weaver/src
-COPY weaver/follow/Cargo.toml weaver/follow/
-COPY weaver/follow/src weaver/follow/src
 COPY worker/Cargo.toml worker/
 COPY worker/src worker/src
-COPY worker/jobs/Cargo.toml worker/jobs/
-COPY worker/jobs/src worker/jobs/src
+COPY packages/rust/archivist-record/Cargo.toml packages/rust/archivist-record/
+COPY packages/rust/archivist-record/src packages/rust/archivist-record/src
+COPY packages/rust/archivist-staging/Cargo.toml packages/rust/archivist-staging/
+COPY packages/rust/archivist-staging/src packages/rust/archivist-staging/src
 COPY packages/rust/bolt/Cargo.toml packages/rust/bolt/
 COPY packages/rust/bolt/src packages/rust/bolt/src
 COPY packages/rust/core/Cargo.toml packages/rust/core/
@@ -78,6 +70,8 @@ COPY packages/rust/inference/Cargo.toml packages/rust/inference/
 COPY packages/rust/inference/src packages/rust/inference/src
 COPY packages/rust/inference-drivers/Cargo.toml packages/rust/inference-drivers/
 COPY packages/rust/inference-drivers/src packages/rust/inference-drivers/src
+COPY packages/rust/librarian-answers/Cargo.toml packages/rust/librarian-answers/
+COPY packages/rust/librarian-answers/src packages/rust/librarian-answers/src
 COPY packages/rust/logging/Cargo.toml packages/rust/logging/
 COPY packages/rust/logging/src packages/rust/logging/src
 COPY packages/rust/observability/Cargo.toml packages/rust/observability/
@@ -90,6 +84,8 @@ COPY packages/rust/service/Cargo.toml packages/rust/service/
 COPY packages/rust/service/src packages/rust/service/src
 COPY packages/rust/service-account/Cargo.toml packages/rust/service-account/
 COPY packages/rust/service-account/src packages/rust/service-account/src
+COPY packages/rust/smelter-follow/Cargo.toml packages/rust/smelter-follow/
+COPY packages/rust/smelter-follow/src packages/rust/smelter-follow/src
 COPY packages/rust/supervisor/Cargo.toml packages/rust/supervisor/
 COPY packages/rust/supervisor/src packages/rust/supervisor/src
 COPY packages/rust/tesseract/Cargo.toml packages/rust/tesseract/
@@ -102,6 +98,10 @@ COPY packages/rust/vectors/Cargo.toml packages/rust/vectors/
 COPY packages/rust/vectors/src packages/rust/vectors/src
 COPY packages/rust/vectors-drivers/Cargo.toml packages/rust/vectors-drivers/
 COPY packages/rust/vectors-drivers/src packages/rust/vectors-drivers/src
+COPY packages/rust/weaver-follow/Cargo.toml packages/rust/weaver-follow/
+COPY packages/rust/weaver-follow/src packages/rust/weaver-follow/src
+COPY packages/rust/worker-jobs/Cargo.toml packages/rust/worker-jobs/
+COPY packages/rust/worker-jobs/src packages/rust/worker-jobs/src
 WORKDIR /build/packages/rust
 RUN cargo chef prepare --recipe-path /recipe.json
 

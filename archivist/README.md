@@ -10,7 +10,7 @@ service that serves HTTP on port 24103, and the launcher starts it with `xynolog
 | Image | `ghcr.io/xynolog/xynolog-archivist` |
 | Port | 24103 |
 | Command | `/usr/local/bin/xynolog-archivist --config /etc/xynolog/archivist.json` |
-| Code | Rust, in this directory: [src](src), and its crates [record](record) and [staging](staging) |
+| Code | Rust: [src](src) in this directory, and its crates [archivist-record](../packages/rust/archivist-record/README.md) and [archivist-staging](../packages/rust/archivist-staging/README.md) |
 | Specification | [protocol/contract/ARCHIVIST.md](https://github.com/xynolog/protocol/blob/main/contract/ARCHIVIST.md) |
 | Judged by | [protocol/conformance/ocaml/archivist](https://github.com/xynolog/protocol/blob/main/conformance/ocaml/archivist/README.md) |
 | Published | to no package index: the image only |
@@ -19,11 +19,11 @@ service that serves HTTP on port 24103, and the launcher starts it with `xynolog
 
 The binary ([src](src)) composes two crates of its own and the crates the Rust services share:
 
-- [record](record) — the event log, the views and the projections, and where each is filed. It
-  reaches no network and runs no program; CI checks that it links no HTTP client or server, no
-  broker and no git library.
-- [staging](staging) — the staging drivers: git, and none for a knowledge base that does not
-  sync git. The only place git is run.
+- [archivist-record](../packages/rust/archivist-record/README.md) — the event log, the views and the
+  projections, and where each is filed. It reaches no network and runs no program; CI checks that
+  it links no HTTP client or server, no broker and no git library.
+- [archivist-staging](../packages/rust/archivist-staging/README.md) — the staging drivers: git, and none
+  for a knowledge base that does not sync git. The only place git is run.
 
 Its six jobs move together on purpose:
 
@@ -46,7 +46,7 @@ Its six jobs move together on purpose:
 - **It serves browse requests** from the log, the views and the working tree. It reads no graph,
   no vector index and no embedding provider: a read that needs one is discovery, and the
   [Librarian](../librarian)'s. It holds every resource's description in memory
-  ([catalog.rs](record/src/catalog.rs)), so that the list of resources and the files of a directory
+  ([catalog.rs](../packages/rust/archivist-record/src/catalog.rs)), so that the list of resources and the files of a directory
   are answered without reading the views.
 
 **The startup rebuild also reaps.** It replays the log and writes a view for every resource it

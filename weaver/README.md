@@ -14,7 +14,7 @@ other services (`xynolog start`).
 | Image | `ghcr.io/xynolog/xynolog-weaver` |
 | Port | 24102 (`/health`, and nothing else: everything it does is on the bus and in the graph) |
 | Command | `/usr/local/bin/xynolog-weaver --config /etc/xynolog/weaver.json` |
-| Code | Rust, in this directory: [src](src), and its crate [follow](follow) |
+| Code | Rust: [src](src) in this directory, and its crate [weaver-follow](../packages/rust/weaver-follow/README.md) |
 | Specification | [protocol/contract/WEAVER.md](https://github.com/xynolog/protocol/blob/main/contract/WEAVER.md) |
 | Judged by | [protocol/conformance/ocaml/weaver](https://github.com/xynolog/protocol/blob/main/conformance/ocaml/weaver/README.md) |
 | Published | to no package index: the image only |
@@ -164,7 +164,7 @@ Its two crates are members of the Rust workspace in
 | Crate | What it is |
 | --- | --- |
 | `xynolog-weaver`, [src](src) | The process: what it is started with, what it refuses to start on, the store it makes, its health |
-| `xynolog-weaver-follow`, [follow](follow) | What it does as it follows the record: the fold, what each event asks of the graph ([`fold-cases.json`](https://github.com/xynolog/protocol/blob/main/definitions/tables/weaver/fold_cases.ml)), the reconcile a start ends with, the rebuild it answers, and the lines it logs. It reaches the graph through `xynolog-graph`'s traits |
+| `xynolog-weaver-follow`, [packages/rust/weaver-follow](../packages/rust/weaver-follow/README.md) | What it does as it follows the record: the fold, what each event asks of the graph ([`fold-cases.json`](https://github.com/xynolog/protocol/blob/main/definitions/tables/weaver/fold_cases.ml)), the reconcile a start ends with, the rebuild it answers, and the lines it logs. It reaches the graph through `xynolog-graph`'s traits |
 
 How it follows the record, and what reads the record and a resource's annotations, are every
 Rust service's, in [`xynolog-service`](../packages/rust/service/README.md). What the graph holds,
