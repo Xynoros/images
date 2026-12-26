@@ -1,14 +1,16 @@
 //! The storage-uri index: which resource holds the file at a place in the
 //! working tree.
 
+use crate::log::listed;
 use crate::names::Ways;
 use crate::shard::{hashed, shard_path};
-use crate::{Object, RecordError, failed, indented, read_object, write_whole};
+use crate::{Object, RecordError, failed, indented, read_object, write_if_changed, write_whole};
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use xynolog::service_texts::archivist_layout_storage_uri_index_path;
+use xynolog::types::ResourceId;
 
 pub struct UriIndex {
     root: PathBuf,
@@ -30,6 +32,40 @@ pub fn place_of(uri: &str) -> Option<String> {
         .filter(|part| !part.is_empty() && *part != ".")
         .collect();
     Some(format!("file://{}", parts.join("/")))
+}
+
+/// What the file of a place's entry says.
+fn entry(place: &str, resource_id: &str) -> String {
+    let mut entry = Object::new();
+    entry.insert("uri".into(), json!(place));
+    entry.insert("resourceId".into(), json!(resource_id));
+    indented(&entry)
+}
+
+/// Delete whatever is below `dir` and is none of the files `kept`, and each
+/// directory that leaves empty. Answers whether anything is left.
+fn sweep(dir: &Path, kept: &HashSet<PathBuf>) -> Result<bool, RecordError> {
+    let mut left = false;
+    for found in listed(dir)? {
+        let path = found.path();
+        let kind = found
+            .file_type()
+            .map_err(|error| failed("cannot look at", &path, error))?;
+        let removed = if kind.is_dir() {
+            if sweep(&path, kept)? {
+                left = true;
+                continue;
+            }
+            std::fs::remove_dir(&path)
+        } else if kind.is_file() && kept.contains(&path) {
+            left = true;
+            continue;
+        } else {
+            std::fs::remove_file(&path)
+        };
+        removed.map_err(|error| failed("cannot remove", &path, error))?;
+    }
+    Ok(left)
 }
 
 impl UriIndex {
@@ -73,10 +109,7 @@ impl UriIndex {
     }
 
     fn put(&mut self, place: &str, resource_id: &str, ways: &mut Ways) -> Result<(), RecordError> {
-        let mut entry = Object::new();
-        entry.insert("uri".into(), json!(place));
-        entry.insert("resourceId".into(), json!(resource_id));
-        write_whole(&self.path(place), &indented(&entry))?;
+        write_whole(&self.path(place), &entry(place, resource_id))?;
         self.remember(place, ways);
         Ok(())
     }
@@ -137,14 +170,31 @@ impl UriIndex {
         unread
     }
 
-    /// Start the index from nothing: for a rebuild from the log.
-    pub fn clear(&mut self) -> Result<(), RecordError> {
+    /// Make the index say which resource has each of the places `held`, and
+    /// nothing else: for a rebuild from the log. Answers the resources whose
+    /// entries could not be written, each with why.
+    pub fn rebuild(
+        &mut self,
+        held: &BTreeMap<String, ResourceId>,
+    ) -> Result<Vec<(ResourceId, RecordError)>, RecordError> {
         self.alike.clear();
-        match std::fs::remove_dir_all(&self.dir) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(failed("cannot remove", &self.dir, error)),
+        if std::fs::symlink_metadata(&self.dir).is_ok_and(|found| !found.is_dir()) {
+            std::fs::remove_file(&self.dir)
+                .map_err(|error| failed("cannot remove", &self.dir, error))?;
         }
+        sweep(
+            &self.dir,
+            &held.keys().map(|place| self.path(place)).collect(),
+        )?;
+        let mut ways = Ways::default();
+        let mut unwritten = Vec::new();
+        for (place, resource_id) in held {
+            match write_if_changed(&self.path(place), &entry(place, resource_id)) {
+                Ok(()) => self.remember(place, &mut ways),
+                Err(error) => unwritten.push((resource_id.clone(), error)),
+            }
+        }
+        Ok(unwritten)
     }
 
     /// Follow a resource's view as it changes: each place its files were at
