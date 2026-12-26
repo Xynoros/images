@@ -13,10 +13,12 @@ permissions:
 
 env:
   # images#237, with a clock; on top of it the streams, views and index entries read
-  # several at once; and on top of that the directories, too.
+  # several at once; and on top of that the directories, too: in the search for
+  # misplaced files level by level, or each thread in a part of the tree.
   NOW: f231dbf7
   FILES: 70fb1d7a
-  DIRECTORIES: 242a73dd
+  BY_LEVEL: 242a73dd
+  BY_PART: ffd22d51
 
 concurrency:
   group: archivist-start-time
@@ -49,7 +51,7 @@ jobs:
       - name: Build the Archivist
         env:
           SDK_ARTIFACTS: ${{ runner.temp }}/sdk-artifacts
-        run: start-time/build.sh "$RUNNER_TEMP/built" "now=$NOW" "8=$FILES:8" "32=$FILES:32" "64=$FILES:64" "32-and-directories=$DIRECTORIES:32"
+        run: start-time/build.sh "$RUNNER_TEMP/built" "now=$NOW" "files=$FILES" "by-level=$BY_LEVEL" "by-part=$BY_PART"
       - uses: actions/upload-artifact@v7
         with:
           name: archivist-for-start-time
@@ -65,14 +67,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: memory
-            asks: --log 5x50000 --log 200x900 --states settled,cold --runs 12
-          - name: a file system in a file
+          - name: a file system in a file, one block read at a time
             disk: "off"
+            flush: 0
             asks: --log 50000x5 --states cold --runs 6
-          - name: a file system in a file, read several blocks at once
-            disk: "on"
-            asks: --log 50000x5 --states cold --runs 6
+          - name: the machine's own disk
+            asks: --log 50000x5 --states settled,cold,copied --runs 4
+          - name: a slower disk
+            disk: "off"
+            flush: 5
+            asks: --log 50000x5 --states cold --runs 2
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/download-artifact@v8
@@ -81,7 +85,7 @@ jobs:
           path: ${{ runner.temp }}/built
       - name: Make the file system
         if: matrix.disk
-        run: start-time/file-system.sh "$RUNNER_TEMP/start-time" 0 ${{ matrix.disk }}
+        run: start-time/file-system.sh "$RUNNER_TEMP/start-time" ${{ matrix.flush }} ${{ matrix.disk }}
       - name: How many blocks it reads at once
         run: start-time/reads-at-once.sh "$RUNNER_TEMP/start-time"
       - name: What the machine and its disk are
@@ -99,7 +103,7 @@ jobs:
           BUILT: ${{ runner.temp }}/built
         run: |
           chmod +x "$BUILT"/*
-          for name in now 8 32 64 32-and-directories; do builds+=(--archivist "$name=$BUILT/$name"); done
+          for name in now files by-level by-part; do builds+=(--archivist "$name=$BUILT/$name"); done
           python3 start-time/measure.py --starts-alone "${builds[@]}" ${{ matrix.asks }} \
             --out "$RUNNER_TEMP/results.json" --work "$RUNNER_TEMP/start-time" | tee "$RUNNER_TEMP/said.txt"
           { echo "### ${{ matrix.name }}"; echo; grep '^|' "$RUNNER_TEMP/said.txt"; } >> "$GITHUB_STEP_SUMMARY"
