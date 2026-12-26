@@ -142,10 +142,10 @@ pub async fn resources(
     let archived = request.get("archived").and_then(Value::as_bool);
     let entity_type = text(request, "entityType");
     let made_for_conversation = request.get("madeForConversation").and_then(Value::as_bool);
-    let views = tokio::task::block_in_place(|| archivist.record().views.all());
-    let mut matching: Vec<Value> = views
+    let mut matching: Vec<Value> = archivist
+        .every_view()?
         .into_iter()
-        .filter_map(|(_, view)| view?.remove("resource"))
+        .filter_map(|mut view| view.remove("resource"))
         .filter(|d| {
             archived.is_none_or(|wanted| {
                 d.get("archived").and_then(Value::as_bool).unwrap_or(false) == wanted
@@ -771,9 +771,11 @@ pub async fn directory(
         .to_owned();
 
     // Each resource that holds a file, by the file's place.
-    let views = tokio::task::block_in_place(|| archivist.record().views.all());
+    let views = archivist
+        .every_view()
+        .map_err(|refusal| refuse(&refusal.message))?;
     let mut holders: HashMap<String, &Object> = HashMap::new();
-    for view in views.iter().filter_map(|(_, view)| view.as_ref()) {
+    for view in &views {
         for place in view::places(view) {
             holders.entry(place).or_insert(view);
         }

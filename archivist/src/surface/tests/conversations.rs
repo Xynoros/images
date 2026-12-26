@@ -342,6 +342,12 @@ async fn a_message_that_does_not_follow_or_cannot_be_stored_leaves_nothing() {
         (("c", "a"), &ASKED[..1], StatusCode::BAD_REQUEST),
         (
             ("c", "a"),
+            // Of a media type Xynolog knows, with what no header carries.
+            &[ASKED[0], ("format", "text/markdown; title=\"a\nb\"")],
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            ("c", "a"),
             &[&ASKED[..], &[("instrument", " ")]].concat(),
             StatusCode::BAD_REQUEST,
         ),
