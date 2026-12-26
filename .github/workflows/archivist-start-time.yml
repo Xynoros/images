@@ -14,7 +14,7 @@ permissions:
 env:
   # A rebuild that writes only what has changed, and on top of it the lists answered from memory.
   VIEWS: d07f66b7
-  MEMORY: 5133996b
+  MEMORY: 900edc06
 
 concurrency:
   group: archivist-start-time
