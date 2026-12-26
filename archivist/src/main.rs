@@ -186,6 +186,13 @@ async fn serve(
                 json!({ "component": "archivist", "what": entry }),
             );
         }
+        // Each list tries again, and is refused until they can be read.
+        if let Err(error) = tokio::task::block_in_place(|| record.catalog().map(drop)) {
+            xynolog_logging::error(
+                "The views cannot be read",
+                json!({ "component": "archivist", "error": error.to_string() }),
+            );
+        }
     }
 
     let (facts, published) = tokio::sync::mpsc::unbounded_channel::<Object>();
