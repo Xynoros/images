@@ -21,6 +21,7 @@ use xynolog::service_texts::{
     archivist_messages_refusals_resource_not_found,
 };
 use xynolog::types::{ArchivistConfig, CommandErrorCode, Instrument, InvalidIdentifier};
+use xynolog_archivist_record::catalog::{Catalog, Page, Told};
 use xynolog_archivist_record::kb::Committed;
 use xynolog_archivist_record::log::NotAppended;
 use xynolog_archivist_record::record::Record;
@@ -324,15 +325,48 @@ impl Archivist {
         })?)
     }
 
-    /// The view of every resource, as `Record::every_view` has them.
-    pub fn every_view(&self) -> Result<Vec<Object>, Refusal> {
-        tokio::task::block_in_place(|| self.record().every_view()).map_err(|error| {
+    /// What `ask` finds in the catalog. When there is no telling every resource,
+    /// that is logged.
+    fn catalog<T>(&self, ask: impl FnOnce(&Catalog) -> T) -> Result<T, Refusal> {
+        let answer = tokio::task::block_in_place(|| self.record().catalog().map(ask));
+        answer.map_err(|error| {
             xynolog_logging::error(
                 "The views cannot be read",
                 json!({ "component": "archivist", "error": error.to_string() }),
             );
             error.into()
         })
+    }
+
+    /// A part of the list of resources, as `Catalog::page` has it.
+    pub fn page(
+        &self,
+        archived: Option<bool>,
+        entity_type: Option<&str>,
+        offset: u64,
+        limit: u64,
+    ) -> Result<Page, Refusal> {
+        self.catalog(|catalog| catalog.page(archived, entity_type, offset, limit))
+    }
+
+    /// Of each of `uris` that the index says a resource has a file at, what
+    /// there is to tell of that resource. The record is let go after each, so
+    /// that a directory of many files holds nobody up.
+    pub fn told_of<'a>(
+        &self,
+        uris: impl Iterator<Item = &'a String>,
+    ) -> Result<HashMap<String, Told>, Refusal> {
+        let mut holders = Vec::new();
+        for uri in uris {
+            let holder = tokio::task::block_in_place(|| self.record().index.resolve(uri))?;
+            holders.extend(holder.map(|holder| (uri, holder)));
+        }
+        let ids = holders.iter().map(|(_, holder)| holder.clone()).collect();
+        let told = self.catalog(|catalog| catalog.told(&ids))?;
+        Ok(holders
+            .into_iter()
+            .filter_map(|(uri, holder)| Some((uri.clone(), told.get(&holder)?.clone())))
+            .collect())
     }
 
     /// Every event of a resource, oldest first.

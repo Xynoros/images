@@ -4,7 +4,6 @@
 use crate::archivist::{Archivist, Refusal, read_as, text};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::collections::HashMap;
 use std::path::{Component, Path};
 use xynolog::channels::{Channel, MarkAdded, MarkBodyUpdated, MarkRemoved};
 use xynolog::service_texts::{
@@ -23,7 +22,8 @@ use xynolog::types::{
     MarkJobFilterParams, ResourceId, YieldJobFilter,
 };
 use xynolog_archivist_record::agents::did_to_agent;
-use xynolog_archivist_record::{Object, dictionary_order, kb, view};
+use xynolog_archivist_record::catalog::Told;
+use xynolog_archivist_record::{Object, dictionary_order, kb};
 use xynolog_core::naming;
 
 fn required<'a>(request: &'a Object, key: &str) -> Result<&'a str, Refusal> {
@@ -122,12 +122,9 @@ pub async fn resource(
     })
 }
 
-fn millis(descriptor: &Value) -> i64 {
-    descriptor
-        .get("dateCreated")
-        .and_then(Value::as_str)
-        .and_then(|at| at.parse::<jiff::Timestamp>().ok())
-        .map_or(0, jiff::Timestamp::as_millisecond)
+/// A description the catalog holds.
+fn described(description: &str) -> Value {
+    serde_json::from_str(description).expect("the catalog holds it as JSON")
 }
 
 pub async fn resources(
@@ -138,40 +135,16 @@ pub async fn resources(
     let limit = request.get("limit").and_then(Value::as_u64).unwrap_or(50);
     let archived = request.get("archived").and_then(Value::as_bool);
     let entity_type = text(request, "entityType");
-    let mut matching: Vec<Value> = archivist
-        .every_view()?
-        .into_iter()
-        .filter_map(|mut view| view.remove("resource"))
-        .filter(|d| {
-            archived.is_none_or(|wanted| {
-                d.get("archived").and_then(Value::as_bool).unwrap_or(false) == wanted
-            })
-        })
-        .filter(|d| {
-            entity_type.is_none_or(|wanted| {
-                d.get("entityTypes")
-                    .and_then(Value::as_array)
-                    .is_some_and(|types| types.iter().any(|t| t == wanted))
-            })
-        })
-        .collect();
-    let id = |d: &Value| {
-        d.get("@id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned()
-    };
-    matching.sort_by(|a, b| millis(b).cmp(&millis(a)).then_with(|| id(a).cmp(&id(b))));
-    let total = matching.len() as u64;
-    let page: Vec<Value> = matching
-        .into_iter()
-        .skip(offset as usize)
-        .take(limit as usize)
+    let page = archivist.page(archived, entity_type, offset, limit)?;
+    let resources = page
+        .descriptions
+        .iter()
+        .map(|text| described(text))
         .collect();
     Ok(BrowseResourcesResult {
         response: ListResourcesResponse {
-            resources: named(Value::Array(page), &names(archivist), "a resource")?,
-            total,
+            resources: named(Value::Array(resources), &names(archivist), "a resource")?,
+            total: page.total,
             offset,
             limit,
         },
@@ -475,9 +448,9 @@ fn annotation_count_of(entry: &DirectoryEntry) -> u64 {
     }
 }
 
-/// The file entry of a file a resource the record holds has: its view's.
-fn tracked_entry(mut untracked: FileEntry, view: &Object) -> Result<FileEntry, Refusal> {
-    let resource = &view["resource"];
+/// The file entry of a file a resource has: with what is told of the resource.
+fn tracked_entry(mut untracked: FileEntry, told: &Told) -> Result<FileEntry, Refusal> {
+    let resource = described(&told.description);
     let entity_types = resource
         .get("entityTypes")
         .cloned()
@@ -485,7 +458,7 @@ fn tracked_entry(mut untracked: FileEntry, view: &Object) -> Result<FileEntry, R
     untracked.tracked = true;
     untracked.resource_id = Some(read_as(resource["@id"].clone(), "a resource's @id")?);
     untracked.entity_types = Some(read_as(entity_types, "a resource's entityTypes")?);
-    untracked.annotation_count = Some(annotations_of(view).len() as u64);
+    untracked.annotation_count = Some(told.annotations);
     untracked.creator = resource["wasAttributedTo"]
         .get(0)
         .and_then(|a| a.get("@id"))
@@ -540,19 +513,8 @@ pub async fn directory(
         .unwrap_or("name")
         .to_owned();
 
-    // Each resource that holds a file, by the file's place.
-    let views = archivist
-        .every_view()
-        .map_err(|refusal| refuse(&refusal.message))?;
-    let mut holders: HashMap<String, &Object> = HashMap::new();
-    for view in &views {
-        for place in view::places(view) {
-            holders.entry(place).or_insert(view);
-        }
-    }
-    let tracked = |file: &Path| holders.get(&archivist.content.uri_of(file)?).copied();
-
     let mut listed: Vec<DirectoryEntry> = Vec::new();
+    let mut files: Vec<(Option<String>, FileEntry)> = Vec::new();
     for entry in entries.filter_map(Result::ok) {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
@@ -573,6 +535,7 @@ pub async fn directory(
             }));
         } else if kind.is_file() {
             let size = metadata.as_ref().map_or(0, std::fs::Metadata::len);
+            let uri = archivist.content.uri_of(&entry.path());
             let file = FileEntry {
                 r#type: FileEntryType::File,
                 name,
@@ -585,13 +548,17 @@ pub async fn directory(
                 annotation_count: None,
                 creator: None,
             };
-            listed.push(DirectoryEntry::FileEntry(match tracked(&entry.path()) {
-                Some(view) => {
-                    tracked_entry(file, view).map_err(|refusal| refuse(&refusal.message))?
-                }
-                None => file,
-            }));
+            files.push((uri, file));
         }
+    }
+    let told = archivist.told_of(files.iter().filter_map(|(uri, _)| uri.as_ref()));
+    let told = told.map_err(|refusal| refuse(&refusal.message))?;
+    for (uri, file) in files {
+        let file = match uri.and_then(|uri| told.get(&uri)) {
+            Some(told) => tracked_entry(file, told).map_err(|refusal| refuse(&refusal.message))?,
+            None => file,
+        };
+        listed.push(DirectoryEntry::FileEntry(file));
     }
     match sort.as_str() {
         "mtime" => listed.sort_by(|a, b| mtime_of(b).cmp(mtime_of(a))),

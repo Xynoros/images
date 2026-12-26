@@ -1,6 +1,7 @@
 //! The record as one thing: an append writes the line and changes the views,
 //! and a rebuild makes the views what the log says.
 
+use crate::catalog::{Catalog, Gathering};
 use crate::index::UriIndex;
 use crate::log::{Appended, Log, NotAppended};
 use crate::names::Ways;
@@ -20,6 +21,9 @@ pub struct Record {
     pub views: Views,
     pub projections: Projections,
     pub index: UriIndex,
+    /// Every resource that has a view, or none when that is not known: a list
+    /// without one of them would say that it is not there.
+    catalog: Option<Catalog>,
 }
 
 /// What a rebuild did.
@@ -64,6 +68,7 @@ impl Record {
             views: Views::new(state_dir),
             projections: Projections::new(state_dir),
             index: UriIndex::new(root, state_dir),
+            catalog: None,
         }
     }
 
@@ -91,8 +96,12 @@ impl Record {
                 }
             };
             let before = view::places(&view);
+            let held = view.contains_key("lastSequence");
             view::apply(&mut view, &appended.events);
             self.views.save(id, &view)?;
+            if let Some(catalog) = &mut self.catalog {
+                catalog.put(id, &view, held);
+            }
             let after = view::places(&view);
             self.index
                 .follow(id, &before, &after, &mut Ways::default())?;
@@ -145,30 +154,43 @@ impl Record {
         }
     }
 
-    /// The view of every resource that has a view file: the one its events add
-    /// up to, where the file cannot be read as one.
-    pub fn every_view(&self) -> Result<Vec<Object>, RecordError> {
-        let mut views = Vec::new();
+    /// Every resource that has a view, as a list tells of it. The views are read
+    /// for it only when it is not known: after a start without a rebuild, or when
+    /// one of them could not be read before.
+    pub fn catalog(&mut self) -> Result<&Catalog, RecordError> {
+        let catalog = match self.catalog.take() {
+            Some(catalog) => catalog,
+            None => self.read_catalog()?,
+        };
+        Ok(self.catalog.insert(catalog))
+    }
+
+    /// Read every view, one at a time: together they can take more memory than
+    /// there is.
+    fn read_catalog(&self) -> Result<Catalog, RecordError> {
+        let mut gathering = Gathering::default();
         for path in self.views.files()? {
             // The name of a resource's file is its id. Another file is nobody's.
             let id = path.file_stem().and_then(OsStr::to_str);
-            views.extend(match (view::read(&path), id.map(ResourceId::new)) {
-                (Some(view), _) => Some(view),
-                (None, Some(Ok(id))) => view::build(&id, &self.resource_events(&id)?),
-                (None, _) => None,
-            });
+            if let Some(Ok(id)) = id.map(ResourceId::new)
+                && self.views.path(&id)? == path
+                && let Some(view) = self.view(&id)?
+            {
+                gathering.add(&id, &view);
+            }
         }
-        Ok(views)
+        Ok(gathering.catalog())
     }
 
-    /// Make a resource's view what `events` add up to, and add the places of
-    /// its files to those `held`. Answers where its view is: with no events it
-    /// has none.
+    /// Make a resource's view what `events` add up to, add the places of its
+    /// files to those `held`, and gather it for the catalog. Answers where its
+    /// view is: with no events it has none.
     fn rebuild_view(
         &self,
         id: &ResourceId,
         events: &[Object],
         held: &mut BTreeMap<String, ResourceId>,
+        gathering: &mut Gathering,
     ) -> Result<Option<PathBuf>, RecordError> {
         let Some(view) = view::build(id, events) else {
             return Ok(None);
@@ -176,6 +198,7 @@ impl Record {
         let path = self.views.save_if_changed(id, &view)?;
         let places = view::places(&view).into_iter();
         held.extend(places.map(|place| (place, id.clone())));
+        gathering.add(id, &view);
         Ok(Some(path))
     }
 
@@ -185,6 +208,7 @@ impl Record {
     /// no stream.
     pub fn rebuild(&mut self) -> Result<Rebuilt, RecordError> {
         let mut rebuilt = Rebuilt::default();
+        self.catalog = None;
         self.projections.clear()?;
         let streams = self.log.streams()?;
         rebuilt.notes.extend(streams.notes);
@@ -193,15 +217,19 @@ impl Record {
             rebuilt.failed.push((dir, error.to_string()));
         }
         let mut known: HashSet<String> = HashSet::new();
-        let mut written: HashSet<PathBuf> = HashSet::new();
+        let mut read: HashSet<PathBuf> = HashSet::new();
         let mut held = BTreeMap::new();
+        let mut gathering = Gathering::default();
+        let mut all_gathered = true;
         for stream in streams.names {
-            let outcome = self.log.read(&stream).and_then(|read| {
-                rebuilt.notes.extend(read.unread);
+            let outcome = self.log.read(&stream).and_then(|found| {
+                rebuilt.notes.extend(found.unread);
                 match &stream {
-                    StreamName::Resource(id) => self.rebuild_view(id, &read.events, &mut held),
+                    StreamName::Resource(id) => {
+                        self.rebuild_view(id, &found.events, &mut held, &mut gathering)
+                    }
                     StreamName::Vocabulary | StreamName::Principal(_) => {
-                        for event in &read.events {
+                        for event in &found.events {
                             self.projections.apply(event)?;
                         }
                         Ok(None)
@@ -212,12 +240,19 @@ impl Record {
                 Ok(view) => {
                     let viewed = view.is_some();
                     rebuilt.views += usize::from(viewed);
-                    written.extend(view);
+                    read.extend(view);
                     viewed
                 }
                 // The view of a resource whose stream fails is kept.
                 Err(error) => {
                     rebuilt.failed.push((stream.to_string(), error.to_string()));
+                    if let StreamName::Resource(id) = &stream {
+                        match self.views.get(id)? {
+                            Some(view) => gathering.add(id, &view),
+                            None => all_gathered = false,
+                        }
+                        read.insert(self.views.path(id)?);
+                    }
                     true
                 }
             };
@@ -231,6 +266,8 @@ impl Record {
             rebuilt.failed.push((stream, error.to_string()));
         }
 
+        self.catalog = all_gathered.then(|| gathering.catalog());
+
         let files = self.views.files().unwrap_or_else(|error| {
             xynolog_logging::error(
                 "The views of resources with no stream were not deleted",
@@ -238,9 +275,9 @@ impl Record {
             );
             Vec::new()
         });
-        // What was just made right is not read again: together, the views can
-        // take more memory than there is.
-        for path in files.into_iter().filter(|path| !written.contains(path)) {
+        // What was just read is not read again: together, the views can take
+        // more memory than there is.
+        for path in files.into_iter().filter(|path| !read.contains(path)) {
             let view = view::read(&path);
             let of = view
                 .as_ref()
@@ -267,7 +304,10 @@ mod tests {
     use crate::traced::Seen;
     use std::collections::BTreeSet;
     use xynolog::channels::{
-        MarkAdded, MarkBodyUpdated, MarkEntityTagAdded, PrincipalProfiled, YieldCreated,
+        JobAssigned, JobCancelled, JobCompleted, JobFailed, JobStarted, MarkAdded, MarkArchived,
+        MarkBodyUpdated, MarkEntityTagAdded, MarkEntityTagRemoved, MarkRemoved, MarkUnarchived,
+        PERSISTED_EVENT_TYPES, PrincipalProfiled, Recorded, YieldCloned, YieldCreated, YieldMoved,
+        YieldRepresentationAdded, YieldRepresentationRemoved, YieldUpdated,
     };
 
     const ALICE: &str = "did:web:kb.example:users:alice%40kb.example";
@@ -314,6 +354,20 @@ mod tests {
             view.expect("a view is held")
         }
 
+        /// The record as a start without a rebuild finds it.
+        fn found(&self) -> Record {
+            Record::new(&self.root, &self.root.join("state"))
+        }
+
+        /// Every resource as a rebuild elsewhere, from the log alone, lists it.
+        fn listed_by_the_log(&self) -> Vec<Value> {
+            let state = self.root.join("elsewhere");
+            let mut record = Record::new(&self.root, &state);
+            record.rebuild().expect("the views are rebuilt");
+            std::fs::remove_dir_all(state).expect("the views are deleted");
+            listed(&mut record)
+        }
+
         fn rebuilt(&mut self) -> Rebuilt {
             self.record.rebuild().expect("the views are rebuilt")
         }
@@ -329,6 +383,10 @@ mod tests {
                     .collect::<Vec<_>>(),
             })
         }
+    }
+
+    fn listed(record: &mut Record) -> Vec<Value> {
+        record.catalog().expect("every view is read").all()
     }
 
     impl Drop for Kept {
@@ -612,7 +670,7 @@ mod tests {
 
         let read = kept.record.view("res-1").expect("the log is read");
         assert_eq!(read.as_ref(), Some(&whole));
-        assert_eq!(kept.record.every_view().expect("they are read"), [whole]);
+        assert_eq!(listed(&mut kept.found()), kept.listed_by_the_log());
 
         let payload = json!({ "entityType": "Person" });
         kept.append(&event(
@@ -640,13 +698,161 @@ mod tests {
         let shard = kept.root.join("state/resources/a-shard");
         made_unreadable(&shard);
 
-        assert!(kept.record.every_view().is_err());
+        let mut found = kept.found();
+        for _ in 0..2 {
+            assert!(found.catalog().is_err());
+        }
         let rebuilt = kept.rebuilt();
         assert_eq!((rebuilt.views, rebuilt.reaped.len()), (1, 0));
         assert!(path.exists());
+        assert_eq!(listed(&mut kept.record), kept.listed_by_the_log());
 
         std::fs::remove_file(&shard).expect("the link is removed");
+        assert_eq!(listed(&mut found).len(), 2);
         assert_eq!(kept.rebuilt().reaped, [path]);
+    }
+
+    /// An event of `C` in the stream of `res-1`, whose payload is held to the type
+    /// `C` gives it.
+    fn of<C: Recorded>(payload: Value) -> Object {
+        serde_json::from_value::<C::Event>(payload.clone()).expect("the payload is its event's");
+        event(C::NAME, ALICE, Some("res-1"), payload)
+    }
+
+    /// An event of each kind a resource's stream has, some twice, so that each has
+    /// something to change.
+    fn of_every_kind() -> Vec<Object> {
+        let annotation = |id: &str| {
+            json!({
+                "@context": "http://www.w3.org/ns/anno.jsonld",
+                "type": "Annotation",
+                "id": id,
+                "motivation": "tagging",
+                "target": { "source": "res-1" },
+                "created": "2026-01-01T00:00:00.000Z",
+            })
+        };
+        let mut cloned = a_text_made_by(ALICE, "A copy");
+        cloned["parentResourceId"] = json!("res-2");
+        cloned["entityTypes"] = json!(["Letter"]);
+        let picture = json!({
+            "mediaType": "image/png",
+            "checksum": "cd34",
+            "rel": "source",
+            "storageUri": "file://a.png",
+        });
+        let tag = json!({ "type": "TextualBody", "value": "Person", "purpose": "tagging" });
+        let job = |more: Value| {
+            let mut payload = json!({ "jobId": "job-1", "jobType": "mark" });
+            for (name, value) in more.as_object().expect("an object") {
+                payload[name] = value.clone();
+            }
+            payload
+        };
+        vec![
+            of::<YieldCreated>(a_text_made_by(ALICE, "One")),
+            of::<YieldCloned>(cloned),
+            of::<YieldUpdated>(json!({ "contentChecksum": "ab12", "contentByteSize": 7 })),
+            of::<YieldRepresentationAdded>(json!({ "representation": picture })),
+            of::<YieldMoved>(json!({ "fromUri": "file://a.png", "toUri": "file://b.png" })),
+            of::<YieldRepresentationRemoved>(json!({ "checksum": "cd34" })),
+            of::<MarkEntityTagAdded>(json!({ "entityType": "Person" })),
+            of::<MarkEntityTagAdded>(json!({ "entityType": "Place" })),
+            of::<MarkEntityTagRemoved>(json!({ "entityType": "Person" })),
+            of::<MarkAdded>(json!({ "annotation": annotation("ann-1") })),
+            of::<MarkAdded>(json!({ "annotation": annotation("ann-2") })),
+            of::<MarkBodyUpdated>(json!({
+                "annotationId": "ann-1",
+                "operations": [{ "op": "add", "item": tag }],
+            })),
+            of::<MarkRemoved>(json!({ "annotationId": "ann-1" })),
+            of::<MarkArchived>(json!({})),
+            of::<MarkUnarchived>(json!({})),
+            of::<JobAssigned>(job(
+                json!({ "resourceId": "res-1", "holder": BOB, "requester": ALICE }),
+            )),
+            of::<JobStarted>(job(json!({}))),
+            of::<JobFailed>(job(json!({ "error": "it was tired" }))),
+            of::<JobCancelled>(job(json!({ "requester": ALICE }))),
+            of::<JobCompleted>(job(json!({}))),
+        ]
+    }
+
+    /// Before a restart, after one without a rebuild, and after one with it.
+    #[test]
+    fn the_catalog_is_what_the_log_says_after_every_kind_of_event() {
+        let kinds: BTreeSet<String> = of_every_kind()
+            .iter()
+            .map(|event| event["type"].as_str().expect("a type").to_owned())
+            .collect();
+        let of_a_resource = |kind: &&&str| {
+            let stream = StreamName::of(kind, Some("res-1"), Some(ALICE));
+            matches!(stream, Ok(StreamName::Resource(_)))
+        };
+        let recorded = PERSISTED_EVENT_TYPES.iter().filter(of_a_resource);
+        assert_eq!(kinds, recorded.map(|&kind| kind.to_owned()).collect());
+
+        let mut kept = Kept::new();
+        kept.append(&created("res-0"));
+        let mut before = listed(&mut kept.record);
+        for event in of_every_kind() {
+            kept.append(&event);
+            let expected = kept.listed_by_the_log();
+            let kind = event["type"].as_str().expect("a type");
+            assert_eq!(listed(&mut kept.record), expected, "{kind}");
+            assert_eq!(listed(&mut kept.found()), expected, "{kind}: started again");
+            // No list tells of a job, nor of what an annotation says.
+            let untold = kind.starts_with("job:") || kind == MarkBodyUpdated::NAME;
+            assert_eq!(expected == before, untold, "{kind}");
+            before = expected;
+        }
+        kept.rebuilt();
+        assert_eq!(listed(&mut kept.record), before);
+    }
+
+    /// A copy of a view beside the views is no second resource.
+    #[test]
+    fn a_view_in_a_file_that_is_not_its_resources_is_in_no_list() {
+        let mut kept = Kept::new();
+        kept.append(&created("res-1"));
+        let view = crate::indented(&kept.viewed("res-1"));
+        for name in ["res-1.json", "res-2.json", "not an id.json"] {
+            let beside = kept.root.join("state/resources").join(name);
+            std::fs::write(beside, &view).expect("it is written");
+        }
+        assert_eq!(listed(&mut kept.found()), kept.listed_by_the_log());
+        kept.rebuilt();
+        assert_eq!(listed(&mut kept.record), kept.listed_by_the_log());
+    }
+
+    /// One whose view cannot be read either cannot be told, and is not left out.
+    #[test]
+    fn a_resource_whose_stream_cannot_be_read_is_listed_as_its_view_has_it() {
+        let mut kept = Kept::new();
+        kept.append(&created("res-1"));
+        kept.append(&created("res-2"));
+        let expected = listed(&mut kept.record);
+        let (stream, view) = (
+            kept.file("resources/res-1"),
+            kept.record.views.path("res-1"),
+        );
+        let (view, aside) = (view.expect("a path"), kept.root.join("aside"));
+        std::fs::rename(&stream, &aside).expect("the log's file is put aside");
+        made_unreadable(&stream);
+        assert_eq!(kept.rebuilt().failed.len(), 1);
+        assert_eq!(listed(&mut kept.record), expected);
+
+        std::fs::remove_file(&view).expect("the view is taken away");
+        made_unreadable(&view);
+        assert_eq!(kept.rebuilt().failed.len(), 1);
+        let why = kept.record.catalog().err().expect("it is not known");
+        assert!(why.to_string().contains("res-1"), "{why}");
+        kept.append(&created("res-3"));
+        assert!(kept.record.catalog().is_err());
+
+        std::fs::remove_file(&stream).expect("the link is removed");
+        std::fs::rename(&aside, &stream).expect("the log's file is put back");
+        assert_eq!(listed(&mut kept.record), kept.listed_by_the_log());
     }
 
     /// A text whose file is at `place` in the working tree.
@@ -694,6 +900,7 @@ mod tests {
             record.rebuild().expect("the views are rebuilt");
             [below(&fresh.join("resources")), below(&fresh.join(INDEX))]
         };
+        let catalog = kept.listed_by_the_log();
         let view = kept.record.views.path("res-1").expect("a path");
         let entry_of = |place: &str| {
             let entries = below(&state.join(INDEX));
@@ -775,6 +982,7 @@ mod tests {
             assert_eq!((rebuilt.views, rebuilt.failed.len()), (2, 0), "{damage}");
             let found = [below(&state.join("resources")), below(&state.join(INDEX))];
             assert!(found == expected, "{damage}: {found:?}");
+            assert_eq!(listed(&mut kept.record), catalog, "{damage}");
         }
     }
 
