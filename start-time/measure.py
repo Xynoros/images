@@ -145,8 +145,12 @@ def stored(chance, sequence, kind, resource, payload):
     return json.dumps(event, separators=(",", ":"))
 
 
+# Whether every file of a log is in one directory, and not in 256.
+TOGETHER = False
+
+
 def place_of(resource):
-    return f"documents/{resource[:2]}/{resource}.txt"
+    return f"documents/{'all' if TOGETHER else resource[:2]}/{resource}.txt"
 
 
 def text_of(resource):
@@ -272,7 +276,7 @@ def stand_in():
     return f"http://127.0.0.1:{server.server_port}"
 
 
-def configured(work, root, state, port, gateway):
+def configured(work, root, state, port, gateway, skip_rebuild=False):
     """The document an Archivist is started with."""
     document = work / "archivist.json"
     document.write_text(json.dumps({
@@ -283,7 +287,7 @@ def configured(work, root, state, port, gateway):
         "anchoredTextDir": str(work / "anchored-text"),
         "engines": {"jobs": {}, "actors": {}},
         "port": port,
-        "skipRebuild": False,
+        "skipRebuild": skip_rebuild,
         "staging": {"flushMs": 250, "maxWaitMs": 2000},
         "logLevel": "info",
         "logFormat": "json",
@@ -291,11 +295,11 @@ def configured(work, root, state, port, gateway):
     return document
 
 
-def start(program, work, root, state, port, gateway, under=(), while_healthy=lambda: None):
+def start(program, work, root, state, port, gateway, under=(), while_healthy=lambda: None, skip_rebuild=False):
     """Start the Archivist, wait until it is healthy, stop it, and say when it said what."""
     for directory in (state, work / "anchored-text"):
         directory.mkdir(parents=True, exist_ok=True)
-    document = configured(work, root, state, port, gateway)
+    document = configured(work, root, state, port, gateway, skip_rebuild)
     try:
         urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5)
         raise SystemExit(f"Something answers on port {port} already")
