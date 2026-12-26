@@ -22,6 +22,7 @@ import hashlib
 import itertools
 import json
 import os
+import queue
 import random
 import shutil
 import signal
@@ -47,6 +48,17 @@ class StandIn(BaseHTTPRequestHandler):
 
     protocol_version = "HTTP/1.1"
     keys = {"keys": []}
+    # What is to be sent to whoever listens to a channel, and what was sent back, by its correlation id.
+    streams = []
+    replies = queue.Queue()
+
+    @classmethod
+    def ask(cls, channel, payload, correlation):
+        frame = json.dumps({"channel": channel, "payload": payload, "correlationId": correlation})
+        listening = [frames for channels, frames in cls.streams if channel in channels]
+        if not listening:
+            raise SystemExit(f"Nobody listens to {channel}")
+        listening[-1].put(f"event: bus-event\nid: e-{channel}:{correlation}\ndata: {frame}\n\n")
 
     def log_message(self, *_):
         pass
@@ -74,7 +86,7 @@ class StandIn(BaseHTTPRequestHandler):
             self.send_error(404)
 
     def do_POST(self):
-        self.rfile.read(int(self.headers.get("content-length", 0)))
+        body = self.rfile.read(int(self.headers.get("content-length", 0)))
         if self.path == "/token":
             self.answer({"access_token": "a-token", "token_type": "Bearer", "expires_in": 86400})
         elif self.path == "/bus/subscribe":
@@ -82,13 +94,24 @@ class StandIn(BaseHTTPRequestHandler):
             self.send_header("content-type", "text/event-stream")
             self.send_header("connection", "close")
             self.end_headers()
+            frames = queue.Queue()
+            self.streams.append((json.loads(body).get("global") or [], frames))
+            frame = "event: ping\ndata: {}\n\n"
             try:
                 while True:
-                    self.wfile.write(b"event: ping\ndata: {}\n\n")
+                    self.wfile.write(frame.encode())
                     self.wfile.flush()
-                    time.sleep(5)
+                    try:
+                        frame = frames.get(timeout=5)
+                    except queue.Empty:
+                        frame = "event: ping\ndata: {}\n\n"
             except OSError:
                 pass
+        elif self.path == "/bus/emit":
+            emitted = json.loads(body)
+            if emitted.get("correlationId"):
+                self.replies.put((time.monotonic(), emitted, len(body)))
+            self.answer({"accepted": True}, 202)
         else:
             self.answer({"accepted": True}, 202)
 
@@ -249,10 +272,8 @@ def stand_in():
     return f"http://127.0.0.1:{server.server_port}"
 
 
-def start(program, work, root, state, port, gateway, under=(), while_healthy=lambda: None):
-    """Start the Archivist, wait until it is healthy, stop it, and say when it said what."""
-    for directory in (state, work / "anchored-text"):
-        directory.mkdir(parents=True, exist_ok=True)
+def configured(work, root, state, port, gateway):
+    """The document an Archivist is started with."""
     document = work / "archivist.json"
     document.write_text(json.dumps({
         "gatewayUrl": gateway,
@@ -267,6 +288,14 @@ def start(program, work, root, state, port, gateway, under=(), while_healthy=lam
         "logLevel": "info",
         "logFormat": "json",
     }))
+    return document
+
+
+def start(program, work, root, state, port, gateway, under=(), while_healthy=lambda: None):
+    """Start the Archivist, wait until it is healthy, stop it, and say when it said what."""
+    for directory in (state, work / "anchored-text"):
+        directory.mkdir(parents=True, exist_ok=True)
+    document = configured(work, root, state, port, gateway)
     try:
         urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5)
         raise SystemExit(f"Something answers on port {port} already")

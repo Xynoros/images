@@ -12,8 +12,9 @@ permissions:
   contents: read
 
 env:
-  # Annotations found by their ids, on top of images#231, with the parts of its rebuild timed.
-  BY_ID: 2209e9f7
+  # main, and images#235, whose rebuild reads no view it has just written.
+  BEFORE: afe7ede9
+  AFTER: 9f9f584d
 
 concurrency:
   group: archivist-start-time
@@ -46,7 +47,7 @@ jobs:
       - name: Build the Archivist
         env:
           SDK_ARTIFACTS: ${{ runner.temp }}/sdk-artifacts
-        run: start-time/build.sh "$RUNNER_TEMP/built" "parts=$BY_ID:parts"
+        run: start-time/build.sh "$RUNNER_TEMP/built" "before=$BEFORE" "after=$AFTER"
       - uses: actions/upload-artifact@v7
         with:
           name: archivist-for-start-time
@@ -62,37 +63,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: the runner's disk
-            logs: --log 10000x5 --log 50000x5 --states settled,cold,copied
-            builds: parts
-            runs: 2
-          - name: an ordinary file system
-            logs: --log 10000x5 --log 50000x5 --states settled,cold,copied
-            builds: parts
-            runs: 2
-            ext4: ordinary
-          - name: a slower disk
-            logs: --log 10000x5 --states settled,copied
-            builds: parts
-            runs: 2
-            ext4: slower
-          - name: 100,000 resources
-            logs: --log 100000x5 --states settled,copied
-            builds: parts
-            runs: 2
-          - name: long histories
-            logs: --log 1000x250 --log 5x50000 --states settled
-            builds: parts
-            runs: 2
+          - name: a limit of 2 GB
+            measured: ceiling.py --log 100000x5 --memory 2G --runs 2 --archivist before=$BUILT/before --archivist after=$BUILT/after
+          - name: the list of resources
+            measured: listing.py --log 10000x5 --log 50000x5 --runs 3 --archivist $BUILT/after
+          - name: with no limit
+            measured: measure.py --log 50000x5 --log 100000x5 --states settled --runs 3 --starts-alone --out $RUNNER_TEMP/results.json --archivist before=$BUILT/before --archivist after=$BUILT/after
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/download-artifact@v8
         with:
           name: archivist-for-start-time
           path: ${{ runner.temp }}/built
-      - name: Make the file system
-        if: matrix.ext4
-        run: start-time/file-system.sh "$RUNNER_TEMP/start-time" "${{ matrix.ext4 == 'slower' && 5 || 0 }}"
       - name: What the machine and its disk are
         run: |
           mkdir -p "$RUNNER_TEMP/start-time"
@@ -103,17 +85,16 @@ jobs:
           lsblk -o NAME,TYPE,SIZE,FSTYPE,MOUNTPOINTS,MODEL,VENDOR,ROTA,SCHED
           grep -H . /sys/block/*/queue/write_cache /sys/block/*/queue/fua || true
           sysctl vm.dirty_background_ratio vm.dirty_ratio vm.dirty_expire_centisecs vm.dirty_writeback_centisecs
-      - name: Measure the start
+      - name: Measure
+        env:
+          BUILT: ${{ runner.temp }}/built
         run: |
-          command -v strace >/dev/null || sudo apt-get install --yes -qq strace
-          chmod +x "$RUNNER_TEMP"/built/*
-          for name in ${{ matrix.builds }}; do builds+=(--archivist "$name=$RUNNER_TEMP/built/$name"); done
-          python3 start-time/measure.py --starts-alone "${builds[@]}" --work "$RUNNER_TEMP/start-time" \
-            --out "$RUNNER_TEMP/results.json" --runs ${{ matrix.runs }} ${{ matrix.logs }} | tee "$RUNNER_TEMP/said.txt"
+          chmod +x "$BUILT"/*
+          python3 start-time/${{ matrix.measured }} --work "$RUNNER_TEMP/start-time" | tee "$RUNNER_TEMP/said.txt"
           { echo "### ${{ matrix.name }}"; echo; grep '^|' "$RUNNER_TEMP/said.txt"; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: start-time ${{ strategy.job-index }}
-          path: ${{ runner.temp }}/results.json
+          path: ${{ runner.temp }}/said.txt
           if-no-files-found: ignore
