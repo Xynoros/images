@@ -35,8 +35,8 @@ const STAMP = `${Date.now().toString(36)}`;
  *
  * What a run exercises follows from the budget a detection opens with
  * (protocol/contract/WORKER-SERVICE.md D3 and D21; `derive_detection_budget` in
- * `worker/jobs/src/chunk_plan.rs`), which sizes every call from the provider's
- * limits:
+ * `packages/rust/worker-jobs/src/chunk_plan.rs`), which sizes every call from
+ * the provider's limits:
  *
  *   - OUTPUT per call is capped at what the provider's output rate produces
  *     in HALF the worker's 10-minute call bound: the published rate where

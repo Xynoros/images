@@ -15,7 +15,7 @@ on the bus, in the index and in the anchored-text store. The launcher starts it 
 | Image | `ghcr.io/xynolog/xynolog-smelter` |
 | Port | 24101 (`/health`, and nothing else: everything it does is on the bus, in the index and in the anchored-text store) |
 | Command | `/usr/local/bin/xynolog-smelter --config /etc/xynolog/smelter.json` |
-| Code | Rust: [src](src) and its crate [follow](follow) in this directory, and its crates [pdf-text](../packages/rust/pdf-text/README.md), [pdfium](../packages/rust/pdfium/README.md) and [tesseract](../packages/rust/tesseract/README.md) |
+| Code | Rust: [src](src) in this directory, and its crates [smelter-follow](../packages/rust/smelter-follow/README.md), [pdf-text](../packages/rust/pdf-text/README.md), [pdfium](../packages/rust/pdfium/README.md) and [tesseract](../packages/rust/tesseract/README.md) |
 | Specification | [protocol/contract/SMELTER.md](https://github.com/xynolog/protocol/blob/main/contract/SMELTER.md) |
 | Judged by | [protocol/conformance/ocaml/smelter](https://github.com/xynolog/protocol/blob/main/conformance/ocaml/smelter/README.md) |
 | Published | to no package index: the image only |
@@ -200,7 +200,7 @@ Its five crates are members of the Rust workspace in
 | Crate | What it is |
 | --- | --- |
 | `xynolog-smelter`, [src](src) | The process: what it is started with, what it refuses to start on, the drivers it makes, its health |
-| `xynolog-smelter-follow`, [follow](follow) | What it does as it follows the record: the events it applies and what each does to the index and the anchored-text store, the work a start plans ([`reconcile-cases.json`](https://github.com/xynolog/protocol/blob/main/definitions/tables/smelter/reconcile_cases.ml)), what made the index, the rebuild of anchored text, and the lines it logs |
+| `xynolog-smelter-follow`, [packages/rust/smelter-follow](../packages/rust/smelter-follow/README.md) | What it does as it follows the record: the events it applies and what each does to the index and the anchored-text store, the work a start plans ([`reconcile-cases.json`](https://github.com/xynolog/protocol/blob/main/definitions/tables/smelter/reconcile_cases.ml)), what made the index, the rebuild of anchored text, and the lines it logs |
 | `xynolog-pdf-text`, [packages/rust/pdf-text](../packages/rust/pdf-text/README.md) | A PDF's text by its class, as [`extraction-cases.json`](https://github.com/xynolog/protocol/blob/main/definitions/tables/smelter/extraction_cases.ml) states it, from what a reader and an engine hand over, each behind a trait whose second implementation answers what a test states |
 | `xynolog-pdfium`, [packages/rust/pdfium](../packages/rust/pdfium/README.md) | The reader: PDFium, on the one thread every call into it is made on. The Smelter's only `unsafe` code |
 | `xynolog-tesseract`, [packages/rust/tesseract](../packages/rust/tesseract/README.md) | The engine: the `tesseract` program, run once for each image. The only crate that starts a process |

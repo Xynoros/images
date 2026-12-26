@@ -1,0 +1,10 @@
+# Clippy reads the first clippy.toml it meets going up from a crate, and that
+# one alone. So this is every crate's that has none of its own: the services'
+# programs, and those in packages/rust.
+#
+# The Archivist runs on any file system that can hold a git clone, and some of
+# them have no hard links: exFAT and some network shares among them.
+disallowed-methods = [
+  { path = "std::fs::hard_link", reason = "some file systems have none: give_name in archivist/src/content.rs takes a name only where nothing has it" },
+  { path = "tokio::fs::hard_link", reason = "some file systems have none: give_name in archivist/src/content.rs takes a name only where nothing has it" },
+]

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# convert-instruments.sh — runs convert-instruments.rs, beside this file, on a
-# knowledge base:
+# convert-instruments.sh — runs xynolog-archivist-record's example program of
+# that name on a knowledge base:
 #
 #   archivist/tools/convert-instruments.sh /path/to/kb [--confirm]
 #
