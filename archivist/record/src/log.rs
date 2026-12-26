@@ -2,6 +2,7 @@
 //! vocabulary and one for each principal, each line a stored event.
 
 use crate::ahead::{LARGEST_AHEAD, ahead, small};
+use crate::clock::{noted, tallied, timed};
 use crate::shard::{hashed, shard_path};
 use crate::{Object, RecordError, disk, failed};
 use jsonschema::Validator;
@@ -134,7 +135,7 @@ fn flush_files(paths: &[PathBuf]) -> Result<(), RecordError> {
         if path.is_file()
             && let Ok(file) = File::open(path)
         {
-            file.sync_data().map_err(|e| cannot_flush(path, e))?;
+            tallied("a file flushed", || file.sync_data()).map_err(|e| cannot_flush(path, e))?;
         }
         Ok(())
     };
@@ -523,7 +524,7 @@ impl Log {
     /// in it that is misplaced there.
     fn looked_in(&self, path: &Path) -> Result<(Vec<PathBuf>, Option<String>), RecordError> {
         let dir = self.root.join(path);
-        let entries = match listed(&dir) {
+        let entries = match tallied("a directory searched", || listed(&dir)) {
             Ok(entries) => entries,
             // Reading the stream says why.
             Err(_) if self.is_a_streams(&dir) => return Ok((Vec::new(), None)),
@@ -784,6 +785,7 @@ impl Log {
     /// is no file is passed over, and so is what cannot be opened: reading it
     /// says why.
     pub fn flush(&self) -> Result<(), RecordError> {
+        let began = std::time::Instant::now();
         let mut streams = vec![self.stream_dir(&StreamName::Vocabulary)];
         for base in [self.resources(), self.principals()] {
             streams.extend(Log::sharded(&base, &mut Vec::new())?);
@@ -806,9 +808,13 @@ impl Log {
                     .map(Path::to_path_buf),
             );
         }
-        flush_files(&files)?;
-        directories.iter().try_for_each(|directory| {
-            disk::flush_directory(directory).map_err(|e| cannot_flush(directory, e))
+        noted("the flush: files and directories found", began);
+        timed("the flush: files", || flush_files(&files))?;
+        timed("the flush: directories", || {
+            directories.iter().try_for_each(|directory| {
+                tallied("a directory flushed", || disk::flush_directory(directory))
+                    .map_err(|e| cannot_flush(directory, e))
+            })
         })
     }
 }

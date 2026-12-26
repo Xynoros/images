@@ -3,7 +3,7 @@
 
 use crate::ahead::{Found, ahead, found};
 use crate::catalog::{Catalog, Gathering};
-use crate::clock::{noted, timed};
+use crate::clock::{noted, tallied, timed};
 use crate::index::UriIndex;
 use crate::log::{Appended, Log, NotAppended};
 use crate::names::Ways;
@@ -205,7 +205,9 @@ impl Record {
         let Some(view) = view::build(id, events) else {
             return Ok(None);
         };
-        let path = views.save_if_changed(id, &view, found)?;
+        let path = tallied("a view compared, and written", || {
+            views.save_if_changed(id, &view, found)
+        })?;
         held.extend(places_of(id, &view));
         gathering.add(id, &view);
         Ok(Some(path))
@@ -240,13 +242,18 @@ impl Record {
             ..
         } = self;
         let fetch = |stream: &StreamName| {
-            let fetched = log.fetch(stream);
+            let fetched = tallied("a stream read", || log.fetch(stream));
             let view = match stream {
                 // That of a stream that fails is not compared with anything.
                 StreamName::Resource(id) if fetched.is_ok() => views.path(id).ok(),
                 _ => None,
             };
-            (fetched, view.map_or(Found::Nothing, |path| found(&path)))
+            (
+                fetched,
+                view.map_or(Found::Nothing, |path| {
+                    tallied("a view looked for", || found(&path))
+                }),
+            )
         };
         ahead(&streams.names, fetch, |stream, (fetched, view)| {
             let outcome = log.read_fetched(stream, fetched).and_then(|read| {

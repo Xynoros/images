@@ -2,7 +2,7 @@
 //! working tree.
 
 use crate::ahead::{ahead, found};
-use crate::clock::timed;
+use crate::clock::{tallied, timed};
 use crate::log::listed;
 use crate::names::Ways;
 use crate::shard::{hashed, shard_path};
@@ -202,9 +202,11 @@ impl UriIndex {
         let mut unwritten = Vec::new();
         ahead(
             &held.iter().collect::<Vec<_>>(),
-            |(place, _)| found(&self.path(place)),
+            |(place, _)| tallied("an index entry looked for", || found(&self.path(place))),
             |(place, resource_id), found| {
-                match write_if_changed(&self.path(place), &entry(place, resource_id), found) {
+                match tallied("an index entry compared, and written", || {
+                    write_if_changed(&self.path(place), &entry(place, resource_id), found)
+                }) {
                     Ok(()) => written.push(*place),
                     Err(error) => unwritten.push(((*resource_id).clone(), error)),
                 }

@@ -188,7 +188,7 @@ async fn serve(
             .collect();
         xynolog_logging::info(
             "Parts of the rebuild",
-            json!({ "component": "archivist", "seconds": seconds }),
+            json!({ "component": "archivist", "seconds": seconds, "each": xynolog_archivist_record::clock::tallies() }),
         );
         xynolog_logging::info(
             "Views rebuilt",
