@@ -65,27 +65,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: the runner's disk
-            asks: --log 10000x5 --log 50000x5 --states settled,cold,copied --runs 3
-          - name: the runner's disk, 100,000 resources
-            asks: --log 100000x5 --states settled,cold,copied --runs 3
-          - name: an ordinary file system
-            disk: ordinary
-            asks: --log 10000x5 --log 50000x5 --states settled,cold,copied --runs 3
-          - name: long histories
-            asks: --log 1000x250 --log 100x2500 --log 5x50000 --states settled,cold --runs 3
-          - name: a slower disk
-            disk: slower
-            asks: --log 10000x5 --states settled,cold,copied --runs 3
-          - name: a slower disk, 50,000 resources
-            disk: slower
-            asks: --log 50000x5 --states cold --runs 2
-          - name: a folder served by one thread
-            folder: one
-            asks: --log 10000x5 --states settled,cold,copied --runs 3
-          - name: a folder served by several threads
-            folder: several
-            asks: --log 10000x5 --states settled,cold,copied --runs 3
+          - name: memory
+            asks: --log 5x50000 --log 200x900 --states settled,cold --runs 12
+          - name: a file system in a file
+            disk: "off"
+            asks: --log 50000x5 --states cold --runs 6
+          - name: a file system in a file, read several blocks at once
+            disk: "on"
+            asks: --log 50000x5 --states cold --runs 6
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/download-artifact@v8
@@ -94,10 +81,9 @@ jobs:
           path: ${{ runner.temp }}/built
       - name: Make the file system
         if: matrix.disk
-        run: start-time/file-system.sh "$RUNNER_TEMP/start-time" "${{ matrix.disk == 'slower' && 5 || 0 }}"
-      - name: Serve the folder
-        if: matrix.folder
-        run: start-time/shared-folder.sh "$RUNNER_TEMP/start-time" ${{ matrix.folder }}
+        run: start-time/file-system.sh "$RUNNER_TEMP/start-time" 0 ${{ matrix.disk }}
+      - name: How many blocks it reads at once
+        run: start-time/reads-at-once.sh "$RUNNER_TEMP/start-time"
       - name: What the machine and its disk are
         run: |
           mkdir -p "$RUNNER_TEMP/start-time"
