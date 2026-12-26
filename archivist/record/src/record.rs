@@ -9,7 +9,7 @@ use crate::projections::Projections;
 use crate::view::{self, Views};
 use crate::{Object, RecordError};
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -243,20 +243,21 @@ impl Record {
         Ok(views)
     }
 
-    /// Make a resource's view and its index entries what `events` add up to.
-    /// Answers where its view is: with no events it has none.
+    /// Make a resource's view what `events` add up to, and add the places of
+    /// its files to those `held`. Answers where its view is: with no events it
+    /// has none.
     fn rebuild_view(
-        &mut self,
+        &self,
         id: &ResourceId,
         events: &[Object],
-        ways: &mut Ways,
+        held: &mut BTreeMap<String, ResourceId>,
     ) -> Result<Option<PathBuf>, RecordError> {
         let Some(view) = view::build(id, events) else {
             return Ok(None);
         };
-        let path = self.views.save(id, &view)?;
-        self.index
-            .follow(id, &BTreeSet::new(), &view::places(&view), ways)?;
+        let path = self.views.save_if_changed(id, &view)?;
+        let places = view::places(&view).into_iter();
+        held.extend(places.map(|place| (place, id.clone())));
         Ok(Some(path))
     }
 
@@ -267,8 +268,6 @@ impl Record {
     pub fn rebuild(&mut self) -> Result<Rebuilt, RecordError> {
         let mut rebuilt = Rebuilt::default();
         self.projections.clear()?;
-        self.index.clear()?;
-        let mut ways = Ways::default();
         let streams = self.log.streams()?;
         rebuilt.unread.notes.extend(streams.notes);
         for (dir, error) in streams.unread {
@@ -277,6 +276,7 @@ impl Record {
         }
         let mut known: HashSet<String> = HashSet::new();
         let mut written: HashSet<PathBuf> = HashSet::new();
+        let mut held = BTreeMap::new();
         for stream in streams.names {
             let mut read = || -> Result<Vec<Object>, RecordError> {
                 let read = self.log.read(&stream)?;
@@ -285,7 +285,7 @@ impl Record {
             };
             let outcome = match &stream {
                 StreamName::Resource(id) => {
-                    read().and_then(|events| self.rebuild_view(id, &events, &mut ways))
+                    read().and_then(|events| self.rebuild_view(id, &events, &mut held))
                 }
                 StreamName::Vocabulary | StreamName::Principal(_) => read().and_then(|events| {
                     for event in &events {
@@ -314,6 +314,11 @@ impl Record {
             }
         }
 
+        for (id, error) in self.index.rebuild(&held)? {
+            let stream = StreamName::Resource(id).to_string();
+            rebuilt.unread.failed.push((stream, error.to_string()));
+        }
+
         let files = self.views.files().unwrap_or_else(|error| {
             xynolog_logging::error(
                 "The views of resources with no stream were not deleted",
@@ -321,8 +326,8 @@ impl Record {
             );
             Vec::new()
         });
-        // What was just written is not read again: together, the views can take
-        // more memory than there is.
+        // What was just made right is not read again: together, the views can
+        // take more memory than there is.
         for path in files.into_iter().filter(|path| !written.contains(path)) {
             let view = view::read(&path);
             let of = view
@@ -347,7 +352,8 @@ impl Record {
 mod tests {
     use super::*;
     use crate::agents::a_text_made_by;
-    use std::collections::BTreeMap;
+    use crate::traced::Seen;
+    use std::collections::BTreeSet;
     use xynolog::channels::{
         ConversationRunStarted, ConversationToolsCalled, MarkAdded, MarkBodyUpdated,
         MarkConversationNamed, MarkEntityTagAdded, PrincipalProfiled, YieldCreated, YieldTurnAdded,
@@ -356,6 +362,9 @@ mod tests {
     const ALICE: &str = "did:web:kb.example:users:alice%40kb.example";
     const BOB: &str = "did:web:kb.example:users:bob";
     const KB: &str = "did:web:kb.example";
+
+    /// Where the storage-uri index is in the state directory.
+    const INDEX: &str = "projections/storage-uri";
 
     /// A record of its own for a test, taken away with it.
     struct Kept {
@@ -878,10 +887,190 @@ mod tests {
         assert_eq!(kept.rebuilt().reaped, [path]);
     }
 
-    /// A file it did not write is read, to see whose view it holds.
+    /// A text whose file is at `place` in the working tree.
+    fn created_at(id: &str, place: &str) -> Object {
+        let mut event = created(id);
+        event["payload"]["storageUri"] = json!(format!("file://{place}"));
+        event
+    }
+
+    /// Everything below `dir`: each file with its bytes, each link as one, and
+    /// each directory.
+    fn below(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+        let mut found = BTreeMap::new();
+        let mut pending = vec![dir.to_path_buf()];
+        while let Some(at) = pending.pop() {
+            for entry in std::fs::read_dir(&at).expect("it is listed") {
+                let path = entry.expect("it is listed").path();
+                let kind = std::fs::symlink_metadata(&path).expect("it is there");
+                let name = path.strip_prefix(dir).expect("it is below").to_path_buf();
+                let held = if kind.is_dir() {
+                    None
+                } else if kind.is_symlink() {
+                    Some(b"a link".to_vec())
+                } else {
+                    Some(std::fs::read(&path).expect("it is read"))
+                };
+                if held.is_none() {
+                    pending.push(path);
+                }
+                found.insert(name, held);
+            }
+        }
+        found
+    }
+
     #[test]
-    fn a_rebuild_reads_no_view_it_has_written() {
-        let test = "record::tests::a_rebuild_reads_no_view_it_has_written";
+    fn a_rebuild_puts_right_every_view_and_index_entry_that_is_not_what_the_log_says() {
+        let mut kept = Kept::new();
+        kept.append(&created_at("res-1", "one.txt"));
+        kept.append(&created_at("res-2", "two.txt"));
+        let state = kept.root.join("state");
+        let expected = {
+            let fresh = kept.root.join("fresh");
+            let mut record = Record::new(&kept.root, &fresh);
+            record.rebuild().expect("the views are rebuilt");
+            [below(&fresh.join("resources")), below(&fresh.join(INDEX))]
+        };
+        let view = kept.record.views.path("res-1").expect("a path");
+        let entry_of = |place: &str| {
+            let entries = below(&state.join(INDEX));
+            let holds = |held: &Vec<u8>| String::from_utf8_lossy(held).contains(place);
+            let (path, _) = entries
+                .iter()
+                .find(|(_, held)| held.as_ref().is_some_and(holds))
+                .expect("the place has an entry");
+            state.join(INDEX).join(path)
+        };
+        let (entry, other) = (entry_of("one.txt"), entry_of("two.txt"));
+        let shard = entry.parent().expect("a shard").to_path_buf();
+        let stray = state.join(INDEX).join("ff/ff/of-no-place.json");
+
+        type Damage<'a> = (&'a str, &'a Path, fn(&Path));
+        let changed: fn(&Path) = |path| {
+            let held = std::fs::read_to_string(path).expect("read");
+            std::fs::write(path, held.replace("res-1", "res-9")).expect("written");
+        };
+        let spaced: fn(&Path) = |path| {
+            let held = std::fs::read_to_string(path).expect("read");
+            std::fs::write(path, held + "\n").expect("written");
+        };
+        let cut: fn(&Path) = |path| {
+            let held = std::fs::read(path).expect("read");
+            std::fs::write(path, &held[..held.len() / 2]).expect("written");
+        };
+        let gone: fn(&Path) = |path| std::fs::remove_file(path).expect("removed");
+        let linked: fn(&Path) = |path| {
+            std::fs::remove_file(path).expect("removed");
+            made_unreadable(path);
+        };
+        // A link that leads to what the file is to say is no file that says it.
+        let moved: fn(&Path) = |path| {
+            let state = path.ancestors().find(|above| above.ends_with("state"));
+            let elsewhere = state.expect("it is in it").with_file_name("elsewhere");
+            std::fs::rename(path, &elsewhere).expect("renamed");
+            std::os::unix::fs::symlink(&elsewhere, path).expect("a link is made");
+        };
+        let a_directory: fn(&Path) = |path| {
+            std::fs::remove_file(path).expect("removed");
+            std::fs::create_dir_all(path.join("within")).expect("made");
+            std::fs::write(path.join("within/a.json"), "{}").expect("written");
+        };
+        let a_file: fn(&Path) = |path| {
+            std::fs::remove_dir_all(path).expect("removed");
+            std::fs::write(path, "{}").expect("written");
+        };
+        let added: fn(&Path) = |path| {
+            std::fs::create_dir_all(path.parent().expect("a directory")).expect("made");
+            std::fs::write(path, "{}").expect("written");
+        };
+        let index = state.join(INDEX);
+        let a_link: fn(&Path) = |path| {
+            std::fs::remove_dir_all(path).expect("removed");
+            made_unreadable(path);
+        };
+        let damages: [Damage; 16] = [
+            ("nothing", &view, |_| {}),
+            ("a view changed", &view, changed),
+            ("a view with a line more", &view, spaced),
+            ("a view cut short", &view, cut),
+            ("a view gone", &view, gone),
+            ("a view nobody can read", &view, linked),
+            ("a view that is a link", &view, moved),
+            ("an entry changed", &entry, changed),
+            ("an entry with a line more", &entry, spaced),
+            ("an entry cut short", &entry, cut),
+            ("an entry nobody can read", &other, linked),
+            ("an entry that is a link", &entry, moved),
+            ("a directory in an entry's place", &entry, a_directory),
+            ("a file in a shard's place", &shard, a_file),
+            ("an entry of no place", &stray, added),
+            ("a link in the index's place", &index, a_link),
+        ];
+        for (damage, path, done) in damages {
+            done(path);
+            let rebuilt = kept.rebuilt();
+            assert_eq!(
+                (rebuilt.views, rebuilt.unread.failed.len()),
+                (2, 0),
+                "{damage}"
+            );
+            let found = [below(&state.join("resources")), below(&state.join(INDEX))];
+            assert!(found == expected, "{damage}: {found:?}");
+        }
+    }
+
+    /// What it makes and what it knows are the same as after the first.
+    #[test]
+    fn a_rebuild_writes_no_view_and_no_index_entry_that_has_not_changed() {
+        let test =
+            "record::tests::a_rebuild_writes_no_view_and_no_index_entry_that_has_not_changed";
+        let at = std::env::temp_dir().join(format!("xynolog-record-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&at).expect("a directory for the other process");
+        let Some(seen) = crate::traced::seen(test, &at) else {
+            let mut kept = Kept::new();
+            kept.append(&created_at("res-1", "one.txt"));
+            kept.append(&created_at("res-2", "two.txt"));
+            kept.rebuilt();
+            let key = Ways::default()
+                .place(&kept.root.join("one.txt"))
+                .key()
+                .to_owned();
+            assert_eq!(kept.record.index.alike(&key), ["file://one.txt"]);
+
+            kept.append(&created_at("res-3", "three.txt"));
+            let changed = kept.record.views.path("res-1").expect("a path");
+            std::fs::write(&changed, "{}").expect("it is written");
+            crate::traced::say("again");
+            assert_eq!(kept.rebuilt().views, 3);
+            crate::traced::say("done");
+            assert_eq!(kept.record.index.alike(&key), ["file://one.txt"]);
+            return;
+        };
+        std::fs::remove_dir_all(&at).expect("the directory is removed");
+        let said = |what: &str| {
+            let said = Seen::Said(what.to_owned());
+            seen.iter()
+                .position(|seen| *seen == said)
+                .expect("it is said")
+        };
+        let named: Vec<_> = seen[said("again")..said("done")]
+            .iter()
+            .filter_map(|seen| match seen {
+                Seen::Call(call, path) if call == "rename" => Some(path.as_str()),
+                _ => None,
+            })
+            .filter(|path| path.contains("/state/resources/") || path.contains(INDEX))
+            .filter_map(|path| path.rsplit('/').next())
+            .collect();
+        assert_eq!(named, ["res-1.json"]);
+    }
+
+    /// The view it makes, to see whether it has changed, and each other file, to
+    /// see whose view it holds.
+    #[test]
+    fn a_rebuild_reads_no_view_twice() {
+        let test = "record::tests::a_rebuild_reads_no_view_twice";
         let at = std::env::temp_dir().join(format!("xynolog-record-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&at).expect("a directory for the other process");
         let trace = at.join("trace");
@@ -937,7 +1126,7 @@ mod tests {
             .filter_map(|(_, path)| path.rsplit('/').next()?.strip_suffix(".json"))
             .collect();
         read.sort_unstable();
-        let not_written = ["elsewhere", "failing", "left-over", "no-view"];
-        assert_eq!(read, not_written);
+        let once = ["elsewhere", "failing", "left-over", "no-view", "written"];
+        assert_eq!(read, once);
     }
 }

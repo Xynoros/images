@@ -3,7 +3,9 @@
 use crate::index::place_of;
 use crate::log::listed;
 use crate::shard::shard_path;
-use crate::{Object, RecordError, failed, ids, indented, read_object, write_whole};
+use crate::{
+    Object, RecordError, failed, ids, indented, read_object, write_if_changed, write_whole,
+};
 use serde_json::{Value, json};
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
@@ -511,10 +513,19 @@ impl Views {
         Ok(read(&self.path(resource_id)?))
     }
 
-    /// Write a resource's view, and answer where.
-    pub fn save(&self, resource_id: &str, view: &Object) -> Result<PathBuf, RecordError> {
+    pub fn save(&self, resource_id: &str, view: &Object) -> Result<(), RecordError> {
+        write_whole(&self.path(resource_id)?, &indented(view))
+    }
+
+    /// Write a resource's view unless its file holds it already, and answer
+    /// where that is.
+    pub fn save_if_changed(
+        &self,
+        resource_id: &str,
+        view: &Object,
+    ) -> Result<PathBuf, RecordError> {
         let path = self.path(resource_id)?;
-        write_whole(&path, &indented(view))?;
+        write_if_changed(&path, &indented(view))?;
         Ok(path)
     }
 

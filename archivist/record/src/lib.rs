@@ -95,6 +95,17 @@ pub(crate) fn write_whole(path: &Path, text: &str) -> Result<(), RecordError> {
     })
 }
 
+/// Write `text` at `path` as [`write_whole`] does, unless the file there says
+/// just that.
+pub(crate) fn write_if_changed(path: &Path, text: &str) -> Result<(), RecordError> {
+    let same_size = std::fs::symlink_metadata(path)
+        .is_ok_and(|held| held.is_file() && held.len() == text.len() as u64);
+    if same_size && std::fs::read(path).is_ok_and(|held| held == text.as_bytes()) {
+        return Ok(());
+    }
+    write_whole(path, text)
+}
+
 /// A document as the record writes one: JSON indented by two spaces.
 pub(crate) fn indented(document: &Object) -> String {
     serde_json::to_string_pretty(document).expect("a JSON value serializes")
