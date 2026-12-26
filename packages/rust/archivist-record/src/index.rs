@@ -1,6 +1,7 @@
 //! The storage-uri index: which resource holds the file at a place in the
 //! working tree.
 
+use crate::ahead::{ahead, found};
 use crate::log::listed;
 use crate::names::Ways;
 use crate::shard::{hashed, shard_path};
@@ -186,13 +187,22 @@ impl UriIndex {
             &self.dir,
             &held.keys().map(|place| self.path(place)).collect(),
         )?;
-        let mut ways = Ways::default();
+        let mut written = Vec::with_capacity(held.len());
         let mut unwritten = Vec::new();
-        for (place, resource_id) in held {
-            match write_if_changed(&self.path(place), &entry(place, resource_id)) {
-                Ok(()) => self.remember(place, &mut ways),
-                Err(error) => unwritten.push((resource_id.clone(), error)),
-            }
+        ahead(
+            &held.iter().collect::<Vec<_>>(),
+            |(place, _)| found(&self.path(place)),
+            |(place, resource_id), found| {
+                match write_if_changed(&self.path(place), &entry(place, resource_id), found) {
+                    Ok(()) => written.push(*place),
+                    Err(error) => unwritten.push(((*resource_id).clone(), error)),
+                }
+                Ok::<_, RecordError>(())
+            },
+        )?;
+        let mut ways = Ways::default();
+        for place in written {
+            self.remember(place, &mut ways);
         }
         Ok(unwritten)
     }
