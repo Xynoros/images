@@ -456,13 +456,16 @@ impl Views {
         Ok(read(&self.path(resource_id)?))
     }
 
-    pub fn save(&self, resource_id: &str, view: &Object) -> Result<(), RecordError> {
-        write_whole(&self.path(resource_id)?, &indented(view))
+    /// Write a resource's view, and answer where.
+    pub fn save(&self, resource_id: &str, view: &Object) -> Result<PathBuf, RecordError> {
+        let path = self.path(resource_id)?;
+        write_whole(&path, &indented(view))?;
+        Ok(path)
     }
 
-    /// Every view file, with the view in it where it can be read. A directory of
-    /// them that cannot be listed is a failure: its views would be left out.
-    pub fn all(&self) -> Result<Vec<(PathBuf, Option<Object>)>, RecordError> {
+    /// Every view file. A directory of them that cannot be listed is a failure:
+    /// its views would be left out.
+    pub fn files(&self) -> Result<Vec<PathBuf>, RecordError> {
         let mut found = Vec::new();
         let mut pending = vec![self.state_dir.join("resources")];
         while let Some(dir) = pending.pop() {
@@ -471,8 +474,7 @@ impl Views {
             for entry in entries {
                 let path = entry.path();
                 if path.extension().is_some_and(|e| e == "json") {
-                    let view = read(&path);
-                    found.push((path, view));
+                    found.push(path);
                 } else if !entry
                     .file_type()
                     .map_err(|error| failed("cannot look at", &path, error))?
@@ -487,7 +489,7 @@ impl Views {
 }
 
 /// The view at `path`, or none, as `Views::get` answers it.
-fn read(path: &Path) -> Option<Object> {
+pub fn read(path: &Path) -> Option<Object> {
     let why = match read_object(path) {
         Ok(None) => return None,
         Ok(Some(view)) if MEMBERS.iter().all(|member| view.contains_key(*member)) => {
