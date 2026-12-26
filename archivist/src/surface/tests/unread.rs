@@ -1,8 +1,8 @@
 //! What is answered when something the Archivist keeps cannot be read: a line of
 //! the log that is no event, a view, a directory of views, the content.
 
-use super::{Kb, PERSON, PICTURE, PLACE, addition, by_hand, object};
-use crate::surface::{added, content_of};
+use super::{Kb, PERSON, PICTURE, PLACE, addition, by_hand, object, upload};
+use crate::surface::{added, content_of, recorded};
 use crate::{browse, bus};
 use axum::http::{HeaderMap, StatusCode};
 use serde_json::{Value, json};
@@ -220,6 +220,41 @@ fn a_view_that_cannot_be_read_is_answered_as_the_log_has_it() {
             assert!(written.len() > whole.len(), "{what}: the view written");
         });
     }
+}
+
+/// Its log may be read again later, and then says that the file is its own.
+#[test]
+fn a_resource_whose_log_cannot_be_read_keeps_its_file_and_its_place() {
+    by_hand(async {
+        let kb = Kb::new();
+        let resource = annotated(&kb).await;
+        let stream = StreamName::Resource(resource.parse().expect("it is a resource's id"));
+        let log = kb.archivist.record().log.stream_dir(&stream);
+        unreadable(&log.join(archivist_layout_event_file_name(1)));
+        let rebuilt = kb
+            .archivist
+            .record()
+            .rebuild()
+            .expect("the rest is rebuilt");
+        assert_eq!(rebuilt.failed.len(), 1);
+
+        let root = json!({ "path": "" });
+        let listed = asked(&kb, BrowseDirectoryRequested::NAME, root).await;
+        let listed = listed.expect("the directory is listed");
+        let entries = listed["response"]["entries"].as_array().expect("a list");
+        let shown = entries.iter().find(|entry| entry["name"] == "a.png");
+        let shown = shown.expect("it is listed");
+        assert_eq!(shown["tracked"], json!(true));
+        assert_eq!(shown["resourceId"], json!(resource));
+        assert_eq!(shown["annotationCount"], json!(1));
+
+        std::fs::remove_file(kb.path(SHOWN)).expect("the file is removed");
+        let fields = [("storageUri", SHOWN), ("format", "image/png")];
+        let another = upload("another", &fields, PICTURE, &[]);
+        let answer = recorded(&kb.archivist, another).await;
+        assert_eq!(answer.status(), StatusCode::CONFLICT);
+        assert!(!kb.path(SHOWN).exists());
+    });
 }
 
 /// A list that lacks what could not be read would say that it is not there.

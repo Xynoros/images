@@ -40,14 +40,18 @@ Its five jobs move together on purpose:
   resource's view is what the events of its stream add up to.
 - **It serves browse requests** from the log, the views and the working tree. It reads no graph,
   no vector index and no embedding provider: a read that needs one is discovery, and the
-  [Librarian](../librarian)'s.
+  [Librarian](../librarian)'s. It holds every resource's description in memory
+  ([catalog.rs](record/src/catalog.rs)), so that the list of resources and the files of a directory
+  are answered without reading the views.
 
 **The startup rebuild also reaps.** It replays the log and writes a view for every resource it
 finds, then **deletes the views the log no longer justifies**. Without that step the pass is
 upsert-only, and a log rewrite leaves views behind that nothing ever clears — the Weaver's
 catalog is those views, so it spends every boot trying to heal resources that no longer exist.
 A view whose rebuild *threw* is kept rather than reaped: a transient read failure must not read
-as "the log does not justify this." The rebuild logs how many views it reaped.
+as "the log does not justify this." So are the entries of its files in the storage-uri index, where
+no other resource has the place, so that nobody is given the place meanwhile. The rebuild logs how
+many views it reaped.
 
 **Why these cannot be split.** The events and views that are written are the ones browse reads;
 separating them opens a cross-process read-after-write window over the same state. And git is
