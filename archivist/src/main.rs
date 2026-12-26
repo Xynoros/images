@@ -88,7 +88,10 @@ fn boot() -> Result<(), String> {
         return Err(archivist_messages_boot_no_project_file());
     };
     // Events where no stream is would be in no view and in no read, and nothing else would say so.
-    if let Some(file) = Log::new(&root).misplaced().map_err(|e| e.to_string())? {
+    let misplaced = xynolog_archivist_record::clock::timed("misplaced files looked for", || {
+        Log::new(&root).misplaced()
+    });
+    if let Some(file) = misplaced.map_err(|e| e.to_string())? {
         return Err(archivist_messages_boot_misplaced_events(
             &document.root,
             &file,
@@ -179,6 +182,14 @@ async fn serve(
                 json!({ "component": "archivist", "what": note }),
             );
         }
+        let seconds: serde_json::Map<_, _> = xynolog_archivist_record::clock::parts()
+            .into_iter()
+            .map(|(name, took)| (name.to_owned(), json!(took)))
+            .collect();
+        xynolog_logging::info(
+            "Parts of the rebuild",
+            json!({ "component": "archivist", "seconds": seconds }),
+        );
         xynolog_logging::info(
             "Views rebuilt",
             json!({ "component": "archivist", "views": rebuilt.views, "reaped": rebuilt.reaped.len(), "failed": rebuilt.failed.len() }),

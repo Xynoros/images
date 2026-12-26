@@ -2,6 +2,7 @@
 //! and a rebuild makes the views what the log says.
 
 use crate::catalog::{Catalog, Gathering};
+use crate::clock::{noted, timed};
 use crate::index::UriIndex;
 use crate::log::{Appended, Log, NotAppended};
 use crate::names::Ways;
@@ -12,6 +13,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 use xynolog::channels::{Channel, FrameEntityTypeAdded, FrameTagSchemaAdded};
 use xynolog::types::ResourceId;
 use xynolog_core::streams::{NoStream, StreamName};
@@ -216,7 +218,7 @@ impl Record {
         let mut rebuilt = Rebuilt::default();
         self.catalog = None;
         self.projections.clear()?;
-        let streams = self.log.streams()?;
+        let streams = timed("streams found", || self.log.streams())?;
         rebuilt.notes.extend(streams.notes);
         for (dir, error) in streams.unread {
             let dir = dir.display().to_string();
@@ -228,6 +230,7 @@ impl Record {
         let mut held_by_failed = BTreeMap::new();
         let mut gathering = Gathering::default();
         let mut all_gathered = true;
+        let began = Instant::now();
         for stream in streams.names {
             let outcome = self.log.read(&stream).and_then(|found| {
                 rebuilt.notes.extend(found.unread);
@@ -273,14 +276,15 @@ impl Record {
         for (place, id) in held_by_failed {
             held.entry(place).or_insert(id);
         }
-        for (id, error) in self.index.rebuild(&held)? {
+        noted("streams read, and views made right", began);
+        for (id, error) in timed("the index made right", || self.index.rebuild(&held))? {
             let stream = StreamName::Resource(id).to_string();
             rebuilt.failed.push((stream, error.to_string()));
         }
 
         self.catalog = all_gathered.then(|| gathering.catalog());
 
-        let files = self.views.files().unwrap_or_else(|error| {
+        let files = timed("view files listed", || self.views.files()).unwrap_or_else(|error| {
             xynolog_logging::error(
                 "The views of resources with no stream were not deleted",
                 json!({ "component": "archivist", "error": error.to_string() }),

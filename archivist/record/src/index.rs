@@ -1,6 +1,7 @@
 //! The storage-uri index: which resource holds the file at a place in the
 //! working tree.
 
+use crate::clock::timed;
 use crate::log::listed;
 use crate::names::Ways;
 use crate::shard::{hashed, shard_path};
@@ -182,10 +183,12 @@ impl UriIndex {
             std::fs::remove_file(&self.dir)
                 .map_err(|error| failed("cannot remove", &self.dir, error))?;
         }
-        sweep(
-            &self.dir,
-            &held.keys().map(|place| self.path(place)).collect(),
-        )?;
+        timed("the index walked", || {
+            sweep(
+                &self.dir,
+                &held.keys().map(|place| self.path(place)).collect(),
+            )
+        })?;
         let mut ways = Ways::default();
         let mut unwritten = Vec::new();
         for (place, resource_id) in held {
