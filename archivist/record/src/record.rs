@@ -336,7 +336,7 @@ impl Record {
 mod tests {
     use super::*;
     use crate::agents::a_text_made_by;
-    use crate::ahead::{LARGEST_AHEAD, READ_AT_ONCE};
+    use crate::ahead::LARGEST_AHEAD;
     use crate::traced::Seen;
     use std::collections::BTreeSet;
     use xynolog::channels::{
@@ -912,13 +912,13 @@ mod tests {
         }
     }
 
-    /// More resources than are read at once. Some have a line that is no event,
+    /// Many more resources than are read at once. Some have a line that is no event,
     /// some cannot be read, one is too large to be read ahead, and the first and
     /// the last have a file at one place.
     #[test]
     fn a_rebuild_ends_as_one_that_reads_a_stream_after_the_other() {
         let mut kept = Kept::new();
-        for number in 0..3 * READ_AT_ONCE {
+        for number in 0..96 {
             let id = format!("res-{number}");
             kept.append(&created_at(&id, &format!("{number}.txt")));
             let file = kept.file(&format!("resources/{id}"));
