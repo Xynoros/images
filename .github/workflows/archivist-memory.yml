@@ -1,0 +1,93 @@
+# What the Archivist holds in memory while it starts on long histories. A
+# measurement: it runs on this branch alone, holds nothing to a bound, and is
+# not to be merged.
+name: The Archivist's memory, measured
+
+on:
+  push:
+    branches: [2026-12-26-archivist_memory]
+
+permissions:
+  contents: read
+
+env:
+  # A start that reads 32 at once, telling what is in memory; on top of it, one
+  # event of a large stream held at a time; and on top of that, no text of a
+  # large view held.
+  NOW: a6292125
+  EVENTS: 6037426c
+  TEXT: cb2e3adb
+
+concurrency:
+  group: archivist-memory
+  cancel-in-progress: true
+
+jobs:
+  sdk:
+    uses: xynolog/sdk/.github/workflows/upstream.yml@5b13daa22fcacfa3139c7a3e3ad7ae0011f561a9
+    with:
+      languages: rust
+      release: false
+
+  build:
+    needs: sdk
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          submodules: true
+          fetch-depth: 0
+      - uses: ./.github/actions/sign-in-to-ghcr
+      - uses: actions/download-artifact@v8
+        with:
+          name: sdk-artifacts
+          path: ${{ runner.temp }}/sdk-artifacts
+      - name: Build the Archivist
+        env:
+          SDK_ARTIFACTS: ${{ runner.temp }}/sdk-artifacts
+        run: start-time/build.sh "$RUNNER_TEMP/built" "now=$NOW" "one-event=$EVENTS" "no-text=$TEXT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: archivist-for-memory
+          path: ${{ runner.temp }}/built
+          retention-days: 3
+
+  measure:
+    name: ${{ matrix.name }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: no limit
+            asks: --log 1x50000 --log 5x50000 --log 10x50000 --runs 6
+          - name: given 2 GB
+            asks: --log 5x50000 --log 10x50000 --runs 8 --limit 2g
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8
+        with:
+          name: archivist-for-memory
+          path: ${{ runner.temp }}/built
+      - name: Measure
+        env:
+          BUILT: ${{ runner.temp }}/built
+        run: |
+          free -m
+          docker pull --quiet ubuntu:24.04
+          chmod +x "$BUILT"/*
+          for name in now one-event no-text; do builds+=(--archivist "$name=$BUILT/$name"); done
+          python3 start-time/memory.py "${builds[@]}" ${{ matrix.asks }} --work "$RUNNER_TEMP/memory" | tee "$RUNNER_TEMP/said.txt"
+          { echo "### ${{ matrix.name }}"; echo; grep '^|\|^$' "$RUNNER_TEMP/said.txt"; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: memory ${{ strategy.job-index }}
+          path: ${{ runner.temp }}/said.txt
+          if-no-files-found: ignore
