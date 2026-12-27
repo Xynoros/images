@@ -106,11 +106,11 @@ impl Kb {
 
     /// The type and payload of each event of a stream.
     fn events(&self, stream: &StreamName) -> Vec<(String, Value)> {
-        let read = self.archivist.record().log.read(stream);
-        let events = read.expect("the stream is read").events;
+        let events = self.archivist.record().log.events(stream);
         events
-            .iter()
+            .expect("the stream is found")
             .map(|event| {
+                let event = event.expect("the stream is read");
                 let kind = event["type"].as_str().expect("an event has a type");
                 (kind.to_owned(), event["payload"].clone())
             })

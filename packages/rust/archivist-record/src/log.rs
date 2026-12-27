@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::fs::{DirEntry, File};
-use std::io::{BufRead, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Cursor, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use xynolog::service_tables;
@@ -153,15 +153,121 @@ fn flush_files(paths: &[PathBuf]) -> Result<(), RecordError> {
     })
 }
 
-/// A stream as read: its events, oldest first, and a note for each line that
-/// was not an event (`event_in`).
-pub struct Stream {
-    pub events: Vec<Object>,
-    pub unread: Vec<String>,
+/// The events of a stream, oldest first, each read when it is asked for: one is
+/// in memory at a time, however many there are. After a failure there are none.
+#[derive(Default)]
+pub struct Events {
+    /// The files not begun, each with what came of reading it ahead.
+    files: std::vec::IntoIter<(PathBuf, Ahead)>,
+    begun: Option<Begun>,
+    /// A note for each line come to so far that is not an event (`event_in`).
+    pub(crate) unread: Vec<String>,
 }
 
-/// What [`Log::fetch`] read.
-pub(crate) type Fetched = Result<Option<Vec<(PathBuf, Vec<u8>)>>, RecordError>;
+/// What a file holds, or why it cannot be read: none for one that is read when its
+/// turn comes.
+type Ahead = std::io::Result<Option<Vec<u8>>>;
+
+/// A file whose events are being read.
+struct Begun {
+    path: PathBuf,
+    lines: Box<dyn BufRead + Send>,
+    /// The line come to, and which of the file's it is, from 1.
+    line: Vec<u8>,
+    number: usize,
+}
+
+impl Events {
+    fn of(files: Vec<(PathBuf, Ahead)>) -> Events {
+        Events {
+            files: files.into_iter(),
+            ..Events::default()
+        }
+    }
+
+    fn in_files(paths: Vec<PathBuf>) -> Events {
+        Events::of(paths.into_iter().map(|path| (path, Ok(None))).collect())
+    }
+
+    /// Whether it is known before any is read that they end in a failure.
+    pub(crate) fn are_cut_short(&self) -> bool {
+        self.files.as_slice().iter().any(|(_, held)| held.is_err())
+    }
+
+    /// The first of them. Nothing is read after it.
+    pub fn first(&mut self) -> Result<Option<Object>, RecordError> {
+        self.next().transpose()
+    }
+
+    /// Those that are `asked` for, and a failure to read any.
+    pub fn those(
+        &mut self,
+        mut asked: impl FnMut(&Object) -> bool,
+    ) -> impl Iterator<Item = Result<Object, RecordError>> {
+        self.filter(move |event| event.as_ref().map_or(true, &mut asked))
+    }
+
+    fn fails(&mut self, path: &Path, error: std::io::Error) -> RecordError {
+        self.files = Vec::new().into_iter();
+        self.begun = None;
+        failed("failed to read event log entry", path, error)
+    }
+}
+
+impl Iterator for Events {
+    type Item = Result<Object, RecordError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let Some(begun) = &mut self.begun else {
+                let (path, held) = self.files.next()?;
+                let lines = held.and_then(|held| -> std::io::Result<Box<dyn BufRead + Send>> {
+                    Ok(match held {
+                        Some(held) => Box::new(Cursor::new(held)),
+                        None => Box::new(BufReader::new(File::open(&path)?)),
+                    })
+                });
+                match lines {
+                    Ok(lines) => {
+                        self.begun = Some(Begun {
+                            path,
+                            lines,
+                            line: Vec::new(),
+                            number: 0,
+                        });
+                    }
+                    Err(error) if error.kind() == ErrorKind::NotFound => {}
+                    Err(error) => return Some(Err(self.fails(&path, error))),
+                }
+                continue;
+            };
+            begun.line.clear();
+            match begun.lines.read_until(b'\n', &mut begun.line) {
+                Ok(0) => {
+                    self.begun = None;
+                    continue;
+                }
+                Ok(_) => begun.number += 1,
+                Err(error) => {
+                    let path = std::mem::take(&mut begun.path);
+                    return Some(Err(self.fails(&path, error)));
+                }
+            }
+            if begun.line.trim_ascii().is_empty() {
+                continue;
+            }
+            match event_in(&begun.line) {
+                Some(event) => return Some(Ok(event)),
+                None => self
+                    .unread
+                    .push(archivist_messages_logged_not_an_event_fields_what(
+                        &begun.path.display().to_string(),
+                        &begun.number.to_string(),
+                    )),
+            }
+        }
+    }
+}
 
 /// The streams of the log, as its directories say.
 pub struct Streams {
@@ -244,7 +350,8 @@ pub fn now() -> String {
     format!("{:.3}", jiff::Timestamp::now())
 }
 
-fn sequence_of(event: &Object) -> Option<u64> {
+/// The sequence number of a stored event.
+pub(crate) fn sequence_of(event: &Object) -> Option<u64> {
     event.get("metadata")?.get("sequenceNumber")?.as_u64()
 }
 
@@ -304,101 +411,52 @@ impl Log {
         Ok(numbers)
     }
 
-    /// The events of one file, and a note for each line that is not one.
-    fn read_file(path: &Path, into: &mut Stream) -> Result<(), RecordError> {
-        match std::fs::read(path) {
-            Ok(held) => Log::take_in(path, &held, into),
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(failed("failed to read event log entry", path, error)),
-        }
-        Ok(())
-    }
-
-    /// The events in `held`, which the file at `path` holds, and a note for each
-    /// line that is not one.
-    fn take_in(path: &Path, held: &[u8], into: &mut Stream) {
-        for (index, line) in held.split(|byte| *byte == b'\n').enumerate() {
-            if line.trim_ascii().is_empty() {
-                continue;
-            }
-            match event_in(line) {
-                Some(event) => into.events.push(event),
-                None => into
-                    .unread
-                    .push(archivist_messages_logged_not_an_event_fields_what(
-                        &path.display().to_string(),
-                        &(index + 1).to_string(),
-                    )),
-            }
-        }
-    }
-
-    /// The files of a stream, read ahead of [`Log::read_fetched`]: each with what
-    /// it holds. None for a stream that is larger than is read ahead.
-    pub(crate) fn fetch(&self, stream: &StreamName) -> Fetched {
-        let dir = self.stream_dir(stream);
-        let mut files = Vec::new();
-        let mut left = LARGEST_AHEAD;
-        for number in self.files(&dir)? {
-            let path = dir.join(archivist_layout_event_file_name(number));
-            match small(&path, left) {
-                Ok(Some(held)) => {
-                    left -= held.len().min(left as usize) as u64;
-                    files.push((path, held));
-                }
-                Ok(None) => return Ok(None),
-                Err(error) if error.kind() == ErrorKind::NotFound => {}
-                Err(error) => return Err(failed("failed to read event log entry", &path, error)),
-            }
-        }
-        Ok(Some(files))
-    }
-
-    /// Every event of a stream, as [`Log::read`] has them, from what was read
-    /// ahead of it.
-    pub(crate) fn read_fetched(
-        &self,
-        stream: &StreamName,
-        fetched: Fetched,
-    ) -> Result<Stream, RecordError> {
-        let Some(files) = fetched? else {
-            return self.read(stream);
-        };
-        let mut read = Stream {
-            events: Vec::new(),
-            unread: Vec::new(),
-        };
-        for (path, held) in files {
-            Log::take_in(&path, &held, &mut read);
-        }
-        Ok(read)
+    /// The files of the stream in `dir`, in their order.
+    fn paths(&self, dir: &Path) -> Result<Vec<PathBuf>, RecordError> {
+        let numbers = self.files(dir)?.into_iter();
+        Ok(numbers
+            .map(|number| dir.join(archivist_layout_event_file_name(number)))
+            .collect())
     }
 
     /// Every event of a stream, file by file in file order.
-    pub fn read(&self, stream: &StreamName) -> Result<Stream, RecordError> {
-        let dir = self.stream_dir(stream);
-        let mut read = Stream {
-            events: Vec::new(),
-            unread: Vec::new(),
-        };
-        for number in self.files(&dir)? {
-            Log::read_file(
-                &dir.join(archivist_layout_event_file_name(number)),
-                &mut read,
-            )?;
-        }
-        Ok(read)
+    pub fn events(&self, stream: &StreamName) -> Result<Events, RecordError> {
+        self.events_in(&self.stream_dir(stream))
     }
 
-    /// Every event of a stream, for an append that hangs on them. Where they
-    /// cannot be read there is no append, and the next one looks where the
-    /// stream stands, as after an append that failed.
-    pub fn read_to_append(&mut self, stream: &StreamName) -> Result<Stream, RecordError> {
-        let read = self.read(stream);
-        if read.is_err() {
+    /// Every event of the stream in `dir`.
+    fn events_in(&self, dir: &Path) -> Result<Events, RecordError> {
+        Ok(Events::in_files(self.paths(dir)?))
+    }
+
+    /// Every event of a stream, as [`Log::events`] has them, with its files read
+    /// ahead. One that is larger than is read ahead is read when its turn comes.
+    pub(crate) fn fetch(&self, stream: &StreamName) -> Result<Events, RecordError> {
+        let mut left = LARGEST_AHEAD;
+        let mut files = Vec::new();
+        for path in self.paths(&self.stream_dir(stream))? {
+            let held = small(&path, left);
+            if let Ok(Some(held)) = &held {
+                left = left.saturating_sub(held.len() as u64);
+            }
+            files.push((path, held));
+        }
+        Ok(Events::of(files))
+    }
+
+    /// What `ask` makes of the events of a stream, for an append that hangs on
+    /// them. Where they cannot be read there is no append, and the next one looks
+    /// where the stream stands, as after an append that failed.
+    pub fn ask_to_append<T>(
+        &mut self,
+        stream: &StreamName,
+        ask: impl FnOnce(&mut Events) -> Result<T, RecordError>,
+    ) -> Result<T, RecordError> {
+        let answer = self.events(stream).and_then(|mut events| ask(&mut events));
+        if answer.is_err() {
             self.positions.remove(stream);
         }
-        read
+        answer
     }
 
     /// The directories two shards below `base`, where streams would be. One
@@ -455,7 +513,7 @@ impl Log {
     /// The principal whose stream's directory `dir` is, by the first event in
     /// it: its name is a hash, which says nobody's DID.
     fn principal_at(&self, dir: &Path) -> Result<Option<StreamName>, RecordError> {
-        let first = self.first_event(dir)?;
+        let first = self.events_in(dir)?.first()?;
         Ok(first
             .as_ref()
             .and_then(principal_of)
@@ -505,7 +563,7 @@ impl Log {
         {
             return true;
         }
-        match self.first_event(dir) {
+        match self.events_in(dir).and_then(|mut events| events.first()) {
             Ok(Some(event)) => {
                 principal_of(&event).is_some_and(|stream| self.stream_dir(&stream) == dir)
             }
@@ -600,64 +658,21 @@ impl Log {
         stream: &StreamName,
         from: u64,
         at_most: usize,
-    ) -> Result<Stream, RecordError> {
-        let dir = self.stream_dir(stream);
-        let files = self.files(&dir)?;
+    ) -> Result<Vec<Object>, RecordError> {
+        let mut paths = self.paths(&self.stream_dir(stream))?;
         let mut start = 0;
-        for (index, &number) in files.iter().enumerate() {
-            let first = Log::first_event_of(&dir.join(archivist_layout_event_file_name(number)))?;
+        for (index, path) in paths.iter().enumerate() {
+            let first = Events::in_files(vec![path.clone()]).first()?;
             match first.as_ref().and_then(sequence_of) {
                 Some(first) if first <= from => start = index,
                 Some(_) => break,
                 None => {}
             }
         }
-        let mut read = Stream {
-            events: Vec::new(),
-            unread: Vec::new(),
-        };
-        for &number in &files[start..] {
-            Log::read_file(
-                &dir.join(archivist_layout_event_file_name(number)),
-                &mut read,
-            )?;
-            read.events
-                .retain(|event| sequence_of(event).is_some_and(|sequence| sequence >= from));
-            if read.events.len() >= at_most {
-                break;
-            }
-        }
-        read.events.truncate(at_most);
-        Ok(read)
-    }
-
-    /// The first event of the stream in `dir`. None for a stream with none.
-    fn first_event(&self, dir: &Path) -> Result<Option<Object>, RecordError> {
-        for number in self.files(dir)? {
-            let path = dir.join(archivist_layout_event_file_name(number));
-            if let Some(event) = Log::first_event_of(&path)? {
-                return Ok(Some(event));
-            }
-        }
-        Ok(None)
-    }
-
-    /// A file's first event, read no further than that event. None for a
-    /// file that holds none.
-    fn first_event_of(path: &Path) -> Result<Option<Object>, RecordError> {
-        let file = match File::open(path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(failed("failed to read event log entry", path, error)),
-        };
-        for line in std::io::BufReader::new(file).split(b'\n') {
-            let line =
-                line.map_err(|error| failed("failed to read event log entry", path, error))?;
-            if let Some(event) = event_in(&line) {
-                return Ok(Some(event));
-            }
-        }
-        Ok(None)
+        Events::in_files(paths.split_off(start))
+            .those(|event| sequence_of(event).is_some_and(|sequence| sequence >= from))
+            .take(at_most)
+            .collect()
     }
 
     /// The sequence number of a stream's last event: 0 for a stream with none.
@@ -671,17 +686,13 @@ impl Log {
     /// The last sequence number a stream's files hold: read from its last
     /// file back to the first that holds an event. 0 for none.
     fn last_on_disk(&self, dir: &Path) -> Result<u64, RecordError> {
-        for number in self.files(dir)?.into_iter().rev() {
-            let mut read = Stream {
-                events: Vec::new(),
-                unread: Vec::new(),
-            };
-            Log::read_file(
-                &dir.join(archivist_layout_event_file_name(number)),
-                &mut read,
-            )?;
-            if let Some(found) = read.events.iter().filter_map(sequence_of).max() {
-                return Ok(found);
+        for path in self.paths(dir)?.into_iter().rev() {
+            let mut last = None;
+            for event in Events::in_files(vec![path]) {
+                last = last.max(sequence_of(&event?));
+            }
+            if let Some(last) = last {
+                return Ok(last);
             }
         }
         Ok(0)
@@ -861,12 +872,12 @@ impl Log {
 
 #[cfg(test)]
 mod tests {
-    use super::{EVENTS_PER_FILE, Log, NotAppended, StreamName};
-    use crate::Object;
+    use super::{EVENTS_PER_FILE, Events, Log, NotAppended, StreamName};
     use crate::agents::a_text_made_by;
-    use crate::ahead::READ_AT_ONCE;
+    use crate::ahead::{LARGEST_AHEAD, READ_AT_ONCE};
     use crate::record::Record;
     use crate::traced::{self, Seen};
+    use crate::{Object, RecordError};
     use serde_json::{Value, json};
     use std::collections::BTreeSet;
     use std::fs::File;
@@ -885,6 +896,16 @@ mod tests {
     /// Where a test's log is, until the test takes it away.
     fn a_place() -> PathBuf {
         std::env::temp_dir().join(format!("xynolog-log-{}", uuid::Uuid::new_v4()))
+    }
+
+    /// The events of `stream`, and a note for each line of it that is none.
+    fn read(log: &Log, stream: &StreamName) -> Result<(Vec<Object>, Vec<String>), RecordError> {
+        read_all(log.events(stream)?)
+    }
+
+    fn read_all(mut read: Events) -> Result<(Vec<Object>, Vec<String>), RecordError> {
+        let events = read.by_ref().collect::<Result<_, _>>()?;
+        Ok((events, read.unread))
     }
 
     /// The stream of the resource `id`.
@@ -969,23 +990,92 @@ mod tests {
         ];
         std::fs::write(&path, held.concat() + &none.concat()).expect("the file is written");
 
-        let read = log.read(stream).expect("the stream is read");
+        let (read, notes) = read(&log, stream).expect("the stream is read");
         let appended = log.append(stream, vec![an_event()]);
         std::fs::remove_dir_all(&root).expect("the test's directory is removed");
 
-        assert_eq!(read.events, [whole, second]);
-        let notes = (4..4 + none.len()).map(|line| {
+        assert_eq!(read, [whole, second]);
+        let expected = (4..4 + none.len()).map(|line| {
             archivist_messages_logged_not_an_event_fields_what(
                 &path.display().to_string(),
                 &line.to_string(),
             )
         });
-        assert!(notes.eq(read.unread), "a line is passed over and not noted");
+        assert!(expected.eq(notes), "a line is passed over and not noted");
         // A line that is not an event gives the stream no sequence number:
         // the next event follows the last one read.
         assert_eq!(
             appended.expect("the event is appended").events[0]["metadata"],
             json!({ "sequenceNumber": 3 })
+        );
+    }
+
+    /// The lines of each file are counted from its own first. The last file has
+    /// no newline at its end, and one of those between is gone.
+    #[test]
+    fn a_stream_read_ahead_is_what_it_is_read_file_by_file() {
+        let root = a_place();
+        let log = Log::new(&root);
+        for (id, larger) in [("a-small-stream", false), ("a-large-stream", true)] {
+            let stream = &of(id);
+            let dir = log.stream_dir(stream);
+            std::fs::create_dir_all(&dir).expect("the stream's directory is made");
+            let file = |number: u64| dir.join(archivist_layout_event_file_name(number));
+            let mut long = stored(an_event(), 4);
+            let length = if larger { LARGEST_AHEAD as usize } else { 1 };
+            long.insert("note".into(), json!("x".repeat(length)));
+            let second = format!("\n{}no event\n{}", line_of(long), lines(5..=5));
+            std::fs::write(file(1), lines(1..=3) + "nor this").expect("the first is written");
+            std::fs::write(file(2), second).expect("the second is written");
+            std::fs::write(file(4), lines(6..=6).trim_end()).expect("the last is written");
+
+            let ahead = read_all(log.fetch(stream).expect("the stream is found"));
+            let (events, notes) = ahead.expect("the stream is read");
+            let sequences = events.iter().filter_map(super::sequence_of);
+            assert!(sequences.eq(1..=6), "{id}");
+            let expected = [(1, "4"), (2, "3")].map(|(number, line)| {
+                let path = file(number).display().to_string();
+                archivist_messages_logged_not_an_event_fields_what(&path, line)
+            });
+            assert_eq!(notes, expected, "{id}");
+            let read = read(&log, stream).expect("the stream is read");
+            assert_eq!(read, (events, notes), "{id}");
+        }
+        std::fs::remove_dir_all(&root).expect("the test's directory is removed");
+    }
+
+    /// What is asked for comes before what cannot be read, and that is said once.
+    #[test]
+    fn a_stream_is_read_no_further_than_it_is_asked_for() {
+        let root = a_place();
+        let log = Log::new(&root);
+        let stream = &of("a-stream");
+        let dir = log.stream_dir(stream);
+        std::fs::create_dir_all(&dir).expect("the stream's directory is made");
+        let file = |number: u64| dir.join(archivist_layout_event_file_name(number));
+        std::fs::write(file(1), lines(1..=2)).expect("the first file is written");
+        std::fs::write(file(2), lines(3..=3)).expect("the second file is written");
+        std::os::unix::fs::symlink(file(3), file(3)).expect("a link to itself is made");
+        std::fs::write(file(4), lines(4..=4)).expect("the last file is written");
+
+        let page = |at_most: usize| log.read_from(stream, 1, at_most).map(|page| page.len());
+        let pages = [1, 3, 4].map(page);
+        let mut events = log.events(stream).expect("the stream is found");
+        let first = events.first();
+        let rest: Vec<_> = events.collect();
+        std::fs::remove_dir_all(&root).expect("the test's directory is removed");
+
+        let [one, all_there_are, more] = pages;
+        assert_eq!((one.ok(), all_there_are.ok()), (Some(1), Some(3)));
+        assert!(more.is_err());
+        let first = first.expect("it is read").expect("there is one");
+        assert_eq!(super::sequence_of(&first), Some(1));
+        let [Ok(_), Ok(_), Err(why)] = &rest[..] else {
+            panic!("two more, and why there are none after them: {rest:?}");
+        };
+        assert!(
+            why.to_string().contains(&dir.display().to_string()),
+            "{why}"
         );
     }
 
@@ -1017,16 +1107,16 @@ mod tests {
                     log = Log::new(&root);
                 }
                 let appended = log.append(stream, vec![event.clone()]);
-                let read = log.read(stream);
+                let read = read(&log, stream);
                 std::fs::remove_dir_all(&root).expect("the test's directory is removed");
 
                 let what = format!("{what}, restarted: {restarted}");
                 assert!(failed, "{what}");
                 assert!(appended.is_ok(), "{what}");
-                let read = read.expect("the stream is read");
-                let sequences: Vec<_> = read.events.iter().map(super::sequence_of).collect();
+                let (events, notes) = read.expect("the stream is read");
+                let sequences: Vec<_> = events.iter().map(super::sequence_of).collect();
                 assert_eq!(sequences, [Some(1), Some(2)], "{what}");
-                assert_eq!(read.unread.len(), 1, "{what}");
+                assert_eq!(notes.len(), 1, "{what}");
             }
         }
     }
@@ -1109,15 +1199,15 @@ mod tests {
         let unsure = log.append(stream, vec![an_event(); 3]);
         let left = [1, 2].map(|number| std::fs::read_to_string(file(number)));
         let again = Log::new(&root).append(stream, vec![an_event(); 3]);
-        let read = log.read(stream);
+        let read = read(&log, stream);
         std::fs::remove_dir_all(&root).expect("the test's directory is removed");
 
         assert!(matches!(unsure, Err(NotAppended::Unsure(_))), "{unsure:?}");
         let left = left.map(|held| held.expect("the file is read"));
         assert!(left == [held, String::new()]);
         assert_eq!(again.expect("they are appended").events.len(), 3);
-        let read = read.expect("the stream is read");
-        let sequences = read.events.iter().filter_map(super::sequence_of);
+        let (events, _) = read.expect("the stream is read");
+        let sequences = events.iter().filter_map(super::sequence_of);
         assert!(sequences.eq(1..=most + 2));
     }
 
@@ -1187,15 +1277,12 @@ mod tests {
         let root = a_place();
         let mut log = Log::new(&root);
         let unsure = log.append(&of("a-stream"), vec![an_event()]);
-        let read = log.read(&of("a-stream"));
+        let read = read(&log, &of("a-stream"));
         let flushed = log.flush();
         std::fs::remove_dir_all(&root).expect("the test's directory is removed");
 
         assert!(matches!(unsure, Err(NotAppended::Unsure(_))), "{unsure:?}");
-        assert_eq!(
-            read.expect("the stream is read").events,
-            Vec::<Object>::new()
-        );
+        assert_eq!(read.expect("the stream is read").0, Vec::<Object>::new());
         assert!(flushed.is_err());
     }
 
@@ -1427,7 +1514,7 @@ mod tests {
         let refused = [deepest_read + 1, deepest_read + 3]
             .map(|levels| log.append(stream, vec![nested(levels)]).is_err());
         let appended = log.append(stream, vec![nested(deepest_read)]);
-        let read = log.read(stream);
+        let read = read(&log, stream);
         std::fs::remove_dir_all(&root).expect("the test's directory is removed");
 
         assert_eq!(refused, [true, true]);
@@ -1435,9 +1522,9 @@ mod tests {
             appended.expect("it is appended").events[0]["metadata"],
             json!({ "sequenceNumber": 1 })
         );
-        let read = read.expect("the stream is read");
-        assert_eq!((read.events.len(), read.unread.len()), (1, 0));
-        let page = json!({ "events": read.events }).to_string();
+        let (events, notes) = read.expect("the stream is read");
+        assert_eq!((events.len(), notes.len()), (1, 0));
+        let page = json!({ "events": events }).to_string();
         serde_json::from_str::<serde_json::Value>(&page).expect("a page of it is read");
     }
 
@@ -1467,13 +1554,13 @@ mod tests {
             let last = log
                 .last_sequence(stream)
                 .expect("the stream stands somewhere");
-            let read = log.read(stream).expect("the stream is read");
+            let (events, _) = read(&log, stream).expect("the stream is read");
             std::fs::remove_dir_all(&root).expect("the test's directory is removed");
 
             assert_eq!(in_the_first, most, "cut: {cut}");
             assert_eq!(in_the_second, if cut { 3 } else { 2 }, "cut: {cut}");
             assert_eq!(last, most + 2, "cut: {cut}");
-            let sequences = read.events.iter().filter_map(super::sequence_of);
+            let sequences = events.iter().filter_map(super::sequence_of);
             assert!(sequences.eq(1..=most + 2), "cut: {cut}");
         }
     }
@@ -1526,14 +1613,14 @@ mod tests {
         let refused = log.append(stream, vec![an_event()]).is_err();
         let kept = std::fs::read_to_string(file(2)).expect("the file is read");
         let appended = log.append(stream, vec![an_event()]);
-        let read = log.read(stream);
+        let read = read(&log, stream);
         std::fs::remove_dir_all(&root).expect("the test's directory is removed");
 
         assert!(refused);
         assert_eq!(kept, theirs);
         assert!(appended.is_ok());
-        let read = read.expect("the stream is read");
-        let sequences = read.events.iter().filter_map(super::sequence_of);
+        let (events, _) = read.expect("the stream is read");
+        let sequences = events.iter().filter_map(super::sequence_of);
         assert!(sequences.eq(1..=most + 2));
     }
 
@@ -1828,7 +1915,6 @@ mod tests {
         let read = |from: u64, at_most: usize| -> Vec<u64> {
             log.read_from(stream, from, at_most)
                 .expect("the stream is read")
-                .events
                 .iter()
                 .filter_map(super::sequence_of)
                 .collect()
