@@ -12,6 +12,8 @@
 //! `worker/Dockerfile` copies into the Worker's image.
 
 use std::path::Path;
+use std::sync::Arc;
+use tokio::sync::Semaphore;
 use xynolog::text_offsets::Offsets;
 use xynolog_protocol_data::{WorkerCitationCasesFormat, worker_citation_cases};
 use xynolog_typst::{
@@ -28,6 +30,7 @@ fn on_path() -> TypstCompiler {
             .map(|directory| directory.join("typst"))
             .find(|program| program.is_file())
             .expect("the `typst` program is on the path"),
+        Arc::new(Semaphore::new(1)),
     )
 }
 

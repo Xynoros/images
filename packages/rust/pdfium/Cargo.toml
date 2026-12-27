@@ -23,7 +23,7 @@ xynolog-pdfium-reader.workspace = true
 [dev-dependencies]
 serde_json.workspace = true
 sha2.workspace = true
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "sync", "time"] }
 xynolog.workspace = true
 xynolog-protocol-data.workspace = true
 # The extraction table is run with the real engine as well as this reader.

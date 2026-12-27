@@ -23,6 +23,9 @@ what a bad end means are its caller's.
 - **A run is held to** its `Limits`: a time, the memory it may name, and what it
   may print. The memory is each process's own limit, so a run is also marked as
   the first that the system ends where memory runs out.
+- **A run waits for its turn.** A service makes as many turns as its memory
+  holds runs, and hands the same ones to each of its programs. They are given in
+  the order they are asked for, and a run's time begins with its turn.
 - **Whatever the program started** is ended with it, however it ended.
 - **A caller who stops waiting** ends the run.
 

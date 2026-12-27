@@ -18,8 +18,8 @@
 //! **What is answered** may be what a document had the program say. It is read
 //! as that: bytes that are no answer are a reader that failed.
 //!
-//! How many runs there are at once is the caller's to bound: there is one for
-//! each document that is being asked about.
+//! A document is asked one question at a time, and each run waits for one of
+//! the turns the reader was made with.
 
 #![forbid(unsafe_code)]
 
@@ -30,7 +30,8 @@ use carried::Carried;
 use question::{Pages, Question, Refused};
 use std::fs::File;
 use std::path::PathBuf;
-use tokio::sync::Mutex;
+use std::sync::Arc;
+use tokio::sync::{Mutex, Semaphore};
 use xynolog_bounded_program::{Asked, Input, Limits, Program, unnamed};
 use xynolog_pdf_text::pdf_reader::{
     FormField, PdfDocument, PdfReader, PdfUnreadable, Pixels, PlacedImage, ReaderFailed, Run,
@@ -50,34 +51,47 @@ const LARGEST_MEMORY: u64 = 1536 * 1024 * 1024;
 /// Reads PDFs with the `xynolog-pdfium` program. See the crate's
 /// documentation.
 pub struct PdfiumReader {
-    path: PathBuf,
+    installed: Installed,
     stamp: String,
 }
 
 impl PdfiumReader {
-    /// A reader that runs the program at `path`, its whole path. It is run
-    /// once here, for its stamp, and fails where it does not answer.
-    pub async fn running(path: PathBuf) -> Result<PdfiumReader, ReaderFailed> {
-        let stamp = answered(&path, Question::Stamp, Input::Nothing).await?;
-        Ok(PdfiumReader { path, stamp })
+    /// A reader that runs the program at `path`, its whole path, each time
+    /// once it has one of `turns`. It is run once here, for its stamp, and
+    /// fails where it does not answer.
+    pub async fn running(
+        path: PathBuf,
+        turns: Arc<Semaphore>,
+    ) -> Result<PdfiumReader, ReaderFailed> {
+        let installed = Installed { path, turns };
+        let stamp = answered(&installed, Question::Stamp, Input::Nothing).await?;
+        Ok(PdfiumReader { installed, stamp })
     }
 }
 
-/// What the program at `path` answers `question` with, about the document it
-/// is handed as its input.
+/// Where the program is, and the turns its runs wait for.
+#[derive(Clone)]
+struct Installed {
+    path: PathBuf,
+    turns: Arc<Semaphore>,
+}
+
+/// What the program answers `question` with, about the document it is handed
+/// as its input.
 async fn answered<T: Carried + Send + 'static>(
-    path: &std::path::Path,
+    installed: &Installed,
     question: Question,
     input: Input,
 ) -> Result<T, ReaderFailed> {
     let program = Program {
-        path: path.to_owned(),
+        path: installed.path.clone(),
         variables: Vec::new(),
         limits: Limits {
             time: question.time(),
             memory: LARGEST_MEMORY,
             output: question.largest_answer(),
         },
+        turns: installed.turns.clone(),
     };
     let arguments = question.arguments();
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
@@ -114,7 +128,7 @@ impl PdfReader for PdfiumReader {
             .await
             .map_err(|error| failed(format!("the document was not written to a file: {error}")))?;
         let mut document = PdfiumDocument {
-            path: self.path.clone(),
+            installed: self.installed.clone(),
             content,
             pages: 0,
             words: Mutex::new(Held {
@@ -132,7 +146,7 @@ impl PdfReader for PdfiumReader {
 
 /// A document the program has opened, and opens again for each question.
 pub struct PdfiumDocument {
-    path: PathBuf,
+    installed: Installed,
     content: File,
     pages: u64,
     words: Mutex<Held>,
@@ -168,7 +182,7 @@ impl PdfiumDocument {
             .content
             .try_clone()
             .map_err(|error| ReaderFailed(format!("the document was not handed over: {error}")))?;
-        answered(&self.path, question, Input::File(content)).await
+        answered(&self.installed, question, Input::File(content)).await
     }
 
     /// What the program answers of the document once it has opened it, which it

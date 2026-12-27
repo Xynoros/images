@@ -6,6 +6,8 @@
 //! not held.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::sync::Semaphore;
 use xynolog_pdf_text::extraction::LARGEST_IMAGE_PIXELS;
 use xynolog_pdf_text::ocr_engine::{OcrEngine, OcrRead};
 use xynolog_pdf_text::pdf_reader::{PdfDocument, PdfReader, Pixels};
@@ -23,9 +25,12 @@ async fn legible() -> Pixels {
         .join(&table.fixtures)
         .join(&table.held_beside.legible_scan);
     let content = std::fs::read(&scan).expect("the legible scan reads");
-    let reader = PdfiumReader::running(PathBuf::from("/usr/local/bin/xynolog-pdfium"))
-        .await
-        .expect("the PDFium reader is made");
+    let reader = PdfiumReader::running(
+        PathBuf::from("/usr/local/bin/xynolog-pdfium"),
+        Arc::new(Semaphore::new(1)),
+    )
+    .await
+    .expect("the PDFium reader is made");
     let Ok(document) = reader.open(content).await else {
         panic!("{} does not open", scan.display());
     };
@@ -74,9 +79,12 @@ fn lines(read: &OcrRead) -> Vec<Vec<&str>> {
 }
 
 async fn engine() -> TesseractEngine {
-    TesseractEngine::running(PathBuf::from("/usr/bin/tesseract"))
-        .await
-        .expect("the Tesseract engine is made")
+    TesseractEngine::running(
+        PathBuf::from("/usr/bin/tesseract"),
+        Arc::new(Semaphore::new(1)),
+    )
+    .await
+    .expect("the Tesseract engine is made")
 }
 
 #[tokio::test]

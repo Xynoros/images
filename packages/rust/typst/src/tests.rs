@@ -19,9 +19,10 @@
 
 use super::*;
 use std::os::unix::fs::PermissionsExt;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::process::Command;
-use tokio::sync::{Mutex, MutexGuard};
+use tokio::sync::{Mutex, MutexGuard, Semaphore};
 
 static STANDING_IN: Mutex<()> = Mutex::const_new(());
 
@@ -62,7 +63,7 @@ impl StandIn {
         std::fs::write(&program, format!("#!/bin/sh\n{body}\n")).expect("the script is written");
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
             .expect("the script is made a program");
-        TypstCompiler::running(program)
+        TypstCompiler::running(program, Arc::new(Semaphore::new(1)))
     }
 
     /// A compiler that compiles to a stand-in PDF, and answers where the marks
@@ -218,31 +219,32 @@ async fn a_run_that_is_not_done_in_its_time_is_ended_and_its_source_is_as_one_re
 }
 
 /// Whatever a source has the compiler do, the Worker that runs it goes on,
-/// with the compiles it has beside that one.
+/// with the compiles that wait behind that one.
 #[tokio::test]
 async fn a_compile_that_ends_badly_ends_itself_alone() {
     let stand_in = StandIn::new("ends-badly").await;
     // One script, written before any run begins: each source is what it does.
     let typst = stand_in.does("read -r line < doc.typ\neval \"$line\"");
     // The others have their whole time, so that none ends for it on a slow machine.
-    let mut hurried = TypstCompiler::running(typst.program.path.clone());
+    let mut hurried =
+        TypstCompiler::running(typst.program.path.clone(), Arc::new(Semaphore::new(1)));
     hurried.program.limits.time = Duration::from_secs(2);
     let itself = std::process::id();
-    let beside = typst.compile("exec sleep 1\n").await;
+    let nothing = typst.compile("exit 0\n").await;
     assert_eq!(
-        beside,
+        nothing,
         Err(CompilerFailed(
             "`typst compile` exited well and printed no PDF".to_owned()
         ))
     );
-    let (beside, crashed, endless, hungry, loud) = tokio::join!(
-        typst.compile("read -r line < doc.typ; printf '%%PDF-BESIDE'; exec sleep 1\n"),
+    let (crashed, endless, hungry, loud, behind) = tokio::join!(
         typst.compile("kill -SEGV $$\n"),
         hurried.compile("while :; do :; done\n"),
         typst.compile("x=0123456789abcdef; while :; do x=$x$x; done\n"),
         typst.compile("x=0123456789abcdef; x=$x$x$x$x; x=$x$x$x$x; x=$x$x$x$x; x=$x$x$x$x; while :; do echo $x; done\n"),
+        typst.compile("printf '%%PDF-BEHIND'\n"),
     );
-    assert_eq!(beside, Ok(Ok(b"%PDF-BESIDE".to_vec())));
+    assert_eq!(behind, Ok(Ok(b"%PDF-BEHIND".to_vec())));
     assert_eq!(
         crashed,
         refused("typst exited with status -11 and said nothing")
@@ -262,7 +264,10 @@ async fn a_compile_that_ends_badly_ends_itself_alone() {
 #[tokio::test]
 async fn a_machine_without_the_compiler_fails_loudly_and_blames_no_source() {
     let stand_in = StandIn::new("not-installed").await;
-    let typst = TypstCompiler::running(stand_in.directory.join(PROGRAM));
+    let typst = TypstCompiler::running(
+        stand_in.directory.join(PROGRAM),
+        Arc::new(Semaphore::new(1)),
+    );
 
     // No source is at fault where nothing compiled it: the failure is the machine's, and is not answered as a refusal to repair.
     let why = failure(typst.compile(SOURCE).await);

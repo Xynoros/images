@@ -17,7 +17,7 @@ use std::sync::{Arc, Once};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 use xynolog::service_tables::worker_messages;
 use xynolog::types::{InferenceProvider, WorkerEngineConfig};
 use xynolog_inference::client::{InferenceClient, InferenceResponse, Limits, StructuredResponse};
@@ -240,7 +240,10 @@ pub(super) fn generating(id: &str) -> Value {
 
 /// The compiler of a job that makes no PDF.
 pub(super) fn no_compiler() -> TypstCompiler {
-    TypstCompiler::running(PathBuf::from("/no/compiler/is/here"))
+    TypstCompiler::running(
+        PathBuf::from("/no/compiler/is/here"),
+        Arc::new(Semaphore::new(1)),
+    )
 }
 
 /// Where the engines of the agent work, at the knowledge base of `rig`.

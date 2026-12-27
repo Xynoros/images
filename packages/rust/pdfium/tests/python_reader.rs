@@ -19,6 +19,8 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::sync::Semaphore;
 use xynolog_pdf_text::anchoring::anchor_runs;
 use xynolog_pdf_text::pdf_reader::{PdfDocument, PdfReader, Run, Unopened, Unread};
 use xynolog_pdfium_reader::{PdfiumDocument, PdfiumReader};
@@ -223,9 +225,12 @@ async fn every_document_is_read_as_the_python_reader_read_it() {
         .as_array()
         .expect("the record's documents are a list");
     let mut documents = documents();
-    let reader = PdfiumReader::running(PathBuf::from(env!("CARGO_BIN_EXE_xynolog-pdfium")))
-        .await
-        .expect("the PDFium reader is made");
+    let reader = PdfiumReader::running(
+        PathBuf::from(env!("CARGO_BIN_EXE_xynolog-pdfium")),
+        Arc::new(Semaphore::new(1)),
+    )
+    .await
+    .expect("the PDFium reader is made");
     let (mut dumped, mut differing) = (Vec::new(), Vec::new());
     for entry in recorded {
         let name = entry["name"].as_str().expect("a document has a name");

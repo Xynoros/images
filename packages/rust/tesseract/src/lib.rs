@@ -48,6 +48,8 @@
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::sync::Semaphore;
 use xynolog_bounded_program::{Asked, Input, Limits, Program};
 use xynolog_pdf_text::PAGE_READ_TIMEOUT;
 use xynolog_pdf_text::ocr_engine::{
@@ -115,16 +117,19 @@ pub struct TesseractEngine {
 
 impl TesseractEngine {
     /// An engine that runs the `tesseract` program at `path`, its whole path,
-    /// with its stamp measured from it.
-    pub async fn running(path: PathBuf) -> Result<TesseractEngine, OcrFailed> {
-        let program = program(path);
+    /// each time once it has one of `turns`, with its stamp measured from it.
+    pub async fn running(
+        path: PathBuf,
+        turns: Arc<Semaphore>,
+    ) -> Result<TesseractEngine, OcrFailed> {
+        let program = program(path, turns);
         let stamp = measured(&program).await?;
         Ok(TesseractEngine { program, stamp })
     }
 }
 
 /// The program at `path`, and what each run of it may use.
-fn program(path: PathBuf) -> Program {
+fn program(path: PathBuf, turns: Arc<Semaphore>) -> Program {
     Program {
         path,
         variables: Vec::new(),
@@ -133,6 +138,7 @@ fn program(path: PathBuf) -> Program {
             memory: LARGEST_MEMORY,
             output: LARGEST_TABLE,
         },
+        turns,
     }
 }
 

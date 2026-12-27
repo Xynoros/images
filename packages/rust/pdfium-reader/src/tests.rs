@@ -10,7 +10,8 @@
 
 use super::*;
 use std::os::unix::fs::PermissionsExt;
-use tokio::sync::MutexGuard;
+use std::sync::Arc;
+use tokio::sync::{MutexGuard, Semaphore};
 use xynolog_pdf_text::pdf_reader::{Matrix, PdfEncrypted};
 
 static STANDING_IN: Mutex<()> = Mutex::const_new(());
@@ -68,7 +69,7 @@ impl StandIn {
     }
 
     async fn reader(&self) -> PdfiumReader {
-        PdfiumReader::running(self.path())
+        PdfiumReader::running(self.path(), Arc::new(Semaphore::new(1)))
             .await
             .expect("the reader is made")
     }
@@ -114,7 +115,9 @@ async fn the_stamp_is_what_the_program_says_it_is() {
 async fn a_program_that_is_not_there_is_no_reader() {
     let stand_in = StandIn::new("not-there").await;
     let missing = stand_in.directory.join("nowhere");
-    let made = PdfiumReader::running(missing).await.map(drop);
+    let made = PdfiumReader::running(missing, Arc::new(Semaphore::new(1)))
+        .await
+        .map(drop);
     let Err(ReaderFailed(why)) = made else {
         panic!("a reader was made of no program");
     };

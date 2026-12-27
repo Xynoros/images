@@ -3,6 +3,8 @@
 //! the workspace's Cargo.lock locks.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::sync::Semaphore;
 use xynolog_pdf_text::pdf_reader::PdfReader;
 use xynolog_pdfium_reader::PdfiumReader;
 
@@ -34,9 +36,12 @@ fn locked(package: &str) -> String {
 
 #[tokio::test]
 async fn the_stamp_is_the_pinned_pdfium_s_version_and_the_locked_pdfium_render_s() {
-    let reader = PdfiumReader::running(PathBuf::from(env!("CARGO_BIN_EXE_xynolog-pdfium")))
-        .await
-        .expect("the PDFium reader is made");
+    let reader = PdfiumReader::running(
+        PathBuf::from(env!("CARGO_BIN_EXE_xynolog-pdfium")),
+        Arc::new(Semaphore::new(1)),
+    )
+    .await
+    .expect("the PDFium reader is made");
     let stamp = reader.stamp();
     let (pdfium, binding) = stamp
         .split_once('+')

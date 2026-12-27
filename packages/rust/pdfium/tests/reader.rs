@@ -14,6 +14,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use xynolog_pdf_text::extraction::LARGEST_IMAGE_PIXELS;
 use xynolog_pdf_text::pdf_reader::{
@@ -140,9 +141,12 @@ fn fixture(name: &str) -> Vec<u8> {
 }
 
 async fn reader() -> PdfiumReader {
-    PdfiumReader::running(PathBuf::from(env!("CARGO_BIN_EXE_xynolog-pdfium")))
-        .await
-        .expect("the PDFium reader is made")
+    PdfiumReader::running(
+        PathBuf::from(env!("CARGO_BIN_EXE_xynolog-pdfium")),
+        Arc::new(Semaphore::new(1)),
+    )
+    .await
+    .expect("the PDFium reader is made")
 }
 
 async fn opened(content: Vec<u8>) -> PdfiumDocument {

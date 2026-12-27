@@ -21,6 +21,12 @@
 //! it, and most programs end themselves for that. A caller who stops waiting
 //! for a run ends it.
 //!
+//! **How many there are at once.** The runs of a service have its memory
+//! between them, whatever program each is of. How many it holds is the
+//! service's to know, so it makes that many turns and hands the same ones to
+//! each [`Program`]. A run waits for one, in the order they are asked for, and
+//! the wait is none of the run's time.
+//!
 //! Whatever the program started is ended with it, however it ended. The memory
 //! is each process's own limit, though: what another process of the run takes,
 //! or what is kept in a file that is held in memory, is not counted. So a run
@@ -41,9 +47,11 @@ use std::io::{Error, ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use group::Group;
@@ -58,6 +66,10 @@ pub struct Program {
     /// Every variable it is told, by name.
     pub variables: Vec<(&'static str, &'static str)>,
     pub limits: Limits,
+    /// As many as the runs that may be under way at once, of this program and
+    /// of every other that has the same ones. A run holds one until it has
+    /// ended.
+    pub turns: Arc<Semaphore>,
 }
 
 /// What one run may use.
@@ -122,8 +134,15 @@ pub enum Unanswered {
 
 impl Program {
     /// What the program prints on its standard output, asked `asked`, where it
-    /// ends well.
+    /// ends well. It is started once it has a turn.
     pub async fn answer(&self, asked: Asked<'_>) -> Result<Vec<u8>, Unanswered> {
+        // Let go of last, once the program has ended. Where the caller stops waiting the program has only been told to end by
+        // then, and the system may still be taking its memory back as the next one starts.
+        let _turn = self
+            .turns
+            .acquire()
+            .await
+            .expect("the turns are not closed");
         let mut named = self.path.file_name().unwrap_or_default().to_owned();
         named.push(format!("-{}", Uuid::new_v4()));
         // Let go of after the program, which is dropped first and ended by it.

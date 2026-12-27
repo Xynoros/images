@@ -21,17 +21,24 @@ const AMPLE: Limits = Limits {
     output: MEGABYTE,
 };
 
+/// A shell that has a turn of its own.
 fn shell(limits: Limits) -> Program {
     Program {
         path: PathBuf::from("/bin/sh"),
         variables: Vec::new(),
         limits,
+        turns: Arc::new(Semaphore::new(1)),
     }
 }
 
 /// What the shell answers, told to run `script`.
 async fn run(limits: Limits, script: &str) -> Result<Vec<u8>, Unanswered> {
-    shell(limits)
+    runs(&shell(limits), script).await
+}
+
+/// What `shell` answers, told to run `script`.
+async fn runs(shell: &Program, script: &str) -> Result<Vec<u8>, Unanswered> {
+    shell
         .answer(Asked {
             arguments: &["-c", script],
             ..Asked::default()
@@ -286,30 +293,48 @@ async fn a_program_that_is_not_there_is_not_started() {
     ));
 }
 
-/// However one run ends, the process that started it goes on, with the runs
-/// it has beside that one.
+/// However one run ends, the process that started it goes on, and the run that
+/// waits behind it is made.
 #[tokio::test]
 async fn one_run_s_end_is_no_other_s() {
     let itself = std::process::id();
-    let short = Limits {
-        time: Duration::from_millis(300),
-        ..AMPLE
-    };
-    let (beside, crashed, endless, hungry, loud, dropped) = tokio::join!(
-        run(AMPLE, "exec sleep 1"),
-        run(AMPLE, "kill -SEGV $$"),
-        run(short, "while :; do :; done"),
-        run(AMPLE, TAKES_MEMORY),
-        run(AMPLE, "while :; do echo more; done"),
-        tokio::time::timeout(short.time, run(AMPLE, "exec sleep 600")),
+    let ample = shell(AMPLE);
+    let mut short = ample.clone();
+    short.limits.time = Duration::from_millis(300);
+    let (crashed, endless, hungry, loud, behind) = tokio::join!(
+        runs(&ample, "kill -SEGV $$"),
+        runs(&short, "while :; do :; done"),
+        runs(&ample, TAKES_MEMORY),
+        runs(&ample, "while :; do echo more; done"),
+        runs(&ample, "echo $PPID"),
     );
-    assert_eq!(beside.expect("it ends well"), b"");
     failed(crashed);
     assert!(matches!(endless, Err(Unanswered::OutOfTime)));
     failed(hungry);
     assert!(matches!(loud, Err(Unanswered::TooMuchOutput)));
-    assert!(dropped.is_err());
-    assert_eq!(said("echo $PPID").await.trim(), itself.to_string());
+    assert_eq!(
+        behind.expect("it ends well"),
+        format!("{itself}\n").as_bytes()
+    );
+}
+
+/// The end of a pipe that a run writes to, as its input, and what is heard at
+/// the other: that something was written, and that nothing holds the end any
+/// more. A script writes there with `>&3`, once it has said `exec 3>&0`: what
+/// a shell starts beside itself is given an input of its own.
+fn heard() -> (Input, oneshot::Receiver<()>, oneshot::Receiver<()>) {
+    let (mut reading, writing) = std::io::pipe().expect("a pipe is made");
+    let ((begins, begun), (goes, gone)) = (oneshot::channel(), oneshot::channel());
+    // On a thread of its own, which nothing waits for where it never ends.
+    std::thread::spawn(move || {
+        if reading.read_exact(&mut [0]).is_ok() {
+            let _ = begins.send(());
+        }
+        let left = reading.read_to_end(&mut Vec::new());
+        left.expect("the pipe is read to its end");
+        let _ = goes.send(());
+    });
+    (Input::File(File::from(OwnedFd::from(writing))), begun, gone)
 }
 
 #[tokio::test]
@@ -318,34 +343,36 @@ async fn whatever_a_program_started_ends_with_it_however_it_ended() {
         time: Duration::from_millis(300),
         ..AMPLE
     };
-    for (limits, then) in [
-        (AMPLE, "exit 0"),
-        (AMPLE, "exit 1"),
-        (AMPLE, "kill -SEGV $$"),
-        (AMPLE, "while :; do echo more; done"),
-        (short, "exec sleep 600"),
-        // The caller stops waiting for this one.
-        (AMPLE, "exec sleep 600"),
+    for (limits, then, waited_for) in [
+        (AMPLE, "exit 0", true),
+        (AMPLE, "exit 1", true),
+        (AMPLE, "kill -SEGV $$", true),
+        (AMPLE, "while :; do echo more; done", true),
+        (short, "exec sleep 600", true),
+        // The caller stops waiting for this one, once it is under way.
+        (AMPLE, "exec sleep 600", false),
     ] {
-        // What the shell starts holds the end of a pipe that is written to, and nothing else does once the shell is gone. A
-        // shell takes its input from what it starts beside itself, so the pipe is given another number first.
-        let (mut reading, writing) = std::io::pipe().expect("a pipe is made");
-        let script = format!("exec 3>&0; sleep 600 >/dev/null 2>&1 & {then}");
+        let (input, begun, gone) = heard();
+        let script = format!("exec 3>&0; sleep 600 >/dev/null 2>&1 & echo >&3; {then}");
         let (shell, arguments) = (shell(limits), ["-c", script.as_str()]);
         let run = shell.answer(Asked {
             arguments: &arguments,
-            input: Input::File(File::from(OwnedFd::from(writing))),
+            input,
             ..Asked::default()
         });
-        let _ = tokio::time::timeout(Duration::from_secs(2), run).await;
-        // On a thread of its own, which nothing waits for where it never ends.
-        let (tell, told) = oneshot::channel();
-        std::thread::spawn(move || tell.send(reading.read_to_end(&mut Vec::new())));
-        tokio::time::timeout(Duration::from_secs(10), told)
+        if waited_for {
+            let _ = run.await;
+            begun.await.expect("the program was started");
+        } else {
+            tokio::select! {
+                ended = run => panic!("it ended: {ended:?}"),
+                begun = begun => begun.expect("the program was started"),
+            }
+        }
+        tokio::time::timeout(Duration::from_secs(10), gone)
             .await
             .unwrap_or_else(|_| panic!("something is left of `{script}`"))
-            .expect("the thread answers")
-            .expect("the pipe is read to its end");
+            .expect("the thread answers");
     }
 }
 
@@ -443,4 +470,93 @@ async fn a_run_can_raise_none_of_its_limits_and_writes_no_file_larger_than_it_ma
     let five = Limits { output: 5, ..AMPLE };
     let (status, _) = failed(run(five, "echo 1234567890 > large").await);
     assert!(!status.success());
+}
+
+// ── how many there are at once ──────────────────────────────────────────
+
+/// A directory for what the runs of one test tell of themselves.
+async fn told() -> Directory {
+    Directory::holding(format!("told-{}", Uuid::new_v4()).into(), Vec::new())
+        .await
+        .expect("a directory is made")
+}
+
+/// Two programs that have one turn between them never run at once, and a run
+/// is made once those asked for before it have ended.
+#[tokio::test]
+async fn runs_that_share_a_turn_are_made_one_after_another_in_the_order_asked_for() {
+    let directory = told().await;
+    let told = directory.0.join("told");
+    let (one, other) = {
+        let one = shell(AMPLE);
+        (one.clone(), one)
+    };
+    let script = |run: u8| {
+        let told = told.display();
+        format!("echo {run} begins >> {told}; sleep 0.2; echo {run} ends >> {told}")
+    };
+    let [first, second, third, fourth] = [1, 2, 3, 4].map(script);
+    let (first, second, third, fourth) = tokio::join!(
+        runs(&one, &first),
+        runs(&other, &second),
+        runs(&one, &third),
+        runs(&other, &fourth),
+    );
+    for ended in [first, second, third, fourth] {
+        ended.expect("it ends well");
+    }
+    assert_eq!(
+        std::fs::read_to_string(&told).expect("the runs told of themselves"),
+        "1 begins\n1 ends\n2 begins\n2 ends\n3 begins\n3 ends\n4 begins\n4 ends\n"
+    );
+}
+
+#[tokio::test]
+async fn as_many_runs_are_under_way_as_there_are_turns() {
+    let directory = told().await;
+    let mut shell = shell(AMPLE);
+    shell.turns = Arc::new(Semaphore::new(2));
+    // Neither ends before the other has begun.
+    let script = |own: &str, other: &str| {
+        let at = directory.0.display();
+        format!(": > {at}/{own}; while [ ! -e {at}/{other} ]; do sleep 0.01; done")
+    };
+    let (one, other) = (script("one", "other"), script("other", "one"));
+    let (one, other) = tokio::join!(runs(&shell, &one), runs(&shell, &other));
+    one.expect("it met the other");
+    other.expect("it met the one");
+}
+
+#[tokio::test]
+async fn the_wait_for_a_turn_is_none_of_a_run_s_time() {
+    let ample = shell(AMPLE);
+    let mut short = ample.clone();
+    short.limits.time = Duration::from_secs(2);
+    let (before, waited) = tokio::join!(runs(&ample, "exec sleep 3"), runs(&short, "echo done"));
+    before.expect("it ends well");
+    assert_eq!(waited.expect("it is done in its time"), b"done\n");
+}
+
+#[tokio::test]
+async fn a_caller_who_stops_waiting_keeps_no_turn() {
+    let (input, begun, _gone) = heard();
+    let shell = shell(AMPLE);
+    let mut under_way = Box::pin(shell.answer(Asked {
+        arguments: &["-c", "echo >&0; exec sleep 600"],
+        input,
+        ..Asked::default()
+    }));
+    tokio::select! {
+        ended = &mut under_way => panic!("it ended: {ended:?}"),
+        begun = begun => begun.expect("the program was started"),
+    }
+    // This one is asked for, and given up while it waits.
+    tokio::select! {
+        biased;
+        ended = runs(&shell, "exit 0") => panic!("it did not wait: {ended:?}"),
+        () = std::future::ready(()) => {}
+    }
+    drop(under_way);
+    let next = runs(&shell, "echo next").await.expect("it ends well");
+    assert_eq!(next, b"next\n");
 }

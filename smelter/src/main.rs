@@ -25,6 +25,7 @@ use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Semaphore;
 use xynolog::bus::Bus;
 use xynolog::identity::kb_did;
 use xynolog::service_texts::{
@@ -193,11 +194,19 @@ async fn serve(started: Started) -> Result<(), String> {
     let timing = TransportTiming::default();
     let client_timing = ClientTiming::default();
 
+    let pdfs_at_once = usize::try_from(document.pdfs_at_once).map_err(|_| {
+        format!(
+            "pdfsAtOnce is {}, more than this machine counts",
+            document.pdfs_at_once
+        )
+    })?;
+    let turns = Arc::new(Semaphore::new(pdfs_at_once));
+
     // The anchored text's stamp is read from what is installed: a Smelter with no PDF reader or no OCR engine to
     // ask says so here, before it follows anything.
-    let reader = PdfiumReader::running(PathBuf::from(PDFIUM));
+    let reader = PdfiumReader::running(PathBuf::from(PDFIUM), turns.clone());
     let reader = reader.await.map_err(|e| e.to_string())?;
-    let engine = TesseractEngine::running(PathBuf::from(TESSERACT));
+    let engine = TesseractEngine::running(PathBuf::from(TESSERACT), turns);
     let engine = engine.await.map_err(|e| e.to_string())?;
     let extractor = PdfExtractor::new(reader, engine);
     let anchored_stamp = anchored::stamp_of(&extractor);
@@ -281,12 +290,7 @@ async fn serve(started: Started) -> Result<(), String> {
         timing: client_timing,
         cursors,
         chunking: started.chunking,
-        pdfs_at_once: usize::try_from(document.pdfs_at_once).map_err(|_| {
-            format!(
-                "pdfsAtOnce is {}, more than this machine counts",
-                document.pdfs_at_once
-            )
-        })?,
+        pdfs_at_once,
     });
     xynolog_logging::info("Following the record", json!({}));
 
