@@ -49,8 +49,8 @@ ARG DISPATCHER_PROGRAM
 COPY --from=gateway ${GATEWAY_PROGRAM} ${GATEWAY_PROGRAM}
 COPY --from=archivist ${ARCHIVIST_PROGRAM} ${ARCHIVIST_PROGRAM}
 COPY --from=dispatcher ${DISPATCHER_PROGRAM} ${DISPATCHER_PROGRAM}
-# The broker the gateway's, the dispatcher's and the Archivist's suites start
-# from PATH. It is static too.
+# The broker the gateway's, the dispatcher's, the Steward's and the Archivist's
+# suites start from PATH. It is static too.
 COPY --from=nats /usr/local/bin/nats-server /usr/local/bin/
 # The harness built on this image's Alpine release.
 ARG ALPINE_RELEASE
