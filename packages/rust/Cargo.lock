@@ -3379,6 +3379,7 @@ dependencies = [
  "xynolog-observability",
  "xynolog-service",
  "xynolog-service-account",
+ "xynolog-steward",
  "xynolog-telemetry",
 ]
 

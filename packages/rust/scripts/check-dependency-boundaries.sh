@@ -10,7 +10,8 @@
 #     scripts/check-broker-boundary.mjs holds the source side.
 #   - xynolog-steward asks for a job over the bus, as anyone does: it links
 #     neither of the Dispatcher's crates, no HTTP or NATS crate and no -drivers
-#     crate.
+#     crate. Of the workspace, xynolog-dispatcher alone links it, which runs
+#     both, so neither of its crates calls the Steward.
 #   - xynolog-logging, the services' log lines, links no network crate: no
 #     HTTP crate, no NATS crate and no OTLP exporter, so a crate that may
 #     link none of those logs through it. xynolog-observability exports over
@@ -164,7 +165,7 @@ if [[ -z "$reached" ]]; then
   status=1
 fi
 refuse xynolog-steward 'xynolog-dispatcher-[a-z]+|reqwest|hyper|axum|h2|xynolog-http-[a-z]+|async-nats|xynolog-[a-z-]+-drivers'
-linkers_are xynolog-steward ''
+linkers_are xynolog-steward 'xynolog-dispatcher'
 refuse xynolog-logging 'reqwest|hyper|h2|async-nats|opentelemetry-otlp'
 reached="$(linked xynolog-observability 'opentelemetry-otlp')"
 if [[ -z "$reached" ]]; then
