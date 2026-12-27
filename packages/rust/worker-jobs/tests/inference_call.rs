@@ -128,6 +128,10 @@ impl InferenceClient for Asked {
         panic!("the bound asks for no limits")
     }
 
+    async fn known_limits(&self) -> Limits {
+        panic!("the bound asks for no limits")
+    }
+
     async fn holds_to_a_schema(&self) -> Result<(), InferenceError> {
         panic!("the bound asks nothing of a schema")
     }
@@ -356,6 +360,10 @@ impl InferenceClient for Weighty {
     }
 
     async fn limits(&self) -> Result<Limits, InferenceError> {
+        panic!("the bound asks for no limits")
+    }
+
+    async fn known_limits(&self) -> Limits {
         panic!("the bound asks for no limits")
     }
 

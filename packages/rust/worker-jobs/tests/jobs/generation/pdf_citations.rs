@@ -127,10 +127,7 @@ async fn cited_pdf(rig: &Rig, written: &str, readers: &ScriptedTexts) -> Value {
 /// What completes a job whose resource was made, of whose citations so many
 /// were made and so many were not.
 fn made_whole(citations: u64, dropped: u64) -> Value {
-    json!({
-        "resourceId": NEW, "resourceName": "Generated", "truncated": false,
-        "citations": citations, "citationsDropped": dropped,
-    })
+    json!({ "truncated": false, "citations": citations, "citationsDropped": dropped })
 }
 
 /// The lines of `test` that say `message`.
@@ -173,14 +170,11 @@ async fn a_citation_is_anchored_where_the_claim_is_on_the_page_and_quotes_the_te
     );
     // The words under the rectangles: the claim broken where its line is, and without its hyphen.
     assert_eq!(quoted(citation), BROKEN_CLAIM);
-    // The source's link, and then the citations as one batch.
+    // The citations are one batch.
     let commits = rig.commits();
     let resources: Vec<&str> = commits.iter().map(|(on, _)| on.as_str()).collect();
-    assert_eq!(resources, [SOURCE, NEW]);
-    assert_eq!(
-        rig.instruments("mark:commit"),
-        [json!(instrument()), json!(instrument())]
-    );
+    assert_eq!(resources, [NEW]);
+    assert_eq!(rig.instruments("mark:commit"), [json!(instrument())]);
     // The text is made once the job has said it is complete, and that is said once.
     assert_eq!(rig.reports(), [generating(), creating(), complete(false)]);
 }

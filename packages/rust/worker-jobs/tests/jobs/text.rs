@@ -16,7 +16,7 @@ use xynolog::service_texts::{
 };
 use xynolog::testing::ContentCall;
 use xynolog::timing::INFERENCE_HEARTBEAT;
-use xynolog::types::{ExtractionOutcome, FailureClass, JobId, YieldJobParams};
+use xynolog::types::{ExtractionOutcome, FailureClass, JobAttempt, JobId, YieldJobParams};
 use xynolog_logging::testing::{logged_by, logging};
 use xynolog_pdf_text::extraction::{
     Extraction, ExtractionFailed, LARGEST_PDF_BYTES, PdfExtractor, ReadsPdfs,
@@ -29,6 +29,7 @@ use xynolog_pdf_text::scripted::{
     ScriptedPdfReader, ScriptedTexts, installed,
 };
 use xynolog_worker_jobs::text::give_text;
+use xynolog_worker_jobs::work::Stood;
 
 use crate::generation::made::Made;
 use xynolog_worker_jobs::testing::{
@@ -91,7 +92,14 @@ async fn given(rig: &Rig, held: &HeldYieldJob, readers: &dyn ReadsPdfs) -> Made 
     let YieldJobParams::AnchoredTextJobParams(params) = held.description() else {
         panic!("the job is for a text")
     };
-    Made(sent_between_threads(give_text(&rig.client, held, params, readers)).await)
+    let stood = Stood::of(held.record());
+    let giving = give_text(&rig.client, held, params, &stood, readers);
+    let made = Made(sent_between_threads(giving).await);
+    // One the gateway refuses was sent, and is no text it holds.
+    let refused = made.0.is_err();
+    assert!(stood.has_sent() || rig.texts().is_empty());
+    assert!(refused || stood.has_sent() == !rig.texts().is_empty());
+    made
 }
 
 /// Do a job for the text of `rig`'s PDF.
@@ -173,6 +181,7 @@ async fn a_pdf_is_given_the_text_read_of_its_bytes_by_what_read_them_for_the_job
     assert_eq!(text.request.content_checksum, display_s(&rig));
     assert_eq!(text.request.replaces, None);
     assert_eq!(text.request.job_id.as_ref().map(JobId::as_str), Some(JOB));
+    assert_eq!(text.request.attempt, Some(JobAttempt(1)));
     assert_eq!(
         json!(text.request.instrument),
         json!([{ "name": READER, "version": "1.0" }, { "name": ENGINE, "version": "1.0" }])
@@ -441,26 +450,26 @@ async fn each_page_that_is_read_is_reported_and_said_again_while_the_next_is_slo
     assert!(rig.reports().len() >= 7, "{:?}", rig.codes());
 }
 
-/// Cancels the job `held` is after `within` of it.
-async fn cancelled_within(rig: &Rig, held: &HeldYieldJob, within: Duration) {
+/// Has the job `held` is asked to stop, after `within` of it.
+async fn stopped_within(rig: &Rig, held: &HeldYieldJob, within: Duration) {
     sleep(within).await;
-    rig.cancelled(held.cancelled()).await;
+    rig.asked_to_stop(held.cancelled()).await;
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_job_cancelled_before_its_bytes_are_read_reads_none() {
+async fn a_job_asked_to_stop_before_its_bytes_are_read_reads_none() {
     // Q6.
     let rig = Rig::of_pdf();
     let (_claims, held) = wanted(&rig, None).await;
-    rig.cancelled(held.cancelled()).await;
+    rig.asked_to_stop(held.cancelled()).await;
     given(&rig, &held, &ScriptedTexts::default())
         .await
-        .was_cancelled();
+        .was_released();
     assert_eq!((reads(&rig), rig.reports()), (0, vec![]));
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_job_cancelled_while_a_page_is_read_stops_after_it_and_adds_nothing() {
+async fn a_job_asked_to_stop_while_a_page_is_read_stops_after_it_and_adds_nothing() {
     // Q5 and Q6.
     let rig = Rig::of_pdf();
     let a_page = Duration::from_secs(1);
@@ -468,16 +477,16 @@ async fn a_job_cancelled_while_a_page_is_read_stops_after_it_and_adds_nothing() 
     let (_claims, held) = wanted(&rig, None).await;
     let (made, ()) = tokio::join!(
         given(&rig, &held, &readers),
-        cancelled_within(&rig, &held, a_page + a_page / 2)
+        stopped_within(&rig, &held, a_page + a_page / 2)
     );
-    made.was_cancelled();
+    made.was_released();
     assert_eq!(readers.engine().asked().len(), 2);
     assert!(rig.texts().is_empty());
     assert!(!rig.reports().contains(&analyzing(95)));
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_job_cancelled_by_the_time_its_text_is_read_adds_nothing_and_one_whose_text_is_sent_is_done()
+async fn a_job_asked_to_stop_by_the_time_its_text_is_read_adds_nothing_and_one_whose_text_is_sent_is_done()
  {
     // Q6.
     let rig = Rig::of_pdf();
@@ -486,14 +495,14 @@ async fn a_job_cancelled_by_the_time_its_text_is_read_adds_nothing_and_one_whose
     let (_claims, held) = wanted(&rig, None).await;
     let (made, ()) = tokio::join!(
         given(&rig, &held, &readers),
-        cancelled_within(&rig, &held, takes / 2)
+        stopped_within(&rig, &held, takes / 2)
     );
-    made.was_cancelled();
+    made.was_released();
     assert!(rig.texts().is_empty());
 
     let rig = Rig::of_pdf();
-    let cancel = rig.canceller();
-    rig.as_a_text_is_sent(move |_| cancel());
+    let stop = rig.stopper();
+    rig.as_a_text_is_sent(move |_| stop());
     let made = doing(&rig, &ScriptedTexts::of([a_text()])).await;
     assert_eq!(made.result()["anchoredText"], "added");
 }

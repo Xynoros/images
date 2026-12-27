@@ -1,24 +1,23 @@
-//! One held job, from the claim that handed it over to its settle.
+//! One held job, from the claim that handed it over to the end of its attempt.
 //!
 //! The SDK's claiming is the worker's side of the queue: a held job says its
-//! own lifecycle and settles once (WORKER-CONTRACT.md). What is done of it is
-//! `xynolog_worker_jobs`'. This starts it, does it, and says how it went:
-//! completed, with its result; cancelled, with the units it finished; or
-//! failed, with the failure's class and where the job stood.
+//! own lifecycle and ends once (WORKER-CONTRACT.md). What is done of it is
+//! `xynolog_worker_jobs`'. This does it, and says how it went: completed, with
+//! its result; released, with the units it finished, where it was asked to stop
+//! or is to wait; or failed, with the failure's class and where the job stood.
 //!
-//! What the worker is told meanwhile, that it is to stop or that the job has
-//! stalled, ends the work where it stands: the worker's claims fail the job,
-//! and nothing more is said of it. It does not end the settle. Work that is
-//! done is said to be done, where a settle given up would have the queue hand
-//! the job out again.
+//! What interrupts the engine meanwhile ends the work where it stands. Trouble
+//! fails the job. A service that stops has its claims give the job back, but
+//! for one that has sent what it made: that one is done, and is waited for.
+//! Nothing interrupts the saying of an end. Work that is done is said to be
+//! done, where an end given up would have the queue hand the job out again.
 
 use std::convert::Infallible;
-use std::ops::ControlFlow;
-use std::pin::Pin;
+use std::pin::pin;
 
 use serde_json::json;
 use tokio::sync::watch;
-use xynolog::claims::{Claims, Held, HeldJob, HeldMarkJob, HeldYieldJob};
+use xynolog::claims::{Held, HeldJob, HeldMarkJob, HeldYieldJob};
 use xynolog::errors::XynologError;
 use xynolog::service_texts::{
     worker_messages_errors_not_served, worker_messages_job_mark, worker_messages_job_yield,
@@ -26,24 +25,20 @@ use xynolog::service_texts::{
 use xynolog::trace::continuing;
 use xynolog::transport::BoxFuture;
 use xynolog::types::{
-    Instrument, JobFailure, JobId, JobReached, MarkJobResult, YieldJobParams, YieldJobResult,
+    Instrument, Job, JobFailure, JobId, JobReached, JobReply, MarkJobResult, YieldJobParams,
+    YieldJobResult,
 };
 use xynolog_inference::client::InferenceClient;
-use xynolog_worker_jobs::failure::{DeterministicJobError, WorkError};
+use xynolog_worker_jobs::failure::{DeterministicJobError, WorkEnded, WorkError};
 use xynolog_worker_jobs::generation::generate;
 use xynolog_worker_jobs::mark::{mark, motivation_of};
 use xynolog_worker_jobs::text::give_text;
 use xynolog_worker_jobs::work::{AtWork, Ended, Stood, yields_of};
 
 use crate::engine::{DoesWith, There};
+use crate::interruptions::{Interruption, Interruptions};
 use crate::said;
 use crate::telemetry::{JobOutcome, NamedJob};
-
-/// How a held job was left.
-enum Left<Why> {
-    Settled(JobOutcome),
-    Interrupted(Why),
-}
 
 /// The work of a job, which ends in what it completes with.
 ///
@@ -52,18 +47,17 @@ enum Left<Why> {
 /// of the thread that does it.
 type Work<'a, Done> = BoxFuture<'a, Result<Ended<Done>, WorkError>>;
 
-/// Do `job`, handed over by `claims`, `there` and `with` what its engine does
-/// its jobs with, and settle it.
+/// Do `job` `there`, `with` what its engine does its jobs with, and say how
+/// its attempt ended.
 ///
 /// A failure of the work is the job's, and is not answered here. What
-/// `interrupted` says is answered once the job is failed for it.
-pub(crate) async fn hold<Model: InferenceClient, Why>(
+/// `interruptions` come is for the engine to ask of them.
+pub(crate) async fn hold<Model: InferenceClient>(
     there: &There,
     with: &DoesWith<Model>,
-    claims: &Claims,
     job: HeldJob,
-    interrupted: Pin<&mut impl Future<Output = Why>>,
-) -> ControlFlow<Why> {
+    interruptions: &mut Interruptions<'_>,
+) {
     let record = job.record();
     let job_id = record.job_id.clone();
     xynolog_logging::info(
@@ -75,20 +69,22 @@ pub(crate) async fn hold<Model: InferenceClient, Why>(
     let counting = named.counting();
     let trace = job.trace().clone();
     let stood = Stood::of(record);
+    let stopping = interruptions.stopping;
     let mut holding = Holding {
-        claims,
-        interrupted,
+        interruptions,
         job_id: &job_id,
         instrument: &instrument,
         stood: &stood,
     };
-    let held = async {
+    // Held by its address, for the reason `Work` is.
+    let held = Box::pin(async {
         let at = match with {
             DoesWith::Model { model, .. } => Some(AtWork {
                 client: &there.client,
                 kb: &there.kb,
                 model: &**model,
                 instrument: &instrument,
+                stopping,
             }),
             DoesWith::Programs(_) => None,
         };
@@ -100,147 +96,182 @@ pub(crate) async fn hold<Model: InferenceClient, Why>(
                     None => not_served(&called),
                 };
                 let worked = holding.worked(&job, &called, work).await;
-                holding.settled(job, worked, HeldMarkJob::complete).await
+                holding.ended(job, worked, HeldMarkJob::complete).await
             }
             HeldJob::Yield(job) => {
                 let called = worker_messages_job_yield(yields_of(job.description()));
+                let (compiler, readers) = (&there.compiler, &*there.readers);
                 let work: Work<'_, YieldJobResult> = match (&at, job.description()) {
                     (Some(at), YieldJobParams::GenerationJobParams(params)) => {
-                        Box::pin(generate(at, &job, params, &there.compiler, &*there.readers))
+                        Box::pin(generate(at, &job, params, &stood, compiler, readers))
                     }
                     (None, YieldJobParams::AnchoredTextJobParams(params)) => {
-                        Box::pin(give_text(&there.client, &job, params, &*there.readers))
+                        Box::pin(give_text(&there.client, &job, params, &stood, readers))
                     }
                     (Some(_), YieldJobParams::AnchoredTextJobParams(_))
                     | (None, YieldJobParams::GenerationJobParams(_)) => not_served(&called),
                 };
                 let worked = holding.worked(&job, &called, work).await;
-                holding.settled(job, worked, HeldYieldJob::complete).await
+                holding.ended(job, worked, HeldYieldJob::complete).await
             }
         }
-    };
-    let left = continuing(Some(&trace), named.in_its_span(held)).await;
-    match left {
-        Ok(Left::Settled(outcome)) => {
-            counting.ended(outcome);
-            ControlFlow::Continue(())
-        }
-        Ok(Left::Interrupted(why)) => ControlFlow::Break(why),
-        // Said by now, of the job and in the log.
-        Err(_) => ControlFlow::Continue(()),
+    });
+    // A failure is said by now, of the job and in the log.
+    if let Ok(outcome) = continuing(Some(&trace), named.in_its_span(held)).await {
+        counting.ended(outcome);
     }
 }
 
-/// The work of a job the engine is not claimed for, which a failure calls
-/// `called`. No further attempt changes the jobs it is claimed for.
+/// The work of a job the engine does not take, which a failure calls `called`.
+/// No further attempt changes the jobs it takes.
 fn not_served<'a, Done: Send + 'a>(called: &str) -> Work<'a, Done> {
     let not_served = DeterministicJobError::new(worker_messages_errors_not_served(called));
     Box::pin(std::future::ready(Err(WorkError::Refused(not_served))))
 }
 
-/// A job while it is held: whose claims handed it over, and what may
-/// interrupt its work.
-struct Holding<'a, Interrupted> {
-    claims: &'a Claims,
-    interrupted: Pin<&'a mut Interrupted>,
+/// A job while it is held.
+struct Holding<'a, 'there> {
+    interruptions: &'a mut Interruptions<'there>,
     job_id: &'a JobId,
-    /// What the job is said to be done with, as it starts and as it is
-    /// completed or failed.
+    /// What the job is said to be done with, as its attempt ends.
     instrument: &'a [Instrument],
     /// Where the job stands, as its work states it.
     stood: &'a Stood,
 }
 
-impl<Interrupted: Future> Holding<'_, Interrupted> {
-    /// Start `job`, which a failure calls `called`, and do its `work`:
-    /// answers how that ended, or what interrupted it.
+impl Holding<'_, '_> {
+    /// Do the `work` of `job`, which a failure calls `called`: answers how it
+    /// ended, or none where the job is to be given back unfinished.
     async fn worked<V, Done: Send>(
         &mut self,
         job: &Held<V>,
         called: &str,
         work: Work<'_, Done>,
-    ) -> Result<Result<Ended<Done>, WorkError>, Interrupted::Output> {
-        let instrument = Some(self.instrument.to_vec());
-        let from_its_start = async {
-            job.start(instrument).await?;
-            // The dispatcher hands out what the claim accepts. Where it handed out another, the two disagree about this job.
-            let work = if job.accepted() {
-                work
-            } else {
-                not_served(called)
-            };
-            work.await
+    ) -> Option<Result<Ended<Done>, WorkError>> {
+        // The dispatcher hands out what its worker takes. Where it handed out another, the two disagree about this job.
+        let mut work = if job.accepted() {
+            work
+        } else {
+            not_served(called)
         };
-        tokio::select! {
+        let interruption = tokio::select! {
             biased;
-            why = self.interrupted.as_mut() => Err(why),
-            never = note_a_cancellation(job.cancelled(), self.job_id) => match never {},
-            worked = from_its_start => Ok(worked),
+            interruption = self.interruptions.next() => interruption,
+            never = note_a_stop(job.cancelled(), self.job_id) => match never {},
+            worked = work.as_mut() => return Some(worked),
+        };
+        match interruption.failure() {
+            Some(ended) => Some(Err(WorkError::Ended(ended))),
+            None if self.stood.has_sent() => Some(work.await),
+            None => None,
         }
     }
 
-    /// Settle `job`, whose work ended as `worked` says: `complete` it, cancel
-    /// it, or fail it. A failure is said by now, of the job and in the log.
-    async fn settled<V, Done>(
-        &self,
+    /// Say how the attempt at `job`, whose work ended as `worked` says, ended:
+    /// `complete` it, let go of it, or fail it. A failure is said by now, of
+    /// the job and in the log.
+    async fn ended<V, Done>(
+        &mut self,
         job: Held<V>,
-        worked: Result<Result<Ended<Done>, WorkError>, Interrupted::Output>,
-        complete: impl AsyncFnOnce(Held<V>, Done, Option<Vec<Instrument>>) -> Result<(), XynologError>,
-    ) -> Result<Left<Interrupted::Output>, WorkError> {
-        let (settling, outcome) = match worked {
-            Ok(Ok(Ended::Completed(done))) => {
-                let completing = complete(job, done, Some(self.instrument.to_vec()));
-                (completing.await, JobOutcome::Completed)
+        worked: Option<Result<Ended<Done>, WorkError>>,
+        complete: impl AsyncFnOnce(
+            Held<V>,
+            Done,
+            Option<Vec<Instrument>>,
+        ) -> Result<JobReply, XynologError>,
+    ) -> Result<JobOutcome, WorkError> {
+        let instrument = Some(self.instrument.to_vec());
+        let (said, outcome) = match worked {
+            None => {
+                // The claims give it back while it is held. Let go of first, it would be failed for that instead.
+                self.interruptions.claims.stop().await;
+                drop(job);
+                return Ok(JobOutcome::Released);
             }
-            Ok(Ok(Ended::Cancelled(units))) => {
+            Some(Ok(Ended::Completed(done))) => {
+                let completing = complete(job, done, instrument);
+                (self.said(completing).await, JobOutcome::Completed)
+            }
+            Some(Ok(Ended::Released(units))) => {
                 let reached = JobReached {
                     completed_units: (!units.is_empty()).then_some(units),
                     unit_cursors: None,
                 };
-                (job.cancel(Some(reached)).await, JobOutcome::Cancelled)
+                let releasing = job.release(Some(reached), instrument);
+                (self.said(releasing).await, JobOutcome::Released)
             }
-            Ok(Err(failure)) => {
+            Some(Err(failure)) => {
                 said::job_failed(self.job_id, &failure).write();
-                self.fail(job, &failure).await;
+                let reported = self.reported(&failure);
+                let failing = job.fail(failure.words(), reported, instrument);
+                if let Err(unsaid) = self.said(failing).await {
+                    said::failure_unsent(self.job_id, &unsaid).write();
+                }
                 return Err(failure);
             }
-            Err(why) => {
-                // The claims fail it while it is held. Let go of first, it would be failed for that instead.
-                self.claims.stop().await;
-                return Ok(Left::Interrupted(why));
-            }
         };
-        settling.map(|()| Left::Settled(outcome)).map_err(|unsaid| {
-            // The job is released all the same, so there is nothing more to say of it.
-            let failure = WorkError::from(unsaid);
-            said::job_failed(self.job_id, &failure).write();
-            failure
+        said.map(|()| outcome).inspect_err(|unsaid| {
+            // The engine goes on all the same, so there is nothing more to say of the job.
+            said::job_failed(self.job_id, unsaid).write();
+            said::failure_unsent(self.job_id, unsaid).write();
         })
     }
 
-    /// Say that `job` failed: how, in which class where it has one, and what
-    /// this attempt stated of where the job stands.
-    async fn fail<V>(&self, job: Held<V>, failure: &WorkError) {
+    /// What the queue made of the job's end, which `saying` says.
+    ///
+    /// A service that stops waits for the answer no longer than its claims do.
+    async fn said(
+        &mut self,
+        saying: impl Future<Output = Result<JobReply, XynologError>>,
+    ) -> Result<(), WorkError> {
+        let mut saying = pin!(saying);
+        let answered = tokio::select! {
+            biased;
+            answered = saying.as_mut() => answered,
+            Interruption::Stopped = self.interruptions.next() => {
+                tokio::join!(saying, self.interruptions.claims.stop()).0
+            }
+        };
+        let JobReply { accepted, job } = answered?;
+        if accepted {
+            Ok(())
+        } else {
+            Err(WorkError::Ended(WorkEnded::new(format!(
+                "the attempt was over before: the job is {} by now",
+                status_of(&job)
+            ))))
+        }
+    }
+
+    /// What is said of a job that failed so: the class, where it has one, and
+    /// what this attempt stated of where the job stands.
+    fn reported(&self, failure: &WorkError) -> JobFailure {
         let JobReached {
             completed_units,
             unit_cursors,
         } = self.stood.reached();
-        let reported = JobFailure {
+        JobFailure {
             completed_units,
             unit_cursors,
             failure_class: failure.class(),
-        };
-        let instrument = Some(self.instrument.to_vec());
-        if let Err(unsaid) = job.fail(failure.words(), reported, instrument).await {
-            // The job is released, and the dispatcher's sweep concludes it.
-            said::failure_unsent(self.job_id, &unsaid).write();
         }
     }
 }
 
-/// Say in the log that a cancellation has named the job, once one does. The
-/// work stops where it can: nothing is ended here.
-async fn note_a_cancellation(mut cancelled: watch::Receiver<bool>, job_id: &JobId) -> Infallible {
+/// How `job` stands, as the wire says it.
+fn status_of(job: &Job) -> &'static str {
+    match job {
+        Job::JobPending(job) => job.status.as_str(),
+        Job::JobRunning(job) => job.status.as_str(),
+        Job::JobComplete(job) => job.status.as_str(),
+        Job::JobFailed(job) => job.status.as_str(),
+        Job::JobCancelled(job) => job.status.as_str(),
+    }
+}
+
+/// Say in the log that the job is to stop, once it is. The work stops where it
+/// can: nothing is ended here.
+async fn note_a_stop(mut cancelled: watch::Receiver<bool>, job_id: &JobId) -> Infallible {
     if cancelled.wait_for(|cancelled| *cancelled).await.is_ok() {
         said::cancel_requested(job_id).write();
     }

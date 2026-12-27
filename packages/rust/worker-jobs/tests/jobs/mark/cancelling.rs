@@ -1,6 +1,7 @@
-//! A cancellation, whenever it arrives (Q1, Q2, Q4, Q5): the piece the job is
-//! on is finished, and the job stops at its next stopping place, with the
-//! units it finished named.
+//! A job somebody asks to stop, whenever that arrives (Q1, Q2, Q4, Q5): the
+//! piece the job is on is finished, and the job is let go of at its next
+//! stopping place, with the units it finished named. One with nothing left to
+//! do is done.
 
 use std::time::Duration;
 
@@ -20,14 +21,14 @@ fn with_room(kind: &Kind, model: Model) -> Model {
     model.with(|model| model.window = room_beside(&(kind.prompt)(""), 600))
 }
 
-/// A model that has the job's cancellation arrive as it is first asked, and
-/// answers a second later with each of `words`.
-fn cancelling_as_asked(rig: &Rig, kind: &Kind, words: &[&str]) -> Model {
-    let cancel = rig.canceller();
+/// A model that has word that the job is to stop arrive as it is first asked,
+/// and answers a second later with each of `words`.
+fn stopping_as_asked(rig: &Rig, kind: &Kind, words: &[&str]) -> Model {
+    let stop = rig.stopper();
     let proposed: Vec<Value> = words.iter().map(|words| (kind.proposes)(words)).collect();
     Model::answering(move |nth, _| {
         if nth == 0 {
-            cancel();
+            stop();
         }
         proposed.clone()
     })
@@ -52,7 +53,7 @@ async fn a_generation_under_way_is_not_ended_the_piece_is_committed_when_it_is_a
         let (next, size) = first_stop(&kind);
         assert!(next < text.len() as u64);
         let rig = Rig::of(&text);
-        let model = cancelling_as_asked(&rig, &kind, &["marker 001", "marker 002"]);
+        let model = stopping_as_asked(&rig, &kind, &["marker 001", "marker 002"]);
         let model = with_room(&kind, model);
 
         let ran = rig.ran((kind.params)(), &model).await;
@@ -67,7 +68,7 @@ async fn a_generation_under_way_is_not_ended_the_piece_is_committed_when_it_is_a
         let stood = json!({ kind.unit: cursor(next, size, 2, 2, 0) });
         assert_eq!(rig.checkpoints(), [(json!([]), stood)]);
         // It was partway through its one unit: none is named.
-        assert_eq!(ran.cancelled(), Vec::<String>::new());
+        assert_eq!(ran.released(), Vec::<String>::new());
     }
 }
 
@@ -75,13 +76,13 @@ async fn a_generation_under_way_is_not_ended_the_piece_is_committed_when_it_is_a
 async fn what_the_piece_made_is_reported_and_where_the_next_would_begin_and_an_end_are_not() {
     // Q5.
     let rig = Rig::of(&long_text());
-    let model = cancelling_as_asked(&rig, &HIGHLIGHT, &["marker 001", "marker 002"]);
+    let model = stopping_as_asked(&rig, &HIGHLIGHT, &["marker 001", "marker 002"]);
     rig.ran(
         json!({ "motivation": "highlighting" }),
         &with_room(&HIGHLIGHT, model),
     )
     .await
-    .cancelled();
+    .released();
     assert_eq!(
         rig.reports(),
         [
@@ -97,11 +98,11 @@ async fn what_the_piece_made_is_reported_and_where_the_next_would_begin_and_an_e
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_linking_job_cancelled_while_a_piece_s_extraction_is_with_the_model_counts_and_commits_that_piece_and_stops()
+async fn a_linking_job_stopped_while_a_piece_s_extraction_is_with_the_model_counts_and_commits_that_piece_and_stops()
  {
     let rig = Rig::of(&long_text());
     let params = json!({ "motivation": "linking", "entityTypes": ["Marker", "Place"] });
-    let model = cancelling_as_asked(&rig, &REFERENCE, &["marker 001"]).counting(|_| count_of(1));
+    let model = stopping_as_asked(&rig, &REFERENCE, &["marker 001"]).counting(|_| count_of(1));
     let model = with_room(&REFERENCE, model);
 
     let ran = rig.ran(params, &model).await;
@@ -110,15 +111,14 @@ async fn a_linking_job_cancelled_while_a_piece_s_extraction_is_with_the_model_co
     // type.
     assert_eq!((model.asked().len(), model.counted().len()), (1, 1));
     assert_eq!(rig.batches().len(), 1);
-    assert_eq!(ran.cancelled(), Vec::<String>::new());
+    assert_eq!(ran.released(), Vec::<String>::new());
     // The type begun, and its mentions counted: both said while the piece was being asked about. Nothing after its
     // checkpoint.
-    let echo = json!([{ "label": "entity-types", "value": "Marker, Place" }]);
     let standing = |expected: Option<u64>| {
         let mut extra = json!({
             "current": { "kind": "entity-type", "value": "Marker" },
             "processed": 0, "total": 2, "entitiesFound": 0, "entitiesEmitted": 0,
-            "completedItems": [], "requestParams": echo,
+            "completedItems": [],
         });
         if let Some(expected) = expected {
             extra["entitiesExpected"] = json!(expected);
@@ -132,11 +132,7 @@ async fn a_linking_job_cancelled_while_a_piece_s_extraction_is_with_the_model_co
     assert_eq!(
         rig.reports(),
         [
-            report(
-                10,
-                json!({ "code": "loading" }),
-                json!({ "requestParams": echo })
-            ),
+            report(10, json!({ "code": "loading" }), json!({})),
             standing(None),
             standing(Some(1)),
         ]
@@ -150,7 +146,7 @@ async fn a_tagging_job_stopped_partway_through_a_category_names_none_and_never_b
     let rig = Rig::of(&text);
     let mut params = (TAG.params)();
     params["categories"] = json!(["Claim", "Evidence"]);
-    let model = with_room(&TAG, cancelling_as_asked(&rig, &TAG, &["marker 001"]));
+    let model = with_room(&TAG, stopping_as_asked(&rig, &TAG, &["marker 001"]));
 
     let ran = rig.ran(params, &model).await;
 
@@ -158,17 +154,17 @@ async fn a_tagging_job_stopped_partway_through_a_category_names_none_and_never_b
     assert_eq!(words_of(&rig.batches()), [["marker 001"]]);
     let stood = json!({ "Claim": cursor(next, size, 1, 1, 0) });
     assert_eq!(rig.checkpoints(), [(json!([]), stood)]);
-    assert_eq!(ran.cancelled(), Vec::<String>::new());
+    assert_eq!(ran.released(), Vec::<String>::new());
 }
 
 #[tokio::test(start_paused = true)]
 async fn types_that_are_with_the_model_together_are_each_finished_with_their_piece_and_no_other_is_begun()
  {
     let rig = Rig::of(SHORT);
-    let cancel = rig.canceller();
+    let stop = rig.stopper();
     let model = Model::answering(move |nth, _| {
         if nth == 1 {
-            cancel();
+            stop();
         }
         vec![]
     })
@@ -181,7 +177,7 @@ async fn types_that_are_with_the_model_together_are_each_finished_with_their_pie
     let ran = rig.ran(params, &model).await;
 
     assert_eq!((model.asked().len(), model.unanswered()), (2, 0));
-    let mut finished = ran.cancelled().to_vec();
+    let mut finished = ran.released().to_vec();
     finished.sort();
     assert_eq!(finished, ["A", "B"]);
 }
@@ -189,35 +185,29 @@ async fn types_that_are_with_the_model_together_are_each_finished_with_their_pie
 // ── as a unit ends ──────────────────────────────────────────────────────
 
 #[tokio::test(start_paused = true)]
-async fn a_job_stopped_on_the_last_piece_of_its_last_unit_is_cancelled_all_the_same_with_the_unit_named()
- {
-    // Q2: a job with nothing left to do but settle is settled as cancelled all the same, every unit named.
+async fn a_job_asked_to_stop_on_the_last_piece_of_its_last_unit_is_done() {
+    // Q2: it has nothing left to do but to say so.
     for kind in KINDS {
         let rig = Rig::of(SHORT);
-        let model = cancelling_as_asked(&rig, &kind, &["alpha"]);
+        let model = stopping_as_asked(&rig, &kind, &["alpha"]);
 
         let ran = rig.ran((kind.params)(), &model).await;
 
-        assert_eq!(ran.cancelled(), [kind.unit]);
+        assert_eq!(ran.result()["found"], 1, "{}", kind.label);
         assert_eq!(rig.committed().len(), 1);
-        assert!(
-            !rig.codes().contains(&"complete-created".to_owned()),
-            "{}",
-            kind.label
-        );
     }
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_cancellation_that_arrives_as_a_piece_is_committed_stops_the_job_there() {
+async fn word_that_arrives_as_a_piece_is_committed_stops_the_job_there() {
     for kind in ONE_UNIT {
-        let rig = Rig::of(SHORT);
-        rig.cancel_as_it_commits();
-        let model = Model::saying(vec![vec![(kind.proposes)("alpha")]]);
+        let rig = Rig::of(&long_text());
+        rig.stop_as_it_commits();
+        let model = Model::saying(vec![vec![(kind.proposes)("marker 001")]]);
 
-        let ran = rig.ran((kind.params)(), &model).await;
+        let ran = rig.ran((kind.params)(), &with_room(&kind, model)).await;
 
-        assert_eq!(ran.cancelled(), [kind.unit]);
+        assert_eq!(ran.released(), Vec::<String>::new());
         assert_eq!(
             rig.codes(),
             ["loading", "analyzing", "creating-annotations"]
@@ -232,12 +222,12 @@ async fn a_tagging_job_stopped_as_a_category_ends_names_that_category_and_never_
     let rig = Rig::of(SHORT);
     let mut params = (TAG.params)();
     params["categories"] = json!(["Claim", "Evidence"]);
-    let model = cancelling_as_asked(&rig, &TAG, &["gamma"]);
+    let model = stopping_as_asked(&rig, &TAG, &["gamma"]);
 
     let ran = rig.ran(params, &model).await;
 
     assert_eq!(model.prompts(), [(TAG.prompt)(SHORT)]);
-    assert_eq!(ran.cancelled(), ["Claim"]);
+    assert_eq!(ran.released(), ["Claim"]);
     assert_eq!(quoted(&rig.committed()[0]), "gamma");
     // Nothing is said of the second category, and no end.
     assert_eq!(
@@ -266,14 +256,14 @@ async fn a_tagging_job_stopped_as_a_category_ends_names_that_category_and_never_
 async fn a_linking_job_stopped_as_a_type_s_last_batch_is_committed_names_it_and_begins_no_other() {
     // D14 and Q1: the piece was the type's last, so the type is finished as any other is.
     let rig = Rig::of(SHORT);
-    rig.cancel_as_it_commits();
+    rig.stop_as_it_commits();
     let params = json!({ "motivation": "linking", "entityTypes": ["Marker", "Place"] });
     let model = Model::saying(vec![vec![(REFERENCE.proposes)("alpha")]]);
 
     let ran = rig.ran(params, &model).await;
 
     assert_eq!(
-        (model.asked().len(), ran.cancelled()),
+        (model.asked().len(), ran.released()),
         (1, &["Marker".to_owned()][..])
     );
     let finished: Vec<_> = rig
@@ -287,7 +277,7 @@ async fn a_linking_job_stopped_as_a_type_s_last_batch_is_committed_names_it_and_
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_linking_job_names_on_its_cancel_what_this_attempt_finished_and_not_what_the_record_already_names()
+async fn a_linking_job_names_as_it_is_let_go_of_what_this_attempt_finished_and_not_what_the_record_names()
  {
     // Q2.
     let rig = Rig::of(SHORT);
@@ -295,27 +285,27 @@ async fn a_linking_job_names_on_its_cancel_what_this_attempt_finished_and_not_wh
         "completedUnits": ["Person"],
         "unitCursors": { "Person": cursor(22, 250, 2, 2, 0) },
     });
-    let params = json!({ "motivation": "linking", "entityTypes": ["Person", "Marker"] });
-    let model = cancelling_as_asked(&rig, &REFERENCE, &["alpha"]);
+    let params = json!({ "motivation": "linking", "entityTypes": ["Person", "Marker", "Place"] });
+    let model = stopping_as_asked(&rig, &REFERENCE, &["alpha"]);
 
     let ran = rig.resumed(params, record, &model).await;
 
-    assert_eq!(ran.cancelled(), ["Marker"]);
+    assert_eq!(ran.released(), ["Marker"]);
     assert_eq!(model.asked().len(), 1);
 }
 
 // ── before the work began ───────────────────────────────────────────────
 
 #[tokio::test(start_paused = true)]
-async fn a_job_cancelled_before_it_began_asks_nothing_and_reports_nothing() {
-    // Q1: a job that is on no piece when the cancellation arrives asks about none.
+async fn a_job_asked_to_stop_before_it_began_asks_nothing_and_reports_nothing() {
+    // Q1: a job that is on no piece when word arrives asks about none.
     for kind in KINDS {
         let rig = Rig::of(SHORT);
         let model = Model::finding_nothing();
 
-        let ran = rig.cancelled_at_once((kind.params)(), &model).await;
+        let ran = rig.stopped_at_once((kind.params)(), &model).await;
 
-        assert_eq!(ran.cancelled(), Vec::<String>::new());
+        assert_eq!(ran.released(), Vec::<String>::new());
         assert_eq!(model.asked(), []);
         assert_eq!(
             (rig.reports(), rig.checkpoints()),
@@ -330,7 +320,7 @@ async fn a_job_cancelled_before_it_began_asks_nothing_and_reports_nothing() {
 
 #[tokio::test(start_paused = true)]
 async fn a_job_that_is_dropped_ends_its_call_and_where_it_stood_is_still_to_be_read() {
-    // F5 and Q4: a worker that shuts down fails the job with what its units have done, and waits for no model.
+    // F5: whoever ends the job then says what its units have done, and waits for no model.
     let text = long_text();
     let (next, size) = first_stop(&HIGHLIGHT);
     let rig = Rig::of(&text);

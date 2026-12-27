@@ -1,6 +1,7 @@
 //! A `yield` job done on the rig, what it uploaded and what it left.
 
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 use xynolog::claims::{Claims, HeldJob, HeldYieldJob};
 use xynolog::testing::ContentCall;
 use xynolog::timing::MAX_GENERATED_BYTES_COUNT;
@@ -12,7 +13,7 @@ use xynolog_pdf_text::extraction::ReadsPdfs;
 use xynolog_pdf_text::scripted::ScriptedTexts;
 use xynolog_worker_jobs::failure::WorkError;
 use xynolog_worker_jobs::generation::generate;
-use xynolog_worker_jobs::work::{AtWork, Ended};
+use xynolog_worker_jobs::work::{AtWork, Ended, Stood};
 
 use super::compiler::Compiler;
 use super::writer::Writer;
@@ -123,7 +124,7 @@ impl Made {
     pub fn result(&self) -> Value {
         match &self.0 {
             Ok(Ended::Completed(result)) => serde_json::to_value(result).expect("a result"),
-            Ok(Ended::Cancelled(_)) => panic!("the job was cancelled"),
+            Ok(Ended::Released(_)) => panic!("the job was let go of"),
             Err(failure) => panic!("the job failed: {}", failure.words()),
         }
     }
@@ -135,10 +136,10 @@ impl Made {
         }
     }
 
-    /// Holds that a cancellation stopped the job. It has no units to name.
-    pub fn was_cancelled(&self) {
+    /// Holds that the job was let go of. It has no units to name.
+    pub fn was_released(&self) {
         match &self.0 {
-            Ok(Ended::Cancelled(units)) => assert_eq!(units, &Vec::<String>::new()),
+            Ok(Ended::Released(units)) => assert_eq!(units, &Vec::<String>::new()),
             Ok(Ended::Completed(result)) => panic!("the job completed: {result:?}"),
             Err(failure) => panic!("the job failed: {}", failure.words()),
         }
@@ -169,6 +170,18 @@ pub trait DoesYieldJobs {
     /// Do the job `held` is.
     async fn generated(
         &self,
+        held: &HeldYieldJob,
+        writer: &Writer,
+        compiler: &Compiler,
+        readers: &dyn ReadsPdfs,
+    ) -> Made;
+
+    /// Do the job `held` is for a service that is told to stop once
+    /// `stopping` is cancelled. `stood` is told what the job has sent.
+    async fn generated_until(
+        &self,
+        stopping: &CancellationToken,
+        stood: &Stood,
         held: &HeldYieldJob,
         writer: &Writer,
         compiler: &Compiler,
@@ -223,6 +236,20 @@ impl DoesYieldJobs for Rig {
         compiler: &Compiler,
         readers: &dyn ReadsPdfs,
     ) -> Made {
+        let (never, stood) = (CancellationToken::new(), Stood::of(held.record()));
+        self.generated_until(&never, &stood, held, writer, compiler, readers)
+            .await
+    }
+
+    async fn generated_until(
+        &self,
+        stopping: &CancellationToken,
+        stood: &Stood,
+        held: &HeldYieldJob,
+        writer: &Writer,
+        compiler: &Compiler,
+        readers: &dyn ReadsPdfs,
+    ) -> Made {
         let YieldJobParams::GenerationJobParams(params) = held.description() else {
             panic!("the job is for a text")
         };
@@ -232,8 +259,10 @@ impl DoesYieldJobs for Rig {
             kb: &self.kb,
             model: writer,
             instrument: &instrument,
+            stopping,
         };
-        Made(sent_between_threads(generate(&at, held, params, &compiler.program, readers)).await)
+        let making = generate(&at, held, params, stood, &compiler.program, readers);
+        Made(sent_between_threads(making).await)
     }
 
     fn uploads(&self) -> Vec<(PutBinaryRequest, Vec<u8>)> {

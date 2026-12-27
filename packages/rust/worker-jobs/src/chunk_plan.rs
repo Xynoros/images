@@ -232,9 +232,9 @@ pub struct AdaptiveChunk {
 /// there is none. So whatever it makes of a piece is done before the next is
 /// cut, and a walk it leaves stands at the piece that failed.
 ///
-/// `cancelled` is whether a cancellation has named the job the walk works
-/// for: a held job's own (the SDK's `HeldJob::cancelled`). The walk reads it
-/// before each cut, and cuts nothing once it is so. So a cancelled job stops
+/// `cancelled` is whether somebody has asked for the job the walk works for to
+/// be stopped: a held job's own (the SDK's `HeldJob::cancelled`). The walk reads
+/// it before each cut, and cuts nothing once it is so. So such a job stops
 /// between pieces and never inside one, and a call to a model that is under
 /// way is not ended. The walk then ends as it does at the end of the text:
 /// its caller tells the two apart by reading `cancelled` itself.

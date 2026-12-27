@@ -1,5 +1,5 @@
-//! What a job is done with, as its start, what it makes, and its completion or
-//! its work's failure state it: the job's `instrument` (WORKER-SERVICE.md G6).
+//! What a job is done with, as what it makes and the end of its attempt state
+//! it: the job's `instrument` (WORKER-SERVICE.md G6).
 //!
 //! It is one thing, the model of the engine that claimed the job, with those
 //! of the job's settings that a request to the model carries; or, for an

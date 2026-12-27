@@ -32,8 +32,9 @@ resource, by generation, or gives a resource its text, as its `yields` says. For
 claims the job, asks its model or reads the file, hands over what that gives, and reports
 where the job stands.
 
-A `mark` job reads its resource first, by its text. A PDF that has none yet can't be marked: the
-dispatcher holds the job until it has. A generation doesn't read its source: its model is told of
+A `mark` job reads its resource first, by its text. A PDF that has none yet can't be marked. While
+a job is there to make that text, the worker gives the `mark` job back, and it is handed out again
+once the text is made. When none is, the job fails, and says why there is no text. A generation doesn't read its source: its model is told of
 it by the context in the job. Once the new resource is made, it reads what its citations need, the
 annotations they cite, so that each citation leads to the passage its annotation marks. A PDF it
 made it gives its text there and then.
@@ -69,10 +70,10 @@ A PDF is somebody else's file, and may crash what opens it, or have it run witho
 At each knowledge base its document names:
 
 - **The issuer**, to sign in as its account there.
-- **The bus**, through that knowledge base's gateway. SSE in, for `job:queued`, for
-  `job:cancel-requested`, for `job:limits-requested`, and for the replies to what it asks.
-  `POST /bus/emit` out, for claims, a job's lifecycle, the annotations it commits, its
-  engines' limits, and the resource and the annotations a job reads.
+- **The bus**, through that knowledge base's gateway. SSE in, for `job:announce`, which says
+  that a job waits or that one is to stop, and for the replies to what it asks. `POST /bus/emit`
+  out, for the list of its workers, for claims, for where a job stands and how it ended, for the
+  annotations it commits, and for the resource, the annotations and the jobs a job reads.
 - **The [gateway](../gateway/README.md)**, for a resource's bytes and its text
   (`GET /resources/{id}`), the documents it generates (`POST /resources`), and the texts it adds
   (`POST /resources/{id}/representations`). The gateway is the only address of the knowledge base
@@ -81,19 +82,20 @@ At each knowledge base its document names:
 And **an inference provider** for each engine that has a model. One that reads files reaches
 nothing else.
 
-**It pulls.** At every moment it becomes idle (start, settle, a matching `job:queued` while
-parked, reconnect) it asks the [dispatcher](../dispatcher/README.md) for the next job among
-those it claims, and parks when told nothing is pending. `job:queued` is a wake-up with no
-memory, not a reservation. Claims are atomic, so several workers can run against one queue
-without coordination.
+**It pulls.** Whenever an engine is idle (at its start, when a job of its has ended, when a job it
+does is announced while it is parked, when its stream opens again) it asks the
+[dispatcher](../dispatcher/README.md) for the next job among those it does, and parks when told
+nothing is pending. An announcement wakes it and reserves nothing. The dispatcher alone says who
+holds a job, so several workers can run against one queue without coordination.
 
 ## An agent at each knowledge base, an engine for each model and one that reads
 
 The worker is **an agent at each knowledge base** of its document: there, the account its
 entry's `identity` names at that knowledge base's issuer, signed in once. The token the issuer
 grants is its bearer at that gateway, and the DID the gateway names it by
-(`GET /api/users/me`) is what that bus stamps on every event it emits. Each knowledge base has
-its own sign-in, stream, claims and limits, and none waits on another.
+(`GET /api/users/me`) is what that bus stamps on every event it emits. The account needs no role:
+whoever can sign in may do a job. Each knowledge base has its own sign-in, stream, workers and
+limits, and none waits on another.
 
 At each it runs **one engine for each entry of that knowledge base's `engines`**: a provider
 and a model, and the jobs it does with that engine there; or, with no model, `reads`, the types of
@@ -101,26 +103,31 @@ file whose text it gives a resource. The engines of one knowledge base
 work at once, over the agent's one stream there, and each holds one job at a time. Two
 knowledge bases that name one engine share its provider's client.
 
+**Each engine is a worker there**, and the agent lists its workers as it starts: the jobs each
+does, its engine, and, once its provider has said them, the model's limits. The dispatcher keeps
+the list, and answers it to whoever asks what can be done in the knowledge base
+(`job:workers-requested`). An engine claims before its limits are known, and is listed again when
+they are.
+
 An engine is no part of who the agent is. It is what the agent does a job with, which the
 worker states as the job's `instrument`: the engine's model and provider, the temperature where
 the requests to the model carry one, and, of a generation, the length asked for in tokens; or,
 of an engine that reads files, its programs, each with its version. It
-is stated as the job starts, with each batch of annotations, with the document uploaded or the
-text added, and as
-its work is completed or fails. A job failed because the worker stops, because its work at the
-knowledge base ends, or because its params are not its type's states none. Who did the job is
-the agent whose token each of those is sent under. An annotation the worker sends names neither
+is stated with each batch of annotations, with the document uploaded or the text added, and as
+the job's work ends, however it does. A job given back because the service stops, or failed because
+its work at the knowledge base ends or its params are not its type's, states none. Who did the job
+is the agent whose token each of those is sent under. An annotation the worker sends names neither
 the agent nor the engine: the knowledge base sets its `generator` as it records it, and shows
 on it the `instrument` its commit stated.
 
 What the agent is called at a knowledge base is that issuer's to say: it is the `name` in the
-agent's token, which the gateway passes on to the record when the agent first claims, and
+agent's token, which the gateway passes on to the record when the agent first lists its workers, and
 readers name the agent from it, as they name a person. The worker says no name.
 
 At each knowledge base, once it has signed in, it first asks which knowledge base it is
 (`browse:kb-requested`), as every Xynolog service does: on a stream that names nothing the agent
 answers, and again while the Archivist is not there to answer. It goes on only at the domain its
-entry names. Then it opens its own stream there, and its engines claim.
+entry names. Then it opens its own stream there, lists its workers, and claims for each.
 
 ## One knowledge base's trouble is its own
 
@@ -129,16 +136,18 @@ there alone.
 
 - **Refused**: its issuer refuses the sign-in, or its gateway refuses to name the agent, with
   an answer the SDK does not try again; it answers `browse:kb-requested` with another domain,
-  or with `browse:kb-failed`; or a claim there is refused as `unauthorized`, because the grant
-  is gone. It is said once in the log (`Knowledge base refused the worker`, at `error`), its
+  or with `browse:kb-failed`. It is said once in the log (`Knowledge base refused the worker`, at `error`), its
   stream is closed, and it stays refused until the service is started again.
 - **Trouble**: a sign-in that gets no answer, or one the SDK would try again; no answer to
   `browse:kb-requested` in time, or none for as long as it is asked again; its stream closed
   for good; a held job that stalls. Its work
-  ends, failing a job still held there, and it is started again, signed in afresh, after the
+  ends, each job still held there fails, and it is started again, signed in afresh, after the
   SDK's `reconnectMs`, twice that each further time up to `maxReconnectMs`
   (`Knowledge base in trouble — starting it again`, at `warn`, with `waitMs`). A stream that
   drops is not trouble: the SDK opens it again by itself.
+
+A claim or a list of workers that is refused is logged, and refuses nothing else: the engine asks
+again when it next would.
 
 When every knowledge base has refused it, the service exits with status 1. If none was ever
 confirmed it says so on stderr as it says every refusal to start; if one was, its log has
@@ -148,9 +157,15 @@ said each refusal already.
 
 Each call to the model is given **ten minutes**. A `mark` job reports where it stands every
 fifteen seconds while the model finds passages in its text, and any job does while a commit waits
-for the record. A held job that stalls starts its knowledge base again, loudly; and a running job
-nothing has touched for long enough is recovered by the dispatcher's sweep
-([JOBS.md](https://github.com/xynolog/protocol/blob/main/contract/JOBS.md#periodic-work)).
+for the record. A held job that stalls fails, and its knowledge base is started again, loudly.
+**No clock takes a job back from the worker.** A worker that was killed says at its next start which
+workers it has, is told which jobs they still hold, and fails those, so that each is tried again
+([JOBS.md](https://github.com/xynolog/protocol/blob/main/contract/JOBS.md)).
+
+**A job that is asked to stop is given back** at the next place it can stop, with the units it
+finished; one that had finished its last by then is completed. A service that is told to stop says
+that it takes no more jobs and gives back what it holds, so that somebody else can go on from the
+last checkpoint. A document that was sent to the gateway already is finished first.
 
 A text is asked about in pieces sized from the model's limits. A piece whose answer cannot
 be used for its size is **asked again in halves** before it is allowed to fail the job.
@@ -302,5 +317,5 @@ the document it cannot read, and the two programs that read a file.
 - [WORKER-SERVICE.md](https://github.com/xynolog/protocol/blob/main/contract/WORKER-SERVICE.md) — what the worker does, rule by rule
 - [WORKER-CONTRACT.md](https://github.com/xynolog/protocol/blob/main/contract/WORKER-CONTRACT.md) — the contract every worker keeps
 - [JOBS.md](https://github.com/xynolog/protocol/blob/main/contract/JOBS.md) — the job protocol, and the dispatcher's side of it
-- [`xynolog-worker` skill](https://github.com/xynolog/docs/blob/main/builder/skills/xynolog-worker/SKILL.md) — building your own job-claim daemon
+- [`xynolog-worker` skill](https://github.com/xynolog/sdk/blob/main/skills/xynolog-worker/SKILL.md) — building your own job-claim daemon
 - [Adding a kind of job](https://github.com/xynolog/docs/blob/main/contributor/ADDING-A-JOB.md) — the path of a new kind of job through the spec, the SDKs, the dispatcher, this service, its suite and its rules

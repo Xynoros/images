@@ -2,7 +2,7 @@
 //! read out of its answer.
 
 use xynolog::service_texts::worker_messages_errors_over_window;
-use xynolog::timing::GENERATION_STALL_ASSUMED_TOKENS_COUNT;
+use xynolog::timing::GENERATION_TOKENS_COUNT;
 use xynolog::types::{GenerationJobParams, SupportedMediaType};
 use xynolog_inference::client::InferenceClient;
 use xynolog_text::estimate_tokens;
@@ -26,11 +26,9 @@ pub(super) struct Written {
 }
 
 /// How long a document `params` asks for, in tokens: the job's `maxTokens`, or
-/// the length the spec assumes of a job that states none.
+/// the length Protocol gives a job that states none.
 pub(crate) fn tokens_asked(params: &GenerationJobParams) -> u64 {
-    params
-        .max_tokens
-        .unwrap_or(GENERATION_STALL_ASSUMED_TOKENS_COUNT as u64)
+    params.max_tokens.unwrap_or(GENERATION_TOKENS_COUNT as u64)
 }
 
 /// The temperature the document `params` asks for is written at: the job's, or

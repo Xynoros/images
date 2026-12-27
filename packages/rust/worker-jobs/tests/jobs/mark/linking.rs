@@ -77,7 +77,7 @@ async fn a_reference_s_body_is_a_list_of_one_textual_body_that_tags_its_entity_t
                 json!([textual("Location", "tagging", Some(language))])
             );
         }
-        assert_eq!(ran.result(), json!({ "found": 2, "persisted": 2 }));
+        assert_eq!(ran.result(), json!({ "found": 2 }));
     }
 }
 
@@ -98,7 +98,6 @@ fn stands(
         "entitiesFound": found,
         "entitiesEmitted": emitted,
         "completedItems": completed,
-        "requestParams": [{ "label": "entity-types", "value": "Person, Place" }],
     });
     if let Some(expected) = expected {
         extra["entitiesExpected"] = json!(expected);
@@ -128,17 +127,12 @@ async fn a_linking_job_reports_as_d18_says_and_checkpoints_as_d14_says() {
 
     let ran = rig.ran(linking(&["Person", "Place"]), &model).await;
 
-    let echo = json!([{ "label": "entity-types", "value": "Person, Place" }]);
     let person = json!({ "value": "Person", "foundCount": 2, "persistedCount": 2 });
     let place = json!({ "value": "Place", "foundCount": 3, "persistedCount": 3 });
     assert_eq!(
         rig.reports(),
         [
-            report(
-                10,
-                json!({ "code": "loading" }),
-                json!({ "requestParams": echo })
-            ),
+            report(10, json!({ "code": "loading" }), json!({})),
             // Person: begun, counted, committed, finished.
             stands(20, "Person", 0, 0, None, 0, &[]),
             stands(20, "Person", 0, 0, Some(2), 0, &[]),
@@ -152,13 +146,11 @@ async fn a_linking_job_reports_as_d18_says_and_checkpoints_as_d14_says() {
             report(
                 100,
                 json!({ "code": "complete-created", "count": 5, "motivation": "linking" }),
-                json!({
-                    "entitiesExpected": 5, "completedItems": [person, place], "requestParams": echo,
-                }),
+                json!({ "entitiesExpected": 5, "completedItems": [person, place] }),
             ),
         ]
     );
-    assert_eq!(ran.result(), json!({ "found": 5, "persisted": 5 }));
+    assert_eq!(ran.result(), json!({ "found": 5 }));
     // D14: a type is said to be finished once its last batch is established, and keeps its cursor.
     let checkpoints = rig.checkpoints();
     let size = checkpoints[0].1["Person"]["size"].as_u64().expect("a size");
@@ -236,7 +228,7 @@ async fn entity_types_are_asked_about_as_many_at_once_as_the_provider_says_and_n
         let mut finished: Vec<_> = finished.as_array().expect("units").clone();
         finished.sort_by_key(Value::to_string);
         assert_eq!(finished, types);
-        assert_eq!(ran.result(), json!({ "found": 0, "persisted": 0 }));
+        assert_eq!(ran.result(), json!({ "found": 0 }));
         // D18: each report is at 20 + round(60 x finished / types), a half rounded to the greater: three of eight is
         // 22.5, and seven of eight 52.5.
         if at_once == 1 {
@@ -284,7 +276,7 @@ async fn entity_types_that_finish_out_of_the_job_s_order_are_each_finished_once(
             { "value": "Location", "foundCount": 1, "persistedCount": 1 },
         ])
     );
-    assert_eq!(ran.result(), json!({ "found": 2, "persisted": 2 }));
+    assert_eq!(ran.result(), json!({ "found": 2 }));
 }
 
 #[tokio::test(start_paused = true)]
@@ -301,7 +293,7 @@ async fn an_entity_type_with_no_name_is_passed_over_without_a_word() {
         rig.checkpoints().pop().expect("a checkpoint").0,
         json!(["Location"])
     );
-    assert_eq!(ran.result(), json!({ "found": 1, "persisted": 1 }));
+    assert_eq!(ran.result(), json!({ "found": 1 }));
     let last = standing(&rig).pop().expect("a report");
     assert_eq!(
         (&last["percentage"], &last["processed"], &last["total"]),
@@ -379,10 +371,7 @@ async fn a_mention_of_another_entity_type_is_found_and_an_error_though_it_is_no_
     let ran = rig.ran(linking(&["Person"]), &model).await;
 
     assert_eq!(words_of(&rig.batches()), [["alpha"]]);
-    assert_eq!(
-        ran.result(),
-        json!({ "found": 3, "persisted": 1, "errors": 2 })
-    );
+    assert_eq!(ran.result(), json!({ "found": 3, "errors": 2 }));
     let of_person = &rig.checkpoints()[0].1["Person"];
     assert_eq!(
         (
@@ -410,7 +399,7 @@ async fn a_type_with_no_mentions_is_checkpointed_and_finished_like_any_other() {
         .map(|(units, _)| units)
         .collect();
     assert_eq!(finished, [json!([]), json!(["Location"])]);
-    assert_eq!(ran.result(), json!({ "found": 0, "persisted": 0 }));
+    assert_eq!(ran.result(), json!({ "found": 0 }));
 }
 
 #[tokio::test(start_paused = true)]
@@ -420,7 +409,7 @@ async fn three_mentions_at_one_place_are_one_reference_and_one_place_of_two_type
     let model = finding(|_| vec![mention("Paris", "Location"); 3]);
     let ran = rig.ran(linking(&["Location"]), &model).await;
     assert_eq!(words_of(&rig.batches()), [["Paris"]]);
-    assert_eq!(ran.result(), json!({ "found": 3, "persisted": 1 }));
+    assert_eq!(ran.result(), json!({ "found": 3 }));
     // What a type found and what was recorded of it are both said when it is finished.
     assert_eq!(
         rig.reports().pop().expect("a report")["completedItems"],
@@ -439,7 +428,7 @@ async fn three_mentions_at_one_place_are_one_reference_and_one_place_of_two_type
         bodies,
         ["Planet", "Element"].map(|of| json!([textual(of, "tagging", Some("en"))]))
     );
-    assert_eq!(ran.result(), json!({ "found": 2, "persisted": 2 }));
+    assert_eq!(ran.result(), json!({ "found": 2 }));
 }
 
 // ── K5 and K6: the count a reply is held to ─────────────────────────────
@@ -470,7 +459,7 @@ async fn a_piece_kept_though_under_reported_is_said_with_its_type_and_counted_in
     assert_eq!(last["entitiesExpected"], 4);
     assert_eq!(
         ran.result(),
-        json!({ "found": 1, "persisted": 1, "underReportedPieces": 1 })
+        json!({ "found": 1, "underReportedPieces": 1 })
     );
 }
 
@@ -498,10 +487,7 @@ async fn pieces_kept_with_their_check_not_run_are_counted_in_the_result_and_said
         ])
     );
     assert!(last.get("entitiesExpected").is_none());
-    assert_eq!(
-        ran.result(),
-        json!({ "found": 2, "persisted": 2, "uncheckedPieces": 2 })
-    );
+    assert_eq!(ran.result(), json!({ "found": 2, "uncheckedPieces": 2 }));
 }
 
 // ── U2: a job claimed with finished entity types ────────────────────────
@@ -531,10 +517,7 @@ async fn a_type_an_earlier_attempt_finished_is_not_done_again_and_is_counted_by_
         .map(|(units, _)| units)
         .collect();
     assert_eq!(finished, [json!([]), json!(["Place"])]);
-    assert_eq!(
-        ran.result(),
-        json!({ "found": 21, "persisted": 19, "errors": 1 })
-    );
+    assert_eq!(ran.result(), json!({ "found": 21, "errors": 1 }));
 
     let person = json!({ "value": "Person", "foundCount": 20, "persistedCount": 18 });
     let place = json!({ "value": "Place", "foundCount": 1, "persistedCount": 1 });
@@ -553,10 +536,7 @@ async fn a_type_an_earlier_attempt_finished_is_not_done_again_and_is_counted_by_
         report(
             100,
             json!({ "code": "complete-created", "count": 19, "motivation": "linking" }),
-            json!({
-                "completedItems": [person, place],
-                "requestParams": [{ "label": "entity-types", "value": "Person, Place" }],
-            }),
+            json!({ "completedItems": [person, place] }),
         )
     );
 }
@@ -575,7 +555,7 @@ async fn a_finished_type_the_record_holds_no_cursor_for_is_not_done_again_and_co
         .await;
 
     assert_eq!(types_asked(&model), ["Place"]);
-    assert_eq!(ran.result(), json!({ "found": 1, "persisted": 1 }));
+    assert_eq!(ran.result(), json!({ "found": 1 }));
     // Among the finished by number. Nothing says what it found, so it is not listed.
     let standing = standing(&rig);
     let place = json!({ "value": "Place", "foundCount": 1, "persistedCount": 1 });
@@ -606,19 +586,11 @@ async fn a_job_whose_every_type_was_finished_asks_about_nothing_and_answers_the_
         .await;
 
     assert_eq!((model.asked(), rig.checkpoints()), (vec![], vec![]));
-    assert_eq!(
-        ran.result(),
-        json!({ "found": 23, "persisted": 21, "errors": 1 })
-    );
-    let echo = json!([{ "label": "entity-types", "value": "Person, Place" }]);
+    assert_eq!(ran.result(), json!({ "found": 23, "errors": 1 }));
     assert_eq!(
         rig.reports(),
         [
-            report(
-                10,
-                json!({ "code": "loading" }),
-                json!({ "requestParams": echo })
-            ),
+            report(10, json!({ "code": "loading" }), json!({})),
             report(
                 100,
                 json!({ "code": "complete-created", "count": 21, "motivation": "linking" }),
@@ -628,7 +600,6 @@ async fn a_job_whose_every_type_was_finished_asks_about_nothing_and_answers_the_
                         { "value": "Person", "foundCount": 20, "persistedCount": 18 },
                         { "value": "Place", "foundCount": 3, "persistedCount": 3 },
                     ],
-                    "requestParams": echo,
                 }),
             ),
         ]
@@ -647,10 +618,7 @@ async fn a_type_whose_cursor_stands_at_the_end_is_named_finished_when_the_job_co
     assert_eq!(model.asked(), []);
     let carried = json!({ "Place": cursor(5, 250, 3, 2, 1) });
     assert_eq!(rig.checkpoints(), [(json!(["Place"]), carried)]);
-    assert_eq!(
-        ran.result(),
-        json!({ "found": 3, "persisted": 2, "errors": 1 })
-    );
+    assert_eq!(ran.result(), json!({ "found": 3, "errors": 1 }));
 }
 
 // ── the log ─────────────────────────────────────────────────────────────

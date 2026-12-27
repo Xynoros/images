@@ -13,9 +13,8 @@ use futures::{StreamExt, TryStreamExt, stream};
 use xynolog::types::{
     JobProgress, JobProgressCompleteCreated, JobProgressCompletedItemsItem,
     JobProgressCompletedItemsItemUnderReported, JobProgressCurrent, JobProgressCurrentKind,
-    JobProgressDetectingEntities, JobProgressLoading, JobProgressMessage,
-    JobProgressRequestParamsItem, JobProgressRequestParamsItemLabel, LinkingJobParams, MarkJobDone,
-    Motivation,
+    JobProgressDetectingEntities, JobProgressLoading, JobProgressMessage, LinkingJobParams,
+    MarkJobDone, Motivation,
 };
 use xynolog_inference::client::InferenceClient;
 
@@ -45,6 +44,8 @@ struct Linked {
     completed: Vec<JobProgressCompletedItemsItem>,
     /// The types this attempt finished, in the order they finished.
     finished_now: Vec<String>,
+    /// Whether a type was left, begun or not, because the job is to stop.
+    left_off: bool,
 }
 
 /// A linking job as its types are worked on, several at once.
@@ -60,9 +61,7 @@ impl<Model: InferenceClient> Marking<'_, Model> {
         params: &LinkingJobParams,
     ) -> Result<Ended<MarkJobDone>, WorkError> {
         let loading = JobProgressMessage::JobProgressLoading(JobProgressLoading::new());
-        let mut begun = report(10.0, loading);
-        begun.request_params = asked_with(params);
-        self.reports.say(begun);
+        self.reports.say(report(10.0, loading));
 
         let record = self.job.record();
         // The types an earlier attempt finished are the job's all the same: they are among the finished from the first
@@ -94,6 +93,7 @@ impl<Model: InferenceClient> Marking<'_, Model> {
                     })
                     .collect(),
                 finished_now: Vec::new(),
+                left_off: false,
             }),
         };
         let types: Vec<_> = left
@@ -107,14 +107,13 @@ impl<Model: InferenceClient> Marking<'_, Model> {
             .await?;
 
         let linked = linking.linked.into_inner().expect("no type panicked");
-        if self.cancelled() {
-            return Ok(Ended::Cancelled(linked.finished_now));
+        if linked.left_off {
+            return Ok(Ended::Released(linked.finished_now));
         }
         let created = JobProgressCompleteCreated::new(linked.emitted, Motivation::Linking);
         self.reports.say(JobProgress {
             entities_expected: any(linked.expected),
             completed_items: Some(linked.completed),
-            request_params: asked_with(params),
             ..report(
                 100.0,
                 JobProgressMessage::JobProgressCompleteCreated(created),
@@ -124,15 +123,20 @@ impl<Model: InferenceClient> Marking<'_, Model> {
             errors: any(linked.errors),
             under_reported_pieces: any(linked.under_reported_pieces),
             unchecked_pieces: any(linked.unchecked_pieces),
-            ..MarkJobDone::new(linked.found, linked.emitted)
+            ..MarkJobDone::new(linked.found)
         }))
     }
 }
 
 impl<Model: InferenceClient> Linking<'_, Model> {
     async fn link(&self, entity_type: &str) -> Result<(), WorkError> {
-        // A type with no name is none to ask about, and one whose turn comes once the job is cancelled is not begun.
-        if entity_type.is_empty() || self.job.cancelled() {
+        // A type with no name is none to ask about.
+        if entity_type.is_empty() {
+            return Ok(());
+        }
+        // One whose turn comes once the job is to stop is not begun.
+        if self.job.cancelled() {
+            self.counted().left_off = true;
             return Ok(());
         }
         self.say_where_it_stands(entity_type);
@@ -171,10 +175,11 @@ impl<Model: InferenceClient> Linking<'_, Model> {
                 linked.emitted += emitted;
                 linked.errors += piece.errors;
             }
-            self.say_unless_cancelled(entity_type);
+            self.say_unless_stopping(entity_type);
         }
-        // A cancellation stopped the type with text left: it is not finished.
+        // The job is to stop, and there is text left: the type is not finished.
         if !unit.is_finished() {
+            self.counted().left_off = true;
             return Ok(());
         }
         // Every piece of the type is committed. Only now is it finished.
@@ -192,7 +197,7 @@ impl<Model: InferenceClient> Linking<'_, Model> {
             let item = completed(entity_type, counts.found, counts.emitted, kept);
             linked.completed.push(item);
         }
-        self.say_unless_cancelled(entity_type);
+        self.say_unless_stopping(entity_type);
         Ok(())
     }
 
@@ -200,9 +205,9 @@ impl<Model: InferenceClient> Linking<'_, Model> {
         self.linked.lock().expect("nothing panics over a count")
     }
 
-    /// A cancelled job has stopped with its piece's commit, and says nothing
-    /// after it.
-    fn say_unless_cancelled(&self, entity_type: &str) {
+    /// A job that is to stop has stopped with its piece's commit, and says
+    /// nothing after it.
+    fn say_unless_stopping(&self, entity_type: &str) {
         if !self.job.cancelled() {
             self.say_where_it_stands(entity_type);
         }
@@ -227,18 +232,9 @@ impl<Model: InferenceClient> Linking<'_, Model> {
             entities_expected: any(linked.expected),
             entities_emitted: Some(linked.emitted),
             completed_items: Some(linked.completed.clone()),
-            request_params: asked_with(self.params),
             ..report(at, message)
         });
     }
-}
-
-/// What a job was asked with, for every report to repeat: its entity types.
-fn asked_with(params: &LinkingJobParams) -> Option<Vec<JobProgressRequestParamsItem>> {
-    Some(vec![JobProgressRequestParamsItem {
-        label: JobProgressRequestParamsItemLabel::EntityTypes,
-        value: params.entity_types.join(", "),
-    }])
 }
 
 /// What a finished entity type came to.

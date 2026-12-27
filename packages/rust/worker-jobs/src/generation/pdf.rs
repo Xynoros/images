@@ -18,7 +18,7 @@ use crate::said;
 const MAX_COMPILE_REPAIRS: usize = 2;
 
 impl<Model: InferenceClient> Generating<'_, Model> {
-    /// The PDF the job uploads, or none where a cancellation stopped it.
+    /// The PDF the job uploads, or none where it was asked to stop.
     pub(super) async fn pdf(&self) -> Result<Option<Made>, WorkError> {
         let Some((document, unmarked)) = self.compiled().await? else {
             return Ok(None);
@@ -63,7 +63,7 @@ impl<Model: InferenceClient> Generating<'_, Model> {
     }
 
     /// The document whose source compiles, the model's first or a repair, and
-    /// its PDF; or none where a cancellation stopped the job.
+    /// its PDF; or none where the job was asked to stop.
     async fn compiled(&self) -> Result<Option<(Document, Vec<u8>)>, WorkError> {
         let Some(mut document) = self.document(None).await? else {
             return Ok(None);
