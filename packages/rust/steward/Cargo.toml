@@ -1,0 +1,17 @@
+[package]
+name = "xynolog-steward"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+description = "The Steward: it holds a knowledge base's record to its rules, and asks the job queue for what is lacking, over the bus alone. No queue and no broker in this crate's dependencies."
+
+[dependencies]
+jiff = { workspace = true, features = ["std"] }
+serde_json.workspace = true
+sha2.workspace = true
+xynolog.workspace = true
+
+[dev-dependencies]
+xynolog-protocol-data.workspace = true
+# `as_id`, for a fixture's ids.
+xynolog = { workspace = true, features = ["testing"] }

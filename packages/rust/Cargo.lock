@@ -3743,6 +3743,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "xynolog-steward"
+version = "0.0.0"
+dependencies = [
+ "jiff",
+ "serde_json",
+ "sha2",
+ "xynolog",
+ "xynolog-protocol-data",
+]
+
+[[package]]
 name = "xynolog-supervisor"
 version = "0.0.0"
 dependencies = [

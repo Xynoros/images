@@ -25,6 +25,7 @@ members = [
     "service",
     "service-account",
     "smelter-follow",
+    "steward",
     "supervisor",
     "tesseract",
     "text",
@@ -69,6 +70,7 @@ xynolog-protocol-data = "=0.8.5-dev.20261227005026.gc16347b"
 xynolog-service = { path = "service" }
 xynolog-service-account = { path = "service-account" }
 xynolog-smelter-follow = { path = "smelter-follow" }
+xynolog-steward = { path = "steward" }
 xynolog-telemetry = "=0.8.5-dev.20261227005026.gc16347b"
 xynolog-tesseract = { path = "tesseract" }
 xynolog-text = { path = "text" }
