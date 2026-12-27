@@ -2,8 +2,8 @@
 //! crate's reading of where a key is filed.
 
 use std::path::Path;
-use xynolog::protocol_data::archivist_shard_cases;
 use xynolog_archivist_record::shard::shard_path;
+use xynolog_protocol_data::archivist_shard_cases;
 
 #[test]
 fn every_key_is_filed_where_the_shared_table_says() {

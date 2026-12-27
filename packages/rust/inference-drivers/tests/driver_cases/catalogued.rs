@@ -8,11 +8,6 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
-use xynolog::protocol_data::{
-    InferenceDriverCasesAnswersItem, InferenceDriverCasesElements, InferenceDriverCasesFailure,
-    InferenceDriverCasesLimitsItem, InferenceDriverCasesProvidersValue,
-    InferenceDriverCasesRequestsItem, InferenceDriverCasesService, InferenceDriverCasesUnmadeItem,
-};
 use xynolog::service_tables::{librarian_answer_formats, worker_answer_formats};
 use xynolog::types::Engine;
 use xynolog_inference::client::{
@@ -20,6 +15,11 @@ use xynolog_inference::client::{
 };
 use xynolog_inference::error::InferenceError;
 use xynolog_inference_drivers::factory::{InferenceDriver, create_inference_client};
+use xynolog_protocol_data::{
+    InferenceDriverCasesAnswersItem, InferenceDriverCasesElements, InferenceDriverCasesFailure,
+    InferenceDriverCasesLimitsItem, InferenceDriverCasesProvidersValue,
+    InferenceDriverCasesRequestsItem, InferenceDriverCasesService, InferenceDriverCasesUnmadeItem,
+};
 
 use crate::cases;
 use crate::catalogue::{answered_model, catalogue};

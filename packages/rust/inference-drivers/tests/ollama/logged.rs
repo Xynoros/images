@@ -5,7 +5,6 @@ use std::collections::BTreeSet;
 
 use axum::http::StatusCode;
 use serde_json::{Map, Value, json};
-use xynolog::protocol_data::worker_messages;
 use xynolog::service_texts::{
     worker_messages_details_not_array, worker_messages_errors_generation_unanswered,
     worker_messages_errors_unreadable,
@@ -13,6 +12,7 @@ use xynolog::service_texts::{
 use xynolog::types::InferenceProvider;
 use xynolog_inference::client::InferenceClient;
 use xynolog_logging::testing::{line_of, logged_by, logging};
+use xynolog_protocol_data::worker_messages;
 
 use crate::lines::of_a_driver;
 use crate::played::{Answer, Ollama, generated, refused, window};

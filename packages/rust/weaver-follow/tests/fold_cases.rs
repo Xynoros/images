@@ -30,15 +30,15 @@ use xynolog::channels::{
     MarkEntityTagAdded, MarkEntityTagRemoved, MarkRemoved, MarkUnarchived, Recorded, YieldCreated,
     YieldTurnAdded,
 };
-use xynolog::protocol_data::{
-    WeaverFoldCasesCasesItem as Case, WeaverFoldCasesConversationsItem as ConversationStated,
-    WeaverFoldCasesGraph, WeaverFoldCasesTurnsItem as TurnStated, weaver_fold_cases,
-};
 use xynolog::read_as;
 use xynolog::types::{Annotation, ConversationId, ResourceDescriptor, StoredEventResponse};
 use xynolog_core::streams::StreamName;
 use xynolog_graph::store::{GraphDatabase, GraphReader, ResourceQuery};
 use xynolog_graph_drivers::memory::MemoryGraphDatabase;
+use xynolog_protocol_data::{
+    WeaverFoldCasesCasesItem as Case, WeaverFoldCasesConversationsItem as ConversationStated,
+    WeaverFoldCasesGraph, WeaverFoldCasesTurnsItem as TurnStated, weaver_fold_cases,
+};
 use xynolog_service::follower::log_of;
 use xynolog_weaver_follow::apply::{Unapplied, apply};
 

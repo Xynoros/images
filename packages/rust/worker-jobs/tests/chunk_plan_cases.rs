@@ -10,18 +10,18 @@ use std::path::Path;
 
 use serde_json::Value;
 use tokio::sync::watch;
-use xynolog::protocol_data::{
+use xynolog::service_texts::worker_messages_errors_window_too_small;
+use xynolog::text_offsets::Offsets;
+use xynolog::types::{InferenceLimits, KbDid, UnitCursor};
+use xynolog_inference::client::{Limits, TokenUsage};
+use xynolog_inference::error::{InferenceError, ProviderStatusError, StructuredReadError};
+use xynolog_protocol_data::{
     WorkerChunkPlanCases, WorkerChunkPlanCasesAskedItem, WorkerChunkPlanCasesBudgetBudget,
     WorkerChunkPlanCasesCasesItem, WorkerChunkPlanCasesLimits, WorkerChunkPlanCasesPieces,
     WorkerChunkPlanCasesRecovered, WorkerChunkPlanCasesRepliesItem,
     WorkerChunkPlanCasesResultResult, WorkerChunkPlanCasesWorkerFailureClassCasesFailure,
     WorkerChunkPlanCasesWorkerFailureClassCasesVerdict, worker_chunk_plan_cases,
 };
-use xynolog::service_texts::worker_messages_errors_window_too_small;
-use xynolog::text_offsets::Offsets;
-use xynolog::types::{InferenceLimits, KbDid, UnitCursor};
-use xynolog_inference::client::{Limits, TokenUsage};
-use xynolog_inference::error::{InferenceError, ProviderStatusError, StructuredReadError};
 use xynolog_worker_jobs::chunk_plan::{
     AdaptiveChunk, ChunkCallResult, ChunkWalk, Counted, DetectionBudget, SubdividedCall,
     call_chunk_subdividing, derive_detection_budget,

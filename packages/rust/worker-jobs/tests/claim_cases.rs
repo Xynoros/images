@@ -7,8 +7,8 @@
 use std::ops::Range;
 use std::path::Path;
 
-use xynolog::protocol_data::annotations_pdf_locate_cases;
 use xynolog::types::{AnchoredText, PdfTextItem};
+use xynolog_protocol_data::annotations_pdf_locate_cases;
 use xynolog_typst::Landed;
 use xynolog_worker_jobs::claim_search::{find_claim_spans, find_landed_claim};
 

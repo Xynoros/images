@@ -18,10 +18,10 @@ use rig::{
 };
 use serde_json::{Map, Value, json};
 use xynolog::channels::{Channel, WeaveRebuild};
-use xynolog::protocol_data::weaver_messages;
 use xynolog::types::{Annotation, Fault, FrameRefusal, FrameRefusalReason};
 use xynolog_graph::store::{GraphDatabase, ResourceChange};
 use xynolog_logging::testing::{line_of, logged_by, logging};
+use xynolog_protocol_data::weaver_messages;
 
 /// A resource for each way a graph comes to differ from the record, named by
 /// the row of the line a reconcile says it in.

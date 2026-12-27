@@ -4,11 +4,11 @@
 use std::collections::BTreeMap;
 
 use serde_json::json;
-use xynolog::protocol_data::{LibrarianReplyCasesCasesItem as Case, librarian_reply_cases};
 use xynolog_librarian_answers::prompts::Prompt;
 use xynolog_librarian_answers::replies::{
     SCORE_ELEMENT, Unanswered, ask_for_elements, read_scores, read_suggestions,
 };
+use xynolog_protocol_data::{LibrarianReplyCasesCasesItem as Case, librarian_reply_cases};
 
 use crate::doubles::{Call, Model};
 use crate::table::{Verdicts, count, differs, holds, protocol};

@@ -7,10 +7,10 @@
 mod played;
 
 use serde_json::{Map, json};
-use xynolog::protocol_data::InferenceDriverCasesCountedItem;
 use xynolog_inference::client::InferenceClient;
 use xynolog_inference::error::InferenceError;
 use xynolog_inference_drivers::ollama::OllamaInferenceClient;
+use xynolog_protocol_data::InferenceDriverCasesCountedItem;
 
 use crate::counted_model;
 use played::{Answer, Ollama, generated, refused};

@@ -4,7 +4,11 @@
 use std::collections::BTreeMap;
 
 use serde_json::Value;
-use xynolog::protocol_data::{
+use xynolog::types::{MatchResourcesRequest, ResourceId};
+use xynolog_graph::store::{ResourceListing, ResourceQuery};
+use xynolog_librarian_answers::reads::SearchSource;
+use xynolog_librarian_answers::text_search::{search_resources, with_previews};
+use xynolog_protocol_data::{
     LibrarianSearchCasesAsked as Asked, LibrarianSearchCasesCasesItem as Case,
     LibrarianSearchCasesEmbedding as StatedEmbedding, LibrarianSearchCasesGraph as StatedGraph,
     LibrarianSearchCasesHydratedItem as Hydrated, LibrarianSearchCasesIndex as StatedIndex,
@@ -13,10 +17,6 @@ use xynolog::protocol_data::{
     LibrarianSearchCasesServedValue as ServedValue, LibrarianSearchCasesView as StatedView,
     librarian_search_cases,
 };
-use xynolog::types::{MatchResourcesRequest, ResourceId};
-use xynolog_graph::store::{ResourceListing, ResourceQuery};
-use xynolog_librarian_answers::reads::SearchSource;
-use xynolog_librarian_answers::text_search::{search_resources, with_previews};
 use xynolog_service::content::Content;
 use xynolog_vectors::store::{SearchFilter, SearchOptions};
 

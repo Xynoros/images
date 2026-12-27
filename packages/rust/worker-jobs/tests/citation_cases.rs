@@ -10,13 +10,13 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use xynolog::media_types::MEDIA_TYPES;
-use xynolog::protocol_data::{
-    WorkerCitationCases, WorkerCitationCasesCitationsItem, WorkerCitationCasesFormat,
-    worker_citation_cases,
-};
 use xynolog::text_offsets::Offsets;
 use xynolog::types::{AnnotationId, GatheredContext, ResourceId, SupportedMediaType};
 use xynolog_logging::testing::{logged_by, logging};
+use xynolog_protocol_data::{
+    WorkerCitationCases, WorkerCitationCasesCitationsItem, WorkerCitationCasesFormat,
+    worker_citation_cases,
+};
 use xynolog_worker_jobs::citations::{
     CitableIds, DroppedCitation, GenerationCitation, ResolvedCitations, collect_citable_ids,
     resolve_citation_tokens,

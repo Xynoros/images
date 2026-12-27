@@ -6,13 +6,13 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use xynolog::protocol_data::{GraphCodecCasesResourceStored, graph_codec_cases};
 use xynolog::read_as;
 use xynolog::types::{
     Annotation, ConversationId, GraphSchemaNodesResource, ResourceDescriptor, TurnId,
 };
 use xynolog_graph::codec::{encode_annotation, encode_conversation, encode_resource, encode_turn};
 use xynolog_graph::schema::nodes;
+use xynolog_protocol_data::{GraphCodecCasesResourceStored, graph_codec_cases};
 
 fn protocol() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../protocol")

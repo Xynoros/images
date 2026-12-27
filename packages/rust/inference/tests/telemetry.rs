@@ -15,10 +15,10 @@ use std::time::Duration;
 use opentelemetry::global;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, Metric, MetricData};
 use opentelemetry_sdk::metrics::{InMemoryMetricExporter, PeriodicReader, SdkMeterProvider};
-use xynolog::protocol_data::service_telemetry_telemetry;
 use xynolog::types::{InferenceProvider, ServiceTelemetryTelemetryMetricsItemInstrument};
 use xynolog_inference::telemetry::{Generation, Outcome};
 use xynolog_inference::tokens::Counts;
+use xynolog_protocol_data::service_telemetry_telemetry;
 
 const PREFIX: &str = "xynolog.inference.";
 

@@ -19,7 +19,13 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use xynolog::annotations::{body_source, entity_types};
-use xynolog::protocol_data::{
+use xynolog::read_as;
+use xynolog::types::{Annotation, ConversationId, ResourceDescriptor, ResourceId, TurnId};
+use xynolog_graph::codec::{
+    CodecError, decode_annotation, decode_resource, encode_annotation, encode_conversation,
+    encode_resource, encode_turn, intended_graph_annotation, updated_annotation,
+};
+use xynolog_protocol_data::{
     GraphCodecCasesAnnotationRead, GraphCodecCasesAnnotationStored,
     GraphCodecCasesAnnotationUpdated, GraphCodecCasesAnnotationUpdatedRefused,
     GraphCodecCasesCasesItem, GraphCodecCasesConversationStored, GraphCodecCasesRead,
@@ -27,12 +33,6 @@ use xynolog::protocol_data::{
     GraphCodecCasesResourceReadRead, GraphCodecCasesResourceReadRefused,
     GraphCodecCasesResourceStored, GraphCodecCasesResourceStoredRefused, GraphCodecCasesStored,
     GraphCodecCasesTurnStored, GraphCodecCasesUpdated, graph_codec_cases,
-};
-use xynolog::read_as;
-use xynolog::types::{Annotation, ConversationId, ResourceDescriptor, ResourceId, TurnId};
-use xynolog_graph::codec::{
-    CodecError, decode_annotation, decode_resource, encode_annotation, encode_conversation,
-    encode_resource, encode_turn, intended_graph_annotation, updated_annotation,
 };
 
 fn protocol() -> PathBuf {

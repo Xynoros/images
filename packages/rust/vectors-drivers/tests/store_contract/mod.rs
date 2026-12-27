@@ -21,12 +21,12 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
-use xynolog::protocol_data::{
+use xynolog::types::{AnnotationId, Motivation, ResourceId};
+use xynolog_protocol_data::{
     VectorsPayloadCasesCasesItem as PayloadCase, VectorsStoreCasesCasesItem as History,
     VectorsStoreCasesFilter, VectorsStoreCasesMotivation, VectorsStoreCasesReadsItem as Read,
     VectorsStoreCasesWritesItem as Write, vectors_payload_cases, vectors_store_cases,
 };
-use xynolog::types::{AnnotationId, Motivation, ResourceId};
 use xynolog_vectors::store::{
     AnnotationPayload, AnnotationStamp, Declined, EmbeddingChunk, ResourceStamp, SearchFilter,
     SearchOptions, VectorSearchResult, VectorStore,
@@ -609,7 +609,7 @@ fn motivation_of(stated: VectorsStoreCasesMotivation) -> Motivation {
     serde_json::from_value(json!(stated.as_str())).expect("the table's motivations are the SDK's")
 }
 
-fn motivation(stated: xynolog::protocol_data::VectorsPayloadCasesMotivation) -> Motivation {
+fn motivation(stated: xynolog_protocol_data::VectorsPayloadCasesMotivation) -> Motivation {
     serde_json::from_value(json!(stated.as_str())).expect("the table's motivations are the SDK's")
 }
 

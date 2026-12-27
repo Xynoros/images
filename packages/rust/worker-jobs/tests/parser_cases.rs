@@ -16,15 +16,15 @@ use std::path::Path;
 
 use serde_json::json;
 use tokio::sync::watch;
-use xynolog::protocol_data::{
-    WorkerParserCasesCasesItem, WorkerParserCasesCount, WorkerParserCasesItemsItem,
-    WorkerParserCasesMotivation, WorkerParserCasesReadRead, WorkerParserCasesReply,
-    worker_parser_cases,
-};
 use xynolog::types::{InferenceLimits, KbDid, QuotedText, TextSpan};
 use xynolog_inference::client::{InferenceClient, Limits};
 use xynolog_inference::error::{InferenceError, ProviderStatusError};
 use xynolog_inference_drivers::mock::{MockInferenceClient, Replies};
+use xynolog_protocol_data::{
+    WorkerParserCasesCasesItem, WorkerParserCasesCount, WorkerParserCasesItemsItem,
+    WorkerParserCasesMotivation, WorkerParserCasesReadRead, WorkerParserCasesReply,
+    worker_parser_cases,
+};
 use xynolog_worker_jobs::answer_formats::AnswerFormat;
 use xynolog_worker_jobs::chunk_plan::{
     ChunkCallResult, ChunkWalk, Counted, assert_not_truncated, call_chunk_subdividing,

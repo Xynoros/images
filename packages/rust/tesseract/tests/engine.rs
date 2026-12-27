@@ -6,10 +6,10 @@
 //! not held.
 
 use std::path::Path;
-use xynolog::protocol_data::smelter_extraction_cases;
 use xynolog_pdf_text::ocr_engine::{OcrEngine, OcrRead};
 use xynolog_pdf_text::pdf_reader::{PdfDocument, PdfReader, Pixels};
 use xynolog_pdfium::PdfiumReader;
+use xynolog_protocol_data::smelter_extraction_cases;
 use xynolog_tesseract::TesseractEngine;
 
 /// The image the table's legible scan paints, whose pixels say RECOVERED FROM

@@ -2,9 +2,9 @@
 //! profiles, held to Protocol's `specs/src/principals/naming-cases.json`.
 
 use serde_json::{Value, json};
-use xynolog::protocol_data::principals_naming_cases;
 use xynolog_librarian_answers::naming::named;
 use xynolog_logging::testing::{logged_by, logging};
+use xynolog_protocol_data::principals_naming_cases;
 
 use crate::doubles::{ADA, HeldProfiles, called};
 use crate::table::{Verdicts, differs, holds, protocol};

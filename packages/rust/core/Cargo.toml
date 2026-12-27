@@ -20,3 +20,6 @@ xynolog-logging = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
 tokio = { workspace = true, optional = true, features = ["rt", "time", "macros"] }
+
+[dev-dependencies]
+xynolog-protocol-data.workspace = true

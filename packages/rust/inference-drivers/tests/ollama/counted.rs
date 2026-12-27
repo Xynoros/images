@@ -8,10 +8,10 @@ use opentelemetry::{KeyValue, global};
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, Metric, MetricData};
 use opentelemetry_sdk::metrics::{InMemoryMetricExporter, PeriodicReader, SdkMeterProvider};
 use serde_json::{Value, json};
-use xynolog::protocol_data::service_telemetry_telemetry;
 use xynolog::types::ServiceTelemetryTelemetryMetricsItemInstrument as Instrument;
 use xynolog_inference::client::InferenceClient;
 use xynolog_inference_drivers::ollama::OllamaInferenceClient;
+use xynolog_protocol_data::service_telemetry_telemetry;
 
 use crate::played::{Answer, GENERATE, Ollama, generated, refused};
 use crate::{protocol, soon};
