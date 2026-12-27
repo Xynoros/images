@@ -51,7 +51,7 @@ fn an_upload_sent_again_says_it_was_made_with_the_same() {
                 let answer = recorded(&kb.archivist, made_with(first)).await;
                 assert_eq!(answer.status(), StatusCode::OK, "{what}");
                 let resource = keyed_id(PERSON, "b");
-                let events = || kb.archivist.events(&resource).expect("its events are read");
+                let events = || kb.events_of(&resource);
                 let before = events();
                 let answer = recorded(&kb.archivist, made_with(again)).await;
                 assert_eq!(answer.status(), status, "{what}");
@@ -91,8 +91,7 @@ fn an_added_file_is_recorded_and_answered_with_what_it_was_made_with() {
             let shown = representations(&view).last().map(|shown| json!(shown));
             assert_eq!(shown.as_ref(), Some(answered), "{said}");
 
-            let events = kb.archivist.events(&resource);
-            let events = events.expect("its events are read");
+            let events = kb.events_of(&resource);
             assert_eq!(events.len(), 2, "{said}");
             assert_eq!(events[1].get("instrument"), Some(&first), "{said}");
             let recorded = &events[1]["payload"]["representation"];
@@ -133,8 +132,7 @@ fn each_file_of_an_upload_was_made_with_its_own() {
 
         let resource = keyed_id(PERSON, "a");
         let each = [Some(&pencil), Some(&pen), None];
-        let events = kb.archivist.events(&resource);
-        let events = events.expect("its events are read");
+        let events = kb.events_of(&resource);
         let recorded: Vec<Option<&Value>> =
             events.iter().map(|event| event.get("instrument")).collect();
         assert_eq!(recorded, each);
@@ -153,7 +151,7 @@ fn a_file_made_with_what_is_no_instrument_is_refused_and_leaves_nothing() {
     by_hand(async {
         let kb = Kb::new();
         let resource = kb.resource("file://a.png", PICTURE).await;
-        let events = || kb.archivist.events(&resource).expect("its events are read");
+        let events = || kb.events_of(&resource);
         let before = events();
         for said in ["", "a pencil", "[]", r#"[{"provider":"a-shop"}]"#] {
             let drawing = [
@@ -190,8 +188,7 @@ fn a_file_made_with_what_is_no_instrument_is_refused_and_leaves_nothing() {
             }
         }
         assert_eq!(events(), before);
-        let unmade = kb.archivist.events(&keyed_id(PERSON, "b"));
-        assert!(unmade.expect("the log is read").is_empty());
+        assert!(kb.events_of(&keyed_id(PERSON, "b")).is_empty());
         for uri in [PLACE, "file://b.png"] {
             assert!(!kb.path(uri).exists(), "{uri}");
         }

@@ -246,7 +246,8 @@ fn an_append_with_the_view_file_gone_leaves_the_view_and_the_entries_it_leaves_w
             let what = format!("{what}, the view file gone: {gone}");
             let held = kb.record.views.get(SKETCH).expect("the view is read");
             let events = kb.record.resource_events(SKETCH);
-            let events = events.expect("the stream is read");
+            let events = events.expect("the stream is found");
+            let events: Vec<_> = events.collect::<Result<_, _>>().expect("it is read");
             assert_eq!(held, view::build(SKETCH, &events), "{what}");
             assert_eq!(kb.places_of(SKETCH), places, "{what}");
         }

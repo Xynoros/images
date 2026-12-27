@@ -45,7 +45,8 @@ use xynolog::types::{
     YieldUpdateOk, YieldedResource,
 };
 use xynolog_archivist_record::agents::{Attribution, attribution};
-use xynolog_archivist_record::{Object, ids, log};
+use xynolog_archivist_record::log::{self, Events};
+use xynolog_archivist_record::{Object, RecordError, ids};
 
 /// Who sent a command: the DID the gateway stamped it with.
 pub fn sender<'a>(channel: &str, command: &'a Object) -> Result<&'a str, Refusal> {
@@ -108,17 +109,50 @@ fn assigns(event: &Object, job_id: &str) -> bool {
     event.get("type") == Some(&json!(JobAssigned::NAME)) && event["payload"]["jobId"] == job_id
 }
 
-/// Who a job was done for, read from `events`, the record of the resource
-/// written on: either it holds the job's assignment, whose holder must be the
-/// writer, or the job made it, and the writer is the one who made it.
+/// What the record of a resource says of a job that writes on it: the job's
+/// first assignment, or else the resource's first event, for a job that made it.
+#[derive(Default)]
+struct Cited {
+    assigned: Option<Object>,
+    first: Option<Object>,
+}
+
+impl Cited {
+    /// Take in the next `event` of the resource, and say whether it is the job's
+    /// first assignment.
+    fn is_assigned_by(&mut self, event: Object, job_id: &str) -> bool {
+        if self.assigned.is_none() && assigns(&event, job_id) {
+            self.assigned = Some(event);
+            return true;
+        }
+        self.first.get_or_insert(event);
+        false
+    }
+
+    /// What `events`, those of the resource, say of the job `job_id`. They are read
+    /// as far as its assignment.
+    fn read(events: &mut Events, job_id: &str) -> Result<Cited, RecordError> {
+        let mut cited = Cited::default();
+        for event in events {
+            if cited.is_assigned_by(event?, job_id) {
+                break;
+            }
+        }
+        Ok(cited)
+    }
+}
+
+/// Who a job was done for, by what is `cited` of it from the record of the
+/// resource written on: either it holds the job's assignment, whose holder must be
+/// the writer, or the job made it, and the writer is the one who made it.
 fn requester_of(
-    events: &[Object],
+    cited: &Cited,
     channel: &str,
     resource_id: &str,
     job_id: &str,
     writer: &str,
 ) -> Result<String, Refusal> {
-    if let Some(assigned) = events.iter().find(|event| assigns(event, job_id)) {
+    if let Some(assigned) = &cited.assigned {
         // These two alone are read: a job of an earlier release has a type that none has now.
         let named = |member: &str| {
             assigned["payload"][member]
@@ -142,7 +176,7 @@ fn requester_of(
         }
         return Ok(named("requester")?.to_string());
     }
-    let made = events.first().filter(|e| {
+    let made = cited.first.as_ref().filter(|e| {
         e.get("type") == Some(&json!(YieldCreated::NAME)) && e["payload"]["jobId"] == job_id
     });
     let Some(made) = made else {
@@ -166,36 +200,38 @@ fn requester_of(
         })
 }
 
-/// The ids of the annotations somebody removed while the job `job_id` ran, by
-/// `events`, the record of the resource it writes on: since the job was first
-/// assigned there, or at any time where it made the resource, whose record
-/// holds no assignment of it. A removal of what the resource does not hold
-/// removes nothing.
-fn removed_during(events: &[Object], job_id: &str) -> HashSet<String> {
-    let begun = events
-        .iter()
-        .position(|event| assigns(event, job_id))
-        .unwrap_or_default();
+/// What `events`, those of the resource the job `job_id` writes on, say of it, and
+/// the ids of the annotations somebody removed while it ran: since it was first
+/// assigned there, or at any time where it made the resource, whose record holds no
+/// assignment of it. A removal of what the resource does not hold removes nothing.
+fn cited_and_removed(
+    events: impl IntoIterator<Item = Result<Object, RecordError>>,
+    job_id: &str,
+) -> Result<(Cited, HashSet<String>), RecordError> {
+    let mut cited = Cited::default();
     let mut held = HashSet::new();
     let mut removed = HashSet::new();
-    for (at, event) in events.iter().enumerate() {
+    for event in events {
+        let event = event?;
         let payload = event.get("payload").unwrap_or(&Value::Null);
         match event.get("type").and_then(Value::as_str) {
             Some(MarkAdded::NAME) => {
-                held.extend(payload["annotation"]["id"].as_str());
+                held.extend(payload["annotation"]["id"].as_str().map(str::to_owned));
             }
             Some(MarkRemoved::NAME) => {
-                if let Some(id) = payload["annotationId"].as_str()
-                    && held.remove(id)
-                    && at >= begun
-                {
-                    removed.insert(id.to_owned());
-                }
+                removed.extend(
+                    payload["annotationId"]
+                        .as_str()
+                        .and_then(|id| held.take(id)),
+                );
             }
             _ => {}
         }
+        if cited.is_assigned_by(event, job_id) {
+            removed.clear();
+        }
     }
-    removed
+    Ok((cited, removed))
 }
 
 /// What a `yield:create` must pass before anything is recorded for it, and
@@ -224,8 +260,8 @@ fn creating<'a>(archivist: &Archivist, command: &'a Object) -> Result<Creating<'
             let Some(source_resource) = source_resource else {
                 return Err(archivist_messages_refusals_sourceless_create().into());
             };
-            let events = archivist.events(source_resource)?;
-            requester_of(&events, CHANNEL, source_resource, job_id, user)?
+            let cited = archivist.events(source_resource, |events| Cited::read(events, job_id))?;
+            requester_of(&cited, CHANNEL, source_resource, job_id, user)?
         }
         None => user.to_owned(),
     };
@@ -619,9 +655,10 @@ pub async fn mark_commit(archivist: &Archivist, command: &Object) -> Result<Mark
     let (view, requester, mut passed_over) = match job_id {
         Some(job_id) => {
             // Read together: between two reads, somebody could remove an annotation unseen.
-            let (view, events) = archivist.held_to_append(resource_id)?;
-            let requester = requester_of(&events, CHANNEL, resource_id, job_id, user)?;
-            (view, requester, removed_during(&events, job_id))
+            let (view, (cited, removed)) = archivist
+                .held_to_append(resource_id, |events| cited_and_removed(events, job_id))?;
+            let requester = requester_of(&cited, CHANNEL, resource_id, job_id, user)?;
+            (view, requester, removed)
         }
         None => (
             archivist.held_view(resource_id)?,
@@ -878,16 +915,16 @@ fn recorded_verb(
     resource_id: &str,
     job_id: &Value,
 ) -> Result<Option<Value>, Refusal> {
-    Ok(archivist
-        .events(resource_id)?
-        .into_iter()
-        .find(|event| {
+    let first = archivist.events(resource_id, |events| {
+        let mut of_the_job = events.those(|event| {
             matches!(
                 event.get("type").and_then(Value::as_str),
                 Some(JobAssigned::NAME | JobStarted::NAME)
             ) && event["payload"].get("jobId") == Some(job_id)
-        })
-        .and_then(|event| event["payload"].get("jobType").cloned()))
+        });
+        of_the_job.next().transpose()
+    })?;
+    Ok(first.and_then(|event| event["payload"].get("jobType").cloned()))
 }
 
 /// `job:start`, `job:assign`, `job:complete`, `job:fail`: the lifecycle of a
@@ -1222,10 +1259,10 @@ pub fn repeats(
 #[cfg(test)]
 mod tests {
     use super::{
-        Creating, SET_BY_THE_KNOWLEDGE_BASE, clone_create, clone_token, cloned, concluded, created,
-        frame_add_entity_type, frame_add_tag_schema, job, mark_archive, mark_commit, mark_delete,
-        mark_unarchive, principal_profile, removed_during, yield_clone_persist, yield_create,
-        yield_update,
+        Creating, SET_BY_THE_KNOWLEDGE_BASE, cited_and_removed, clone_create, clone_token, cloned,
+        concluded, created, frame_add_entity_type, frame_add_tag_schema, job, mark_archive,
+        mark_commit, mark_delete, mark_unarchive, principal_profile, yield_clone_persist,
+        yield_create, yield_update,
     };
     use crate::archivist::{Archivist, event_payload};
     use crate::bus;
@@ -1845,8 +1882,8 @@ mod tests {
         let held = std::fs::read_to_string(&file).expect("its file is read");
         let lines: Vec<&str> = held.lines().collect();
         assert_eq!((lines.len(), lines[2]), (4, cut));
-        let events = archivist.events(&source).expect("its events are read");
-        assert_eq!(events.len(), 3);
+        let events = archivist.events(&source, |events| Ok(events.count()));
+        assert_eq!(events.expect("its events are read"), 3);
         std::fs::remove_dir_all(base).expect("the directory is removed");
     }
 
@@ -1947,10 +1984,14 @@ mod tests {
             (vec![&added, &another, &removed, &assigned], false),
             (vec![&added, &removed, &assigned, &removed], false),
         ] {
-            let events: Vec<Object> = events.into_iter().cloned().collect();
+            let read = events.iter().map(|event| Ok((*event).clone()));
+            let (_, removed) = cited_and_removed(read, "job-1").expect("they are read");
             let expected: &[&str] = if during { &["ann-1"] } else { &[] };
-            let expected = expected.iter().map(|id| (*id).to_owned()).collect();
-            assert_eq!(removed_during(&events, "job-1"), expected, "{events:?}");
+            assert_eq!(
+                removed,
+                expected.iter().map(|id| (*id).to_owned()).collect(),
+                "{events:?}"
+            );
         }
     }
 
@@ -2405,10 +2446,14 @@ mod tests {
             let answer = yield_create(&archivist, &new, "res-1").await;
             panic!("it was answered: {answer:?}");
         };
-        let left = log.read(&res_1()).expect("the stream is read").events;
+        let read = || -> Vec<Object> {
+            let events = log.events(&res_1()).expect("the stream is found");
+            events.collect::<Result<_, _>>().expect("it is read")
+        };
+        let left = read();
         let (archivist, mut published) = started(&base);
         let again = yield_create(&archivist, &new, "res-1").await;
-        let held = log.read(&res_1()).expect("the stream is read").events;
+        let held = read();
         std::fs::remove_dir_all(&base).expect("the directory is removed");
 
         let printed = [ended.stdout, ended.stderr].concat();

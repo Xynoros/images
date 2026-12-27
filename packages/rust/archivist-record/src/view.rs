@@ -2,7 +2,7 @@
 
 use crate::ahead::Found;
 use crate::index::place_of;
-use crate::log::listed;
+use crate::log::{listed, sequence_of};
 use crate::shard::shard_path;
 use crate::{
     Object, RecordError, failed, ids, indented, read_object, write_if_changed, write_whole,
@@ -277,18 +277,54 @@ fn listed_annotations(view: &mut Object) -> Option<&mut Vec<Value>> {
         .as_array_mut()
 }
 
+/// A view while events are applied to it.
+pub(crate) struct Changing {
+    view: Object,
+    annotations: Option<Annotations>,
+}
+
+impl Changing {
+    pub(crate) fn of(mut view: Object) -> Changing {
+        let list = listed_annotations(&mut view).map(std::mem::take);
+        Changing {
+            annotations: list.map(Annotations::of),
+            view,
+        }
+    }
+
+    /// Whether `event` is of no earlier sequence than any that was applied.
+    pub(crate) fn is_in_order(&self, event: &Object) -> bool {
+        last_sequence(&self.view) <= sequence_of(event)
+    }
+
+    /// Apply the next event of the resource's stream.
+    pub(crate) fn apply(&mut self, event: &Object) {
+        apply_one(&mut self.view, self.annotations.as_mut(), event);
+    }
+
+    pub(crate) fn changed(mut self) -> Object {
+        if let Some(list) = listed_annotations(&mut self.view)
+            && let Some(annotations) = self.annotations
+        {
+            *list = annotations.into_list();
+        }
+        self.view
+    }
+}
+
+/// The sequence number of the last event applied to `view`: none for one that
+/// no event was applied to.
+fn last_sequence(view: &Object) -> Option<u64> {
+    view.get("lastSequence").and_then(Value::as_u64)
+}
+
 /// Apply events of a resource's stream, in their order, to its view.
 pub fn apply<'a>(view: &mut Object, events: impl IntoIterator<Item = &'a Object>) {
-    let list = listed_annotations(view).map(std::mem::take);
-    let mut annotations = list.map(Annotations::of);
+    let mut changing = Changing::of(std::mem::take(view));
     for event in events {
-        apply_one(view, annotations.as_mut(), event);
+        changing.apply(event);
     }
-    if let Some(list) = listed_annotations(view)
-        && let Some(annotations) = annotations
-    {
-        *list = annotations.into_list();
-    }
+    *view = changing.changed();
 }
 
 /// Apply `event` to `view`, whose annotations are `held` while it is.
@@ -462,16 +498,8 @@ fn apply_one(view: &mut Object, held: Option<&mut Annotations>, event: &Object) 
         annotations.insert("updatedAt".into(), timestamp);
     }
 
-    let sequence = event
-        .get("metadata")
-        .and_then(|m| m.get("sequenceNumber"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let last = view
-        .get("lastSequence")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    view.insert("lastSequence".into(), json!(last.max(sequence)));
+    let last = last_sequence(view).max(sequence_of(event));
+    view.insert("lastSequence".into(), json!(last.unwrap_or(0)));
 }
 
 /// The view every event of a stream adds up to, applied in sequence order.
@@ -481,13 +509,7 @@ pub fn build(resource_id: &str, events: &[Object]) -> Option<Object> {
         return None;
     }
     let mut ordered: Vec<&Object> = events.iter().collect();
-    ordered.sort_by_key(|event| {
-        event
-            .get("metadata")
-            .and_then(|m| m.get("sequenceNumber"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0)
-    });
+    ordered.sort_by_key(|event| sequence_of(event));
     let mut view = empty(resource_id);
     apply(&mut view, ordered);
     Some(view)

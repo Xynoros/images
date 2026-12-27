@@ -136,6 +136,12 @@ impl Kb {
         assert!(unread.expect("they are read").failed.is_empty());
     }
 
+    /// Every event of a resource, oldest first.
+    fn events_of(&self, resource: &str) -> Vec<Object> {
+        let events = self.archivist.events(resource, |events| events.collect());
+        events.expect("its events are read")
+    }
+
     fn path(&self, uri: &str) -> PathBuf {
         self.archivist
             .content
@@ -711,7 +717,7 @@ fn an_upload_sent_again_finds_its_files_though_its_view_is_gone() {
         let answer = recorded(&kb.archivist, sent()).await;
         assert_eq!(answer.status(), StatusCode::OK);
         let resource = super::keyed_id(PERSON, "b");
-        let events = || kb.archivist.events(&resource).expect("its events are read");
+        let events = || kb.events_of(&resource);
         let before = events();
 
         let view = kb.archivist.record().views.path(&resource);
@@ -741,7 +747,7 @@ fn an_upload_that_brings_a_further_file_is_held_to_the_origin_it_was_first_sent_
         };
         assert_eq!(send(&first, (PLACE, STROKES)).await, StatusCode::OK);
         let resource = super::keyed_id(PERSON, "b");
-        let events = || kb.archivist.events(&resource).expect("its events are read");
+        let events = || kb.events_of(&resource);
         let before = events();
         assert_eq!(before[0]["payload"]["originatedFrom"], first);
         let view = kb.archivist.held_view(&resource).expect("the view is read");
@@ -1231,8 +1237,7 @@ fn an_upload_whose_display_names_a_hidden_place_stores_and_records_nothing() {
             assert!(!kb.base.join("kb").join(left).exists(), "{left}");
         }
         let resource_id = super::keyed_id(PERSON, "hidden");
-        let events = kb.archivist.events(&resource_id);
-        assert!(events.expect("the log is read").is_empty());
+        assert!(kb.events_of(&resource_id).is_empty());
     });
 }
 
@@ -1243,7 +1248,7 @@ fn an_upload_under_a_used_key_whose_display_names_no_place_is_refused_for_the_pl
         let kb = Kb::new();
         let key = "file://a.png";
         let resource = kb.resource(key, PICTURE).await;
-        let events = || kb.archivist.events(&resource).expect("its events are read");
+        let events = || kb.events_of(&resource);
         let before = events();
         let refused = StatusCode::BAD_REQUEST;
         for (uri, status) in [

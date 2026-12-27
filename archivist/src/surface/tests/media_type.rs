@@ -24,7 +24,7 @@ fn a_file_said_to_be_what_no_header_carries_is_not_taken() {
             let kb = Kb::new();
             let resource = kb.resource("file://a.png", PICTURE).await;
             let before = kb.archivist.streams().expect("the streams are listed");
-            let events = || kb.archivist.events(&resource).expect("its events are read");
+            let events = || kb.events_of(&resource);
 
             let shown = [("storageUri", "file://b.png"), ("format", format)];
             let further =
