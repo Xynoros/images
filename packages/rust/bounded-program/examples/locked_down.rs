@@ -139,10 +139,7 @@ mod linux {
         not_told("the memory of a process", |process| {
             std::fs::File::open(memory(process)).is_ok()
         }),
-        not_told(WRITTEN, |process| {
-            let mut to_write = std::fs::OpenOptions::new();
-            to_write.write(true).open(memory(process)).is_ok()
-        }),
+        not_told(WRITTEN, opens_to_write),
         not_told("to trace a process", |process| {
             does(libc::SYS_ptrace, [libc::PTRACE_SEIZE.into(), process])
         }),
@@ -246,6 +243,11 @@ mod linux {
         format!("/proc/{process}/mem")
     }
 
+    fn opens_to_write(process: c_long) -> bool {
+        let mut to_write = std::fs::OpenOptions::new();
+        to_write.write(true).open(memory(process)).is_ok()
+    }
+
     /// The program that was taken over: says each thing it got, on a line.
     fn tries(process: c_long) {
         // What it is there for, it can do: it computes, on more threads than one.
@@ -259,9 +261,10 @@ mod linux {
     }
 
     /// The program that was taken over, in a container: says every process it
-    /// sees, by its name, and which of them it reads.
+    /// sees, by its name, which of them it reads, and in whose memory it may
+    /// write.
     fn looks() {
-        let (mut seen, mut read) = (BTreeSet::new(), BTreeSet::new());
+        let (mut seen, mut read, mut written) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
         let begun = Instant::now();
         let itself = c_long::from(std::process::id());
         while begun.elapsed() < LOOKS_FOR
@@ -270,7 +273,8 @@ mod linux {
         {
             for entry in std::fs::read_dir("/proc").expect("the processes are listed") {
                 let entry = entry.expect("a process is listed").file_name();
-                let Some(process) = entry.to_str().and_then(|name| name.parse().ok()) else {
+                let Some(process) = entry.to_str().and_then(|name| name.parse::<c_long>().ok())
+                else {
                     continue;
                 };
                 if process == itself {
@@ -280,12 +284,16 @@ mod linux {
                 let before = named();
                 let is_read =
                     !variables(process).is_empty() || std::fs::File::open(memory(process)).is_ok();
+                let is_written = opens_to_write(process);
                 // One that has ended by now, or that has become another program, was not looked at as what it is.
                 let Some(name) = named().filter(|name| before.as_ref() == Some(name)) else {
                     continue;
                 };
                 if is_read {
                     read.insert(name.clone());
+                }
+                if is_written {
+                    written.insert(name.clone());
                 }
                 seen.insert(name);
             }
@@ -295,6 +303,9 @@ mod linux {
         }
         for name in read {
             println!("reads {name}");
+        }
+        for name in written {
+            println!("writes in {name}");
         }
     }
 
@@ -433,7 +444,10 @@ mod linux {
                 "it ends when the service is killed",
                 it_ends_with_the_service,
             ),
-            ("it reads no process of the container's", it_reads_nobody),
+            (
+                "it gets at no process of the container's",
+                it_gets_at_nobody,
+            ),
         ];
         for (name, test) in tests {
             test(itself);
@@ -477,11 +491,12 @@ mod linux {
         let process = number(&told);
         let got = says(&program(itself, true), &["tries", &process]);
         assert!(got.contains(READ), "{got:?}");
-        // Where the system has Yama, that keeps it from writing. It is not on every system.
-        println!(
-            "locked down: of a process that does not hide it gets {got:?}, where kernel.yama.ptrace_scope is {}",
-            setting("/proc/sys/kernel/yama/ptrace_scope"),
-        );
+        // On some machines Yama keeps every program from writing in another's memory. Where it does not, this one may: so
+        // what keeps it from the others in a container is that they hide.
+        let yama = std::fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope");
+        let keeps = yama.is_ok_and(|scope| scope.trim() != "0");
+        println!("locked down: Yama keeps a program out of another's memory here: {keeps}");
+        assert_eq!(got.contains(WRITTEN), !keeps, "{got:?}");
         drop(beside);
     }
 
@@ -515,13 +530,6 @@ mod linux {
         // It is killed, which leaves it no moment to end anything in.
         drop(service);
         ends(&number);
-    }
-
-    /// What this machine has a setting of its system at, which holds for its
-    /// containers too.
-    fn setting(path: &str) -> String {
-        let said = std::fs::read_to_string(path);
-        said.map_or_else(|why| why.to_string(), |said| said.trim().to_owned())
     }
 
     /// A service that has a capability, as its own user, and whose programs
@@ -562,19 +570,15 @@ mod linux {
 
     /// Every process of a service's container, the checks of its health among
     /// them, is hidden from a program that is locked down.
-    fn it_reads_nobody(itself: &Path) {
+    fn it_gets_at_nobody(itself: &Path) {
         let said = says(&program(itself, true), &["looks"]);
-        // Where this is 1, a file that may be run and not read hides nobody.
-        println!(
-            "locked down: in the container it {said:?}, where fs.suid_dumpable is {}",
-            setting("/proc/sys/fs/suid_dumpable"),
-        );
+        println!("locked down: in the container it {said:?}");
         for there in HOLD_THE_KEYS {
             assert!(
                 said.contains(&format!("sees {there}")),
                 "{there} was not seen"
             );
         }
-        assert!(!said.iter().any(|line| line.starts_with("reads ")));
+        assert!(said.iter().all(|line| line.starts_with("sees ")));
     }
 }

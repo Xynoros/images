@@ -41,10 +41,13 @@ things, each of which needs the others:
 - **What holds a key hides from its own user** (`hide_from_its_user`), so that
   Linux lets no other process of that user's read its variables or its memory. A
   service does it before anything else, and so does its supervisor. What isn't
-  ours, `tini`, the shell and `wget`, is a file the user may run and not read,
-  which has Linux do the same (`shared/runtime/Dockerfile`), unless the machine
-  sets `fs.suid_dumpable` to 1. That is a setting for debugging, and no
-  container can change it.
+  ours, `tini`, the shell and `wget`, is a file the user may run and not read
+  (`shared/runtime/Dockerfile`). Linux hides a program whose starter may not read
+  its file, so the container is started with no capability, which is what
+  `--cap-drop ALL` asks for: xynolog's launcher does so on Docker
+  (`scripts/launched-with.sh`), and whoever starts the image without it should.
+  The machine must not set `fs.suid_dumpable` to 1, a setting for debugging that
+  no container can change.
 - **The program has no capability**, which would let it read them all the same,
   and what it starts gains none. Where a container gives its processes
   capabilities, as Apple's `container` does, this is what hides those that aren't
@@ -69,7 +72,8 @@ and its answer. A service that lets one program run at a time has none beside it
 The tests have a shell in the place of the program, and `make test-rust` runs
 them. `examples/locked_down.rs` is a program that tries what it is kept from, and
 `make test-locked-down` runs it in the Smelter's image, beside a Smelter, on each
-machine the image is built for.
+machine the image is built for. It sees every process of the container, and may
+neither read one nor write in its memory.
 
 `src/limits.rs`, `src/group.rs`, `src/start.rs` and `src/lockdown.rs` are the only
 unsafe code.

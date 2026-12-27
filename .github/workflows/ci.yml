@@ -336,6 +336,10 @@ jobs:
         env:
           SDK_ARTIFACTS: ${{ runner.temp }}/sdk-artifacts
         run: make smelter
+      # Ubuntu's own setting keeps every program from writing in another's
+      # memory, which not every system does.
+      - name: Leave it to the lock-down to keep a reader out
+        run: sudo sysctl -w kernel.yama.ptrace_scope=0
       - name: Try what a reader gets at, and read documents, in the image
         env:
           SDK_ARTIFACTS: ${{ runner.temp }}/sdk-artifacts

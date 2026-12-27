@@ -8,14 +8,15 @@
 #    packages/rust/bounded-program/examples/locked_down.rs, which tries, and the
 #    tests of packages/rust/pdfium and packages/rust/tesseract, which read
 #    documents.
-# 2. The image is run as the launcher runs it, under its supervisor, with keys
-#    that open nothing and a check of its health each second. Its issuer never
-#    answers, so the Smelter waits, or is started again.
-# 3. In that container, as the image's own user: what tries runs, and reads no
-#    process there. It is run once more as root, to be a service that has a
-#    capability to hand on. Then the tests that read documents do, with the image's own PDFium,
-#    Tesseract and xynolog-pdfium.
-# 4. The container is removed by name when the run ends, however it ends.
+# 2. The image is run as the launcher runs it (scripts/launched-with.sh), under
+#    its supervisor, with keys that open nothing and a check of its health each
+#    second. Its issuer never answers, so the Smelter waits, or is started again.
+# 3. In that container, as the image's own user: what tries runs, and may neither
+#    read a process there nor write in its memory. Then the tests that read
+#    documents do, with the image's own PDFium, Tesseract and xynolog-pdfium.
+# 4. What tries runs once more in a container of its own, which has the
+#    capabilities Docker gives one, as a service that has one to hand on.
+# 5. The containers are removed by name when the run ends, however it ends.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -39,9 +40,10 @@ bash "$ROOT/build-tools/checkout-protocol.sh" "$bundle" "$ROOT/protocol"
 
 cargo="xynolog-locked-down-cargo-$$"
 smelter="xynolog-locked-down-smelter-$$"
+capable="xynolog-locked-down-capable-$$"
 work="$(mktemp -d "${TMPDIR:-/tmp}/xynolog-locked-down.XXXXXX")"
 remove() {
-  docker rm --force "$cargo" "$smelter" >/dev/null 2>&1 || true
+  docker rm --force "$cargo" "$smelter" "$capable" >/dev/null 2>&1 || true
   rm -rf "$work"
 }
 trap remove EXIT
@@ -113,7 +115,8 @@ print(
 PYTHON
 chmod 0644 "$work/smelter.json"
 
-docker run --detach --name "$smelter" --network none --memory 4g --health-interval 1s \
+read -r -a launched_with <<< "$(scripts/launched-with.sh "$RT")"
+docker run --detach --name "$smelter" "${launched_with[@]}" --network none --memory 4g --health-interval 1s \
   --env XYNOLOG_SUPERVISE=1 \
   --env XYNOLOG_OIDC_CLIENT_ID=xynolog-smelter \
   --env XYNOLOG_OIDC_CLIENT_SECRET=opens-nothing \
@@ -127,10 +130,11 @@ docker run --detach --name "$smelter" --network none --memory 4g --health-interv
 docker exec --detach "$smelter" /target/debug/examples/locked_down listens "$port"
 status=0
 docker exec "$smelter" /target/debug/examples/locked_down || status=1
-docker exec --user 0 "$smelter" /target/debug/examples/locked_down has-a-capability || status=1
 for test in "${tests[@]}"; do
   docker exec "$smelter" "$test" || { echo "Failed in the Smelter's image: $test" >&2; status=1; }
 done
+docker run --rm --name "$capable" --network none --user 0 --volume "$cache/target-alpine:/target:ro" \
+  --entrypoint /target/debug/examples/locked_down "$smelter_image" has-a-capability || status=1
 # Whatever was tried, its supervisor is still there.
 [[ "$(docker inspect --format '{{.State.Running}}' "$smelter")" == true ]] || status=1
 if ((status)); then docker logs "$smelter" 2>&1 | tail -n 60 >&2; fi
