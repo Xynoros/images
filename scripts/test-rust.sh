@@ -52,7 +52,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT"
 
-PARTS=(workspace drivers alpine)
+PARTS=(touched alpine)
 if [[ "$*" == --list ]]; then
   printf '%s\n' "${PARTS[@]}"
   exit
@@ -116,6 +116,17 @@ workspace() {
     cargo test --workspace "${excluded[@]}" --all-features --locked --no-fail-fast || status=1
     bash scripts/check-dependency-boundaries.sh || status=1
     exit "$status"' "${alpine_only[@]}"
+}
+
+# Not for merging: the crates the lock-down touches.
+touched() {
+  in_toolchain '
+    status=0
+    cargo fmt --all --check || status=1
+    cargo clippy -p xynolog-bounded-program -p xynolog-pdfium-reader -p xynolog-tesseract -p xynolog-typst -p xynolog-supervisor -p xynolog-worker -p xynolog-smelter --all-targets --locked -- -D warnings || status=1
+    cargo test -p xynolog-bounded-program -p xynolog-pdfium-reader -p xynolog-typst -p xynolog-worker --locked --no-fail-fast || status=1
+    bash scripts/check-dependency-boundaries.sh || status=1
+    exit "$status"'
 }
 
 drivers() {
