@@ -1,7 +1,8 @@
 //! The Smelter's OCR engine: an image read by the `tesseract` program, which
 //! is run once for each image. Each run is held to a time, a memory and an
 //! output (`xynolog-bounded-program`). It is told nothing of the Smelter's
-//! environment, and reads the language data installed with it.
+//! environment, but to work on one thread, and reads the language data
+//! installed with it.
 //!
 //! **How it is asked.** `tesseract stdin stdout --oem 1 --psm 3 -l eng tsv`,
 //! with the image as a PNG on its standard input: the English data, the
@@ -128,11 +129,17 @@ impl TesseractEngine {
     }
 }
 
+/// Has the program work on one thread. It would start four, which wait for one
+/// another without giving their processors up: with fewer processors than four,
+/// or other work on them, that takes longer than one thread does, for the same
+/// words.
+const ON_ONE_THREAD: (&str, &str) = ("OMP_THREAD_LIMIT", "1");
+
 /// The program at `path`, and what each run of it may use.
 fn program(path: PathBuf, turns: Arc<Semaphore>) -> Program {
     Program {
         path,
-        variables: Vec::new(),
+        variables: vec![ON_ONE_THREAD],
         limits: Limits {
             time: PAGE_READ_TIMEOUT,
             memory: LARGEST_MEMORY,

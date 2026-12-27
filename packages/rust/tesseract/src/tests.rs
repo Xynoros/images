@@ -122,6 +122,15 @@ async fn a_program_that_exits_with_a_failure_fails_with_what_it_said() {
 }
 
 #[tokio::test]
+async fn the_program_is_told_to_work_on_one_thread() {
+    let stand_in = StandIn::new("one-thread").await;
+    let says = "echo \"its threads: $OMP_THREAD_LIMIT\" >&2\nexit 3";
+    let engine = stand_in.engine(&format!("{TAKES_ALL}\n{says}"));
+    let why = failure(engine.read(image()).await);
+    assert!(why.ends_with("exited with 3: its threads: 1"), "{why}");
+}
+
+#[tokio::test]
 async fn a_program_that_prints_what_is_no_table_fails_by_its_name() {
     let stand_in = StandIn::new("no-table").await;
     for (what, script) in [

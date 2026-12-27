@@ -13,6 +13,9 @@ no library of Tesseract's, no PDF reader and no network crate.
 
 - **What it asks for** is the English data, the neural engine alone, and a
   table of the words found, each with its box and how sure the program was.
+- **It works on one thread** (`OMP_THREAD_LIMIT`), which its runs are told and
+  nothing else is. With the four it would start, it takes longer wherever it has
+  fewer processors than that to itself, and reads the same words.
 - **An image with nothing legible** is read as nothing. A program that is not
   installed, exits with a failure or prints anything else is `OcrFailed`.
 - **A run has** `PAGE_READ_TIMEOUT` and `LARGEST_MEMORY`. One that uses more,
