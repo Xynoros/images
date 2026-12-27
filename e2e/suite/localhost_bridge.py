@@ -21,6 +21,7 @@ already.
 """
 
 import asyncio
+import errno
 import signal
 import sys
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -92,7 +93,12 @@ async def _carried(source: asyncio.StreamReader, sink: asyncio.StreamWriter) -> 
     while said := await source.read(65536):
         sink.write(said)
         await sink.drain()
-    sink.write_eof()
+    try:
+        sink.write_eof()
+    except OSError as why:
+        # The other has gone already, so nobody is left to tell. This is no ConnectionError to Python.
+        if why.errno != errno.ENOTCONN:
+            raise
 
 
 if __name__ == "__main__":

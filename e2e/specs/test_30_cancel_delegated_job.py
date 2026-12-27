@@ -1,8 +1,9 @@
 """A running job that is cancelled stops, and its delegation ends as cancelled.
 
-A `mark` job stops after the piece it is at, and its worker then cancels it.
-The dispatcher says so on `job:conclude`, which ends the delegation. So one
-call to the model lies between the request and the end.
+A `mark` job stops before its next piece, and its worker then cancels it. The
+dispatcher says so on `job:conclude`, which ends the delegation. The job is
+cancelled at its first report, which comes before its first piece. So the end
+comes at once, or after that piece when the job had got to it.
 
 The job must still be running when it is cancelled, so the document is the
 400 KB of `test_21_large_document`: many pieces, and about eight minutes for
@@ -32,7 +33,7 @@ async def test_a_running_mark_job_is_cancelled_and_its_delegation_ends_as_cancel
 
     async def cancelled_at_its_first_report() -> None:
         async for event in events:
-            # The report says it is running, at the first of many pieces.
+            # The report says it is running, with its many pieces ahead.
             if isinstance(event, JobEventProgress) and not accepted:
                 accepted.append(await client.job.cancel(job_id))
 
