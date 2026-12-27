@@ -344,8 +344,8 @@ impl Archivist {
 
     /// Forward an upload to `path`, streamed and untouched, naming the
     /// principal this gateway verified, with the upload's `Idempotency-Key`
-    /// when it has one; answer what the Archivist does. Its 400, 403, 404, 409
-    /// and 500 come back with its message, and its 422 as `unprocessable`;
+    /// when it has one; answer what the Archivist does. Its 400, 403, 404, 409,
+    /// 412 and 500 come back with its message, and its 422 as `unprocessable`;
     /// anything else is a 503.
     async fn forward(
         &self,
@@ -432,6 +432,7 @@ impl Archivist {
                 | StatusCode::FORBIDDEN
                 | StatusCode::NOT_FOUND
                 | StatusCode::CONFLICT
+                | StatusCode::PRECONDITION_FAILED
                 | StatusCode::INTERNAL_SERVER_ERROR => {
                     return Err(ApiError::new(status, message));
                 }

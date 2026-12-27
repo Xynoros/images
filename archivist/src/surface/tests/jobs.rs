@@ -333,7 +333,7 @@ fn a_log_with_the_job_events_of_xynolog_26_12_is_read_and_another_job_is_done() 
                 "userId": "did:web:kb.example:agents:xynolog-dispatcher",
                 "version": 1,
                 "payload": payload,
-                "id": uuid::Uuid::new_v4(),
+                "id": uuid::Uuid::new_v4().to_string(),
                 "timestamp": "2026-12-20T00:00:00.000Z",
                 "metadata": { "sequenceNumber": first + at },
             });
