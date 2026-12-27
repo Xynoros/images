@@ -43,8 +43,8 @@ async def health_of(domain: str) -> WorkerKnowledgeBaseHealth:
     return served
 
 
-def by_engine(served: WorkerKnowledgeBaseHealth) -> dict[Engine | None, WorkerEngineHealth]:
-    """The vitals of each engine, which is listed once. What reads files for their text has none."""
+def by_engine(served: WorkerKnowledgeBaseHealth) -> dict[Engine, WorkerEngineHealth]:
+    """The vitals of each engine, which is listed once."""
     assert served.engines is not None, "a worker that is working names its engines"
     listed = [(vitals.engine, vitals) for vitals in served.engines if vitals.engine is not None]
     engines = dict(listed)
@@ -83,7 +83,7 @@ async def test_the_answer_is_the_contracts_and_one_real_job_moves_its_engines_vi
     done(await client.mark.delegate(resource_id, HighlightingJobParams(motivation="highlighting", source_language="en")))
 
     # The client hears that the job is complete at about the time the worker writes it down, in no order.
-    async def vitals_now() -> dict[Engine | None, WorkerEngineHealth]:
+    async def vitals_now() -> dict[Engine, WorkerEngineHealth]:
         return by_engine(await health_of(domain))
 
     after = await eventually(
