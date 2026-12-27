@@ -224,7 +224,10 @@ impl<Model: InferenceClient> Generating<'_, Model> {
             job_id: &self.job.record().job_id,
             resource_id: pdf,
         };
-        let content = Content::of(bytes);
+        let content = Content::of(&bytes).await;
+        let content = content.map_err(|error| giving.unwritten(error).to_string())?;
+        // It is in its file from here on.
+        drop(bytes);
         let made_of = content.checksum.clone();
         match giving.text(content, None, &ToItsEnd(&giving)).await {
             Ok(Given::Added(ExtractionOutcome::ExtractedText(extracted))) => Ok(AnchoredText {

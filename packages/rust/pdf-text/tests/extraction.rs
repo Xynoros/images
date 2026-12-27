@@ -10,7 +10,6 @@
 //! engine. What the real reader and the real engine make of a real file is
 //! held by their own tests.
 
-use bytes::Bytes;
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -24,17 +23,18 @@ use xynolog::types::{
 };
 use xynolog_pdf_text::anchoring::anchor_runs;
 use xynolog_pdf_text::extraction::{
-    Extraction, ExtractionFailed, LARGEST_PDF_BYTES, LARGEST_TEXT_WORDS, PdfExtractor, ReadsPdfs,
-    Unready,
+    Extraction, ExtractionFailed, LARGEST_PDF_BYTES, LARGEST_TEXT_CHARACTERS, LARGEST_TEXT_WORDS,
+    PdfExtractor, ReadsPdfs, Unready,
 };
 use xynolog_pdf_text::ocr_engine::{OcrEngine, OcrLine, OcrParagraph, OcrRead, OcrWord, Rect};
+use xynolog_pdf_text::pdf_file::PdfFile;
 use xynolog_pdf_text::pdf_reader::{
     FormField, Matrix, PdfEncrypted, PdfReader, PdfUnreadable, Pixels, Run, Unopened, Unread,
 };
 use xynolog_pdf_text::program::{DocumentTime, Installed, ProgramFailed};
 use xynolog_pdf_text::scripted::{
     ENGINE, LONGEST_RUN, READER, ScriptedDocument, ScriptedImage, ScriptedOcrEngine,
-    ScriptedOpened, ScriptedPage, ScriptedPdfReader, Waiter, installed,
+    ScriptedOpened, ScriptedPage, ScriptedPdfReader, Waiter, installed, pdf_of,
 };
 use xynolog_protocol_data::worker_extraction_cases;
 
@@ -324,6 +324,11 @@ fn sure(confidences: &[f64]) -> OcrRead {
 
 // ── Deriving, and reading what came of it ──────────────────────────────
 
+/// The document a reader was told `CONTENT` is.
+async fn content() -> PdfFile {
+    PdfFile::of(CONTENT).await.expect("the PDF is written")
+}
+
 /// What the document a reader was told `CONTENT` is comes to, for somebody
 /// who waits until it is read.
 async fn read<R: PdfReader, E: OcrEngine>(
@@ -336,10 +341,7 @@ async fn read_for<R: PdfReader, E: OcrEngine>(
     extractor: &PdfExtractor<R, E>,
     waiter: &Waiter,
 ) -> Result<ExtractionOutcome, ExtractionFailed> {
-    match extractor
-        .extract(Bytes::from_static(CONTENT), waiter)
-        .await?
-    {
+    match extractor.extract(content().await, waiter).await? {
         Extraction::Read { outcome, .. } => Ok(outcome),
         Extraction::LeftOff => panic!("somebody waited for the document"),
     }
@@ -1223,11 +1225,15 @@ impl PdfReader for Unopening {
         LONGEST_RUN
     }
 
-    async fn open(&self, content: Bytes, _: Arc<DocumentTime>) -> Result<ScriptedOpened, Unopened> {
+    async fn open(
+        &self,
+        content: &PdfFile,
+        _: Arc<DocumentTime>,
+    ) -> Result<ScriptedOpened, Unopened> {
         self.lengths
             .lock()
             .expect("no test panicked while it held the lengths")
-            .push(content.len());
+            .push(content.length());
         Err(Unopened::Unreadable(PdfUnreadable(
             "this reader opens nothing".to_owned(),
         )))
@@ -1241,7 +1247,7 @@ async fn a_document_at_the_bound_is_handed_to_the_reader_and_one_a_byte_over_is_
     // else.
     let extractor = PdfExtractor::new(Unopening::default(), engine_reading(&[]));
     let of = async |length| {
-        let content = Bytes::from(vec![0; length]);
+        let content = pdf_of(length).expect("a file is made");
         extractor.extract(content, &Waiter::default()).await
     };
     let read = |reason, read_with| {
@@ -1277,6 +1283,10 @@ fn the_largest_pdf_that_is_opened_and_the_longest_text_are_the_tables() {
     assert_eq!(
         usize::try_from(table.largest_text_words).ok(),
         Some(LARGEST_TEXT_WORDS)
+    );
+    assert_eq!(
+        usize::try_from(table.largest_text_characters).ok(),
+        Some(LARGEST_TEXT_CHARACTERS)
     );
 }
 
@@ -1355,11 +1365,11 @@ async fn a_document_is_let_go_of_once_it_is_read_and_once_it_is_declined() {
     );
 }
 
-#[test]
-fn a_derivation_given_up_while_the_engine_reads_lets_the_document_go() {
+#[tokio::test]
+async fn a_derivation_given_up_while_the_engine_reads_lets_the_document_go() {
     let extractor = PdfExtractor::new(reader_of(Ok(scanned(vec![scan(1)]))), Unanswering);
     let waiter = Waiter::default();
-    let mut derivation = Box::pin(extractor.extract(Bytes::from_static(CONTENT), &waiter));
+    let mut derivation = Box::pin(extractor.extract(content().await, &waiter));
     let mut context = Context::from_waker(Waker::noop());
     assert!(derivation.as_mut().poll(&mut context).is_pending());
     assert!(extractor.reader().closed().is_empty());
@@ -1560,9 +1570,7 @@ async fn a_document_nobody_waits_for_any_longer_is_left_off_at_the_next_page() {
         let extractor = PdfExtractor::new(reader_of(Ok(stated.clone())), engine_reading(&[]));
         let waiter = Waiter::until(until);
         assert_eq!(
-            extractor
-                .extract(Bytes::from_static(CONTENT), &waiter)
-                .await,
+            extractor.extract(content().await, &waiter).await,
             Ok(Extraction::LeftOff),
             "after {until} pages"
         );
@@ -1585,9 +1593,7 @@ async fn the_programs_a_document_was_read_with_are_said_beside_the_outcome() {
         ),
     ] {
         let extractor = PdfExtractor::new(reader_of(Ok(stated)), engine_reading(&[]));
-        let read = extractor
-            .extract(Bytes::from_static(CONTENT), &Waiter::default())
-            .await;
+        let read = extractor.extract(content().await, &Waiter::default()).await;
         let Ok(Extraction::Read { read_with, .. }) = read else {
             panic!("the document is read: {read:?}");
         };
@@ -1615,7 +1621,7 @@ impl PdfReader for Asked {
         LONGEST_RUN
     }
 
-    async fn open(&self, _: Bytes, _: Arc<DocumentTime>) -> Result<ScriptedOpened, Unopened> {
+    async fn open(&self, _: &PdfFile, _: Arc<DocumentTime>) -> Result<ScriptedOpened, Unopened> {
         Err(Unopened::Encrypted(PdfEncrypted("no password".to_owned())))
     }
 }
@@ -1654,7 +1660,7 @@ async fn a_program_that_ends_before_it_says_what_it_is_is_asked_once_more() {
         let reader = Asked(Mutex::new(failing.into()));
         let extractor = PdfExtractor::new(reader, engine_reading(&[]));
         let waiter = Waiter::default();
-        let read = extractor.extract(Bytes::from_static(CONTENT), &waiter);
+        let read = extractor.extract(content().await, &waiter);
         assert_eq!(read.await, expected);
         assert_eq!(waiter.ended_early().len(), ended_early);
     }
@@ -1667,7 +1673,7 @@ async fn a_program_that_ends_before_it_says_what_it_is_is_asked_once_more() {
     assert_eq!(extractor.programs().await, Ok(both));
 }
 
-// ── How much is read, and for how long ─────────────────────────────────
+// ── How much is held, how much is read, and for how long ───────────────
 
 /// A page of `words` words.
 fn of_words(words: usize) -> ScriptedPage {
@@ -1690,6 +1696,42 @@ async fn a_text_of_more_words_than_one_may_have_is_declined() {
     over.push(painting(vec![scan(1)]));
     let derived = derive(Ok(document(over)), &[(1, read_of(&["one"]))]).await;
     assert_eq!(derived.outcome, too_large);
+}
+
+#[tokio::test]
+async fn a_text_of_more_characters_than_one_may_have_is_declined_however_few_its_words() {
+    // A character is a code point, and this one is three bytes.
+    let of = |characters| drawing(vec![last_word(&"字".repeat(characters), 72.0, 700.0)]);
+    // A line feed ends each line, and one more each page.
+    let first = LARGEST_TEXT_CHARACTERS - 1_000_000;
+    let whole = vec![of(first), of(1_000_000 - 4)];
+    let outcome = derive(Ok(document(whole)), &[]).await.outcome;
+    let ExtractionOutcome::ExtractedText(read) = outcome else {
+        panic!("a text of the most characters was declined");
+    };
+    assert_eq!(read.text.chars().count(), LARGEST_TEXT_CHARACTERS);
+    assert_eq!(read.items.len(), 2);
+
+    let too_large = declined(ExtractionDeclinedReason::TooLarge);
+    let over = vec![of(first), of(1_000_000 - 3)];
+    assert_eq!(derive(Ok(document(over)), &[]).await.outcome, too_large);
+
+    // A character an engine reads counts as one that is drawn does, and so do the line feeds around it: the one that ends the
+    // line, the two that end the pages, and the one that ends what was read.
+    for (drawn, fits) in [
+        (LARGEST_TEXT_CHARACTERS - 7, true),
+        (LARGEST_TEXT_CHARACTERS - 6, false),
+    ] {
+        let pages = vec![of(drawn), painting(vec![scan(1)])];
+        let derived = derive(Ok(document(pages)), &[(1, read_of(&["one"]))]).await;
+        match derived.outcome {
+            ExtractionOutcome::ExtractedText(read) => {
+                assert_eq!(read.text.chars().count(), LARGEST_TEXT_CHARACTERS);
+                assert!(fits, "a text a character too long was read");
+            }
+            outcome => assert!(!fits && outcome == too_large, "{drawn}: {outcome:?}"),
+        }
+    }
 }
 
 /// What comes of `pages` pages, each a scan of `megapixels` million pixels

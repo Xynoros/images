@@ -18,6 +18,7 @@ use std::time::Duration;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use xynolog_pdf_text::extraction::LARGEST_IMAGE_PIXELS;
+use xynolog_pdf_text::pdf_file::PdfFile;
 use xynolog_pdf_text::pdf_reader::{
     FormField, Matrix, PdfDocument, PdfReader, Pixels, PlacedImage, Run, Unopened, Unread,
 };
@@ -151,7 +152,8 @@ fn reader() -> PdfiumReader {
 
 async fn open(content: Vec<u8>) -> Result<PdfiumDocument, Unopened> {
     let time = Arc::new(DocumentTime::of(Duration::from_secs(600)));
-    reader().open(content.into(), time).await
+    let pdf = PdfFile::of(&content).await.expect("the PDF is written");
+    reader().open(&pdf, time).await
 }
 
 async fn opened(content: Vec<u8>) -> PdfiumDocument {

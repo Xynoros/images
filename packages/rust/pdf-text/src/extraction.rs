@@ -22,9 +22,10 @@
 //!
 //! A document with no text to give is declined, by name: one of more than
 //! `LARGEST_PDF_BYTES` bytes, or whose text has more than
-//! `LARGEST_TEXT_WORDS` words, as `too-large`, one that asks for a password as
-//! `encrypted`, one that does not open as `corrupt`, and one with no text of
-//! its own whose images the engine reads nothing from as `no-text-layer`.
+//! `LARGEST_TEXT_WORDS` words or `LARGEST_TEXT_CHARACTERS` characters, as
+//! `too-large`, one that asks for a password as `encrypted`, one that does not
+//! open as `corrupt`, and one with no text of its own whose images the engine
+//! reads nothing from as `no-text-layer`.
 //!
 //! A program that ends before its answer is whole is asked once more. Where
 //! the reader ends so again, the document has no outcome. Where the engine
@@ -40,11 +41,11 @@ use crate::anchoring::anchor_runs;
 use crate::floats::sum;
 use crate::ocr_engine::{OcrEngine, OcrRead};
 use crate::ocr_text::{assemble, place};
+use crate::pdf_file::PdfFile;
 use crate::pdf_reader::{FormField, PdfDocument, PdfReader, PlacedImage, Unopened, Unread};
 use crate::program::{DocumentTime, Installed, ProgramFailed};
 use crate::tables::{detect_table, render_table};
 use crate::wire;
-use bytes::Bytes;
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
@@ -62,7 +63,7 @@ use xynolog::types::{
 /// one number known before a reader is handed the file, though, and a
 /// document over it is declined by it, before any byte is read. What a page's
 /// images open to is bounded apart, image by image.
-pub const LARGEST_PDF_BYTES: usize = 200 * 1024 * 1024;
+pub const LARGEST_PDF_BYTES: usize = 500 * 1024 * 1024;
 
 /// The largest image that is decoded, in pixels.
 ///
@@ -81,6 +82,10 @@ const LOW_CONFIDENCE: f64 = 60.0;
 /// The most words a text may have: the place of each is held until the text is
 /// whole.
 pub const LARGEST_TEXT_WORDS: usize = 1_500_000;
+
+/// The most characters a text may have, as its offsets count them. A few words
+/// can be as long as a book.
+pub const LARGEST_TEXT_CHARACTERS: usize = 15_000_000;
 
 /// How much longer a document may take for each page it has.
 const TIME_OF_A_PAGE: Duration = Duration::from_secs(10);
@@ -159,11 +164,14 @@ pub struct Unready {
 
 /// What reads PDFs, whichever programs it does so with.
 pub trait ReadsPdfs: Send + Sync {
-    /// The text of the PDF these bytes are, with an item for each word of it;
-    /// or the name it is declined by.
+    /// What the program that opens a PDF is called.
+    fn reader(&self) -> &'static str;
+
+    /// The text of the PDF, with an item for each word of it; or the name it
+    /// is declined by.
     fn extract<'a>(
         &'a self,
-        content: Bytes,
+        content: PdfFile,
         awaiting: &'a dyn Awaiting,
     ) -> BoxFuture<'a, Result<Extraction, ExtractionFailed>>;
 
@@ -418,9 +426,9 @@ enum Seen {
     EndedOn(String),
 }
 
-/// Refuses a text of more words than one may have.
-fn within_words(words: usize) -> Result<(), Stopped> {
-    if words > LARGEST_TEXT_WORDS {
+/// Refuses a text of more words, or more characters, than one may have.
+fn within_a_text(words: usize, characters: usize) -> Result<(), Stopped> {
+    if words > LARGEST_TEXT_WORDS || characters > LARGEST_TEXT_CHARACTERS {
         return Err(Stopped::Declined(ExtractionDeclinedReason::TooLarge));
     }
     Ok(())
@@ -434,6 +442,10 @@ pub struct PdfExtractor<R, E> {
 }
 
 impl<R: PdfReader, E: OcrEngine> ReadsPdfs for PdfExtractor<R, E> {
+    fn reader(&self) -> &'static str {
+        self.reader.name()
+    }
+
     /// A document over `LARGEST_PDF_BYTES` is declined before the reader is
     /// handed it. A document that opened and has a part its reader cannot
     /// read is declined as `corrupt`, as bytes that do not open are. A
@@ -441,13 +453,13 @@ impl<R: PdfReader, E: OcrEngine> ReadsPdfs for PdfExtractor<R, E> {
     /// when it is dropped.
     fn extract<'a>(
         &'a self,
-        content: Bytes,
+        content: PdfFile,
         awaiting: &'a dyn Awaiting,
     ) -> BoxFuture<'a, Result<Extraction, ExtractionFailed>> {
         Box::pin(async move {
             let declined =
                 |reason| ExtractionOutcome::ExtractionDeclined(ExtractionDeclined::new(reason));
-            if content.len() > LARGEST_PDF_BYTES {
+            if content.length() > LARGEST_PDF_BYTES {
                 return Ok(Extraction::Read {
                     outcome: declined(ExtractionDeclinedReason::TooLarge),
                     read_with: Vec::new(),
@@ -502,7 +514,7 @@ impl<R: PdfReader, E: OcrEngine> PdfExtractor<R, E> {
 
     async fn read(
         &self,
-        content: Bytes,
+        content: PdfFile,
         awaiting: &dyn Awaiting,
         by_engine: &mut bool,
     ) -> Result<ExtractionOutcome, Stopped> {
@@ -514,8 +526,8 @@ impl<R: PdfReader, E: OcrEngine> PdfExtractor<R, E> {
         let time = Arc::new(DocumentTime::of(longest_run * 2 + TIME_OF_A_PAGE));
         let document = {
             let open = || {
-                let (content, time) = (content.clone(), time.clone());
-                async {
+                let (content, time) = (&content, time.clone());
+                async move {
                     let opened = self.reader.open(content, time).await;
                     Ok(match opened {
                         Ok(document) => Ok(document),
@@ -528,8 +540,6 @@ impl<R: PdfReader, E: OcrEngine> PdfExtractor<R, E> {
             let opened = self.asked(1, awaiting, open).await?;
             opened.map_err(Stopped::Declined)?
         };
-        // The reader has the document, in a file of its own.
-        drop(content);
         let pages = u32::try_from(document.page_count()).unwrap_or(u32::MAX);
         time.add(TIME_OF_A_PAGE.saturating_mul(pages.saturating_sub(1)));
         let mut reading = Reading {
@@ -587,7 +597,7 @@ impl<R: PdfReader, E: OcrEngine> PdfExtractor<R, E> {
         // Its form, if it has one, is not asked for: a form's values add to a
         // document's text, and are none of their own.
         if without_text.len() == layer.pages.len() {
-            let scanned = self.recovered(reading, &without_text, 0).await?;
+            let scanned = self.recovered(reading, &without_text, (0, 0)).await?;
             if scanned.text.is_empty() {
                 return Err(match scanned.ended_on {
                     Some(why) => Stopped::Failed(ExtractionFailed::EndedAgain {
@@ -612,14 +622,15 @@ impl<R: PdfReader, E: OcrEngine> PdfExtractor<R, E> {
             .asked(pages, reading.awaiting, || document.form_fields())
             .await?;
         let shaped = shaped(&layer, &filled(fields));
-        within_words(shaped.items.len())?;
+        let characters = Offsets::of(&shaped.text).len();
+        within_a_text(shaped.items.len(), characters)?;
         if without_text.is_empty() {
             return Ok(ExtractionOutcome::ExtractedText(shaped));
         }
 
-        let recovered = self
-            .recovered(reading, &without_text, shaped.items.len())
-            .await?;
+        // A line feed ends what the engine read, and is a character of the text too.
+        let before = (shaped.items.len(), characters + 1);
+        let recovered = self.recovered(reading, &without_text, before).await?;
         let read_from: HashSet<u64> = recovered.items.iter().map(|item| item.page).collect();
         let unread: Vec<u64> = without_text
             .into_iter()
@@ -640,9 +651,13 @@ impl<R: PdfReader, E: OcrEngine> PdfExtractor<R, E> {
         // What the engine read follows the document's own text, and is not put
         // between its pages: the items of the pages that have text keep their
         // offsets, and the engine's words are moved past them.
-        let past = Offsets::of(&shaped.text).len();
         let mut items = shaped.items;
-        items.extend(recovered.items.iter().map(|item| moved(item, 0, past)));
+        items.extend(
+            recovered
+                .items
+                .iter()
+                .map(|item| moved(item, 0, characters)),
+        );
         Ok(ExtractionOutcome::ExtractedText(ExtractedText {
             pdf_class,
             ocr_confidence: summary(&recovered.confidences),
@@ -675,11 +690,11 @@ impl<R: PdfReader, E: OcrEngine> PdfExtractor<R, E> {
                 .await?;
             let anchored = anchor_runs(&runs, number);
             words += anchored.items.len();
-            within_words(words)?;
             let start = length;
+            length += Offsets::of(&anchored.text).len() + 1;
+            within_a_text(words, length)?;
             text.push_str(&anchored.text);
             text.push('\n');
-            length += Offsets::of(&anchored.text).len() + 1;
             if !anchored.items.is_empty() {
                 reading.page_is_read();
             }
@@ -698,7 +713,8 @@ impl<R: PdfReader, E: OcrEngine> PdfExtractor<R, E> {
     }
 
     /// What the engine reads of the images some pages paint: the text, with
-    /// each word placed on its page. The document has `words` words already.
+    /// each word placed on its page. The document has so many words, and
+    /// characters, before it.
     ///
     /// The engine is asked once for each image, and an image's pixels are let
     /// go of before the next one is decoded. An image over the pixel budget is
@@ -709,7 +725,7 @@ impl<R: PdfReader, E: OcrEngine> PdfExtractor<R, E> {
         &self,
         reading: &mut Reading<'_, R::Document>,
         pages: &[u64],
-        words: usize,
+        (words_before, characters_before): (usize, usize),
     ) -> Result<Recovered, Stopped> {
         let document = reading.document;
         let mut text = String::new();
@@ -755,9 +771,9 @@ impl<R: PdfReader, E: OcrEngine> PdfExtractor<R, E> {
                     page,
                     length,
                 ));
-                within_words(words + items.len())?;
-                confidences.extend(found.words.iter().map(|word| word.confidence));
                 length += Offsets::of(&found.text).len();
+                within_a_text(words_before + items.len(), characters_before + length)?;
+                confidences.extend(found.words.iter().map(|word| word.confidence));
                 text.push_str(&found.text);
                 last = Some(page);
             }

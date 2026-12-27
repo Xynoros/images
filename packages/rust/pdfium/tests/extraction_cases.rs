@@ -22,6 +22,7 @@ use xynolog::types::{
     ExtractedText, ExtractionDeclinedReason, ExtractionMethod, ExtractionOutcome, PdfClass,
 };
 use xynolog_pdf_text::extraction::{Extraction, PdfExtractor, ReadsPdfs};
+use xynolog_pdf_text::pdf_file::PdfFile;
 use xynolog_pdf_text::scripted::Waiter;
 use xynolog_pdfium_reader::PdfiumReader;
 use xynolog_protocol_data::{
@@ -68,7 +69,10 @@ async fn derived(document: Vec<u8>) -> ExtractionOutcome {
     );
     let extractor = PdfExtractor::new(reader, engine);
     let waiter = Waiter::default();
-    let read = tokio::time::timeout(WITHIN, extractor.extract(document.into(), &waiter))
+    let pdf = PdfFile::of(&document)
+        .await
+        .expect("the document is written");
+    let read = tokio::time::timeout(WITHIN, extractor.extract(pdf, &waiter))
         .await
         .unwrap_or_else(|_| panic!("the document was not derived within {WITHIN:?}"))
         .expect("neither the reader nor the engine fails");

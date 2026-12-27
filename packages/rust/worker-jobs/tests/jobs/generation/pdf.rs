@@ -10,6 +10,7 @@ use tokio::sync::Semaphore;
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 use xynolog::testing::ContentCall;
+use xynolog::timing::MAX_GENERATED_BYTES_COUNT;
 use xynolog::types::{JobId, SupportedMediaType};
 use xynolog_logging::testing::{logged_by, logging};
 use xynolog_pdf_text::scripted::{READER, ScriptedTexts};
@@ -19,8 +20,7 @@ use xynolog_worker_jobs::generation::prompt::{Repair, generation_prompt};
 
 use super::compiler::{Compiler, landing_of, pdf_of, refusal_of};
 use super::made::{
-    DoesYieldJobs, NEW, budget, complete, counted, creating, generating, over_budget, params_of,
-    pdf_job,
+    DoesYieldJobs, NEW, complete, counted, creating, generating, over_budget, params_of, pdf_job,
 };
 use super::writer::Writer;
 use xynolog_worker_jobs::testing::{JOB, Rig, SOURCE};
@@ -480,7 +480,7 @@ fn a_claim_the_compiler_gives_no_point_for_is_dropped_saying_so_and_the_others_a
 async fn a_pdf_over_the_budget_is_refused_before_anything_says_it_is_being_created() {
     let rig = Rig::for_a_job();
     let compiler = Compiler::recording();
-    compiler.weighs(0, budget() + 1);
+    compiler.weighs(0, MAX_GENERATED_BYTES_COUNT + 1);
     let made = rig
         .compiled(
             pdf_job(json!({})),
@@ -498,7 +498,7 @@ async fn a_pdf_over_the_budget_is_refused_before_anything_says_it_is_being_creat
 async fn a_pdf_that_weighs_the_whole_budget_is_uploaded() {
     let rig = Rig::for_a_job();
     let compiler = Compiler::recording();
-    compiler.weighs(0, budget());
+    compiler.weighs(0, MAX_GENERATED_BYTES_COUNT);
     rig.compiled(
         pdf_job(json!({})),
         &Writer::writing(&["= Title"]),
@@ -506,7 +506,7 @@ async fn a_pdf_that_weighs_the_whole_budget_is_uploaded() {
     )
     .await
     .result();
-    assert_eq!(rig.uploaded().1.len(), budget());
+    assert_eq!(rig.uploaded().1.len(), MAX_GENERATED_BYTES_COUNT);
 }
 
 #[tokio::test]
@@ -514,7 +514,7 @@ async fn the_budget_is_held_to_the_pdf_that_is_made_which_is_the_marked_one() {
     for (heavy, refused) in [(0, false), (1, true)] {
         let rig = Rig::for_a_job();
         let compiler = Compiler::recording();
-        compiler.weighs(heavy, budget() + 1);
+        compiler.weighs(heavy, MAX_GENERATED_BYTES_COUNT + 1);
         let made = rig
             .compiled(
                 pdf_job(json!({ "cite": true })),

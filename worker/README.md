@@ -58,6 +58,10 @@ A PDF is somebody else's file, and may crash what opens it, or have it run witho
   takes longer fails its job.
 - **A job that failed so is tried once more at most**, from the first page.
 - **One such program is under way at a time**, whichever engine or knowledge base it is for.
+- **A PDF is on the disk while it is read, and not in memory.** It is written, as it comes, to a
+  file with no name in the directory for temporary files, `/tmp` in the image, and is gone once
+  the job is done with it, or the worker ends. So that directory has to be on a disk with 500 MiB
+  free for each knowledge base, and not in memory, as a `tmpfs` is.
 
 ## What it talks to
 

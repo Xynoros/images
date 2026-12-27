@@ -22,6 +22,7 @@ Helvetica, a standard font that needs no font file, and every page is US Letter 
     scanned-jpeg.pdf    a page that is one small grey JPEG image (`/DCTDecode`)
     scanned-placed.pdf  the image of bars drawn smaller and away from the page's corner, by the matrix [300 0 0 400 100 200]
     shared-image.pdf    two pages that paint one image object
+    long-text.pdf       160 pages of a hundred thousand letters each, which all draw the one stream: more characters than a text may have
     encrypted.pdf       a page of text behind the standard security handler (RC4, 40 bits): it asks for a password
 
 legible-scan.pdf, in the same directory, is not made here: its pixels are words, and words need a typeface.
@@ -380,6 +381,18 @@ def _shared_image() -> bytes:
     return document.written()
 
 
+def _long_text() -> bytes:
+    document = _Document()
+    font = document.font()
+    # The letters are one word, and so small that they fit across the page.
+    letters = "\n".join([f"({'a' * 10_000}) Tj"] * 10)
+    drawn = f"BT\n/F1 0.01 Tf\n28 720 Td\n{letters}\nET"
+    contents = document.add(_stream(_deflated(drawn.encode("ascii")), "/Filter /FlateDecode "))
+    for _ in range(160):
+        document.page(document.reserve(), f"/Font << /F1 {font} 0 R >>", contents)
+    return document.written()
+
+
 def _encrypted() -> bytes:
     identifier = hashlib.md5(b"encrypted.pdf").digest()
     owner = _rc4(hashlib.md5(_padded(_OWNER_PASSWORD)).digest()[:5], _padded(_USER_PASSWORD))
@@ -411,6 +424,7 @@ _FIXTURES: Final[dict[str, Callable[[], bytes]]] = {
     "scanned-jpeg.pdf": _scanned_jpeg,
     "scanned-placed.pdf": _scanned_placed,
     "shared-image.pdf": _shared_image,
+    "long-text.pdf": _long_text,
     "encrypted.pdf": _encrypted,
 }
 

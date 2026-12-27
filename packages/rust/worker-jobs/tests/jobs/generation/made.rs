@@ -1,17 +1,15 @@
 //! A `yield` job done on the rig, what it uploaded and what it left.
 
-use std::path::Path;
-
 use serde_json::{Value, json};
 use xynolog::claims::{Claims, HeldJob, HeldYieldJob};
 use xynolog::testing::ContentCall;
+use xynolog::timing::MAX_GENERATED_BYTES_COUNT;
 use xynolog::types::{
     ExtractionDeclined, ExtractionDeclinedReason, ExtractionOutcome, GenerationJobParams,
     PutBinaryRequest, YieldJobParams, YieldJobResult,
 };
 use xynolog_pdf_text::extraction::ReadsPdfs;
 use xynolog_pdf_text::scripted::ScriptedTexts;
-use xynolog_protocol_data::worker_extraction_cases;
 use xynolog_worker_jobs::failure::WorkError;
 use xynolog_worker_jobs::generation::generate;
 use xynolog_worker_jobs::work::{AtWork, Ended};
@@ -23,20 +21,11 @@ use xynolog_worker_jobs::testing::{Rig, SOURCE, instrument, report, sent_between
 /// The id the gateway's double gives the first resource uploaded to it.
 pub const NEW: &str = "test-content-1";
 
-/// What a generation may weigh, in bytes: the largest PDF that is read, as
-/// Protocol's `specs/src/worker/extraction-cases.json` states it.
-pub fn budget() -> usize {
-    let protocol = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../protocol");
-    let cases = worker_extraction_cases(&protocol).expect("the table is read as its type");
-    usize::try_from(cases.largest_pdf_bytes).expect("a size")
-}
-
 /// What is said of one that weighs a byte more.
 pub fn over_budget() -> String {
-    let budget = budget();
+    let over = MAX_GENERATED_BYTES_COUNT + 1;
     format!(
-        "Generated artifact exceeds the output byte budget: {} bytes > {budget}. Refusing a runaway generation.",
-        budget + 1
+        "Generated artifact exceeds the output byte budget: {over} bytes > {MAX_GENERATED_BYTES_COUNT}. Refusing a runaway generation."
     )
 }
 

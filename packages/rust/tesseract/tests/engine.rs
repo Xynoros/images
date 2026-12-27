@@ -11,6 +11,7 @@ use std::time::Duration;
 use tokio::sync::Semaphore;
 use xynolog_pdf_text::extraction::LARGEST_IMAGE_PIXELS;
 use xynolog_pdf_text::ocr_engine::{OcrEngine, OcrRead};
+use xynolog_pdf_text::pdf_file::PdfFile;
 use xynolog_pdf_text::pdf_reader::{PdfDocument, PdfReader, Pixels};
 use xynolog_pdf_text::program::DocumentTime;
 use xynolog_pdfium_reader::PdfiumReader;
@@ -31,7 +32,8 @@ async fn legible() -> Pixels {
         PathBuf::from("/usr/local/bin/xynolog-pdfium"),
         Arc::new(Semaphore::new(1)),
     );
-    let Ok(document) = reader.open(content.into(), ample()).await else {
+    let pdf = PdfFile::of(&content).await.expect("the scan is written");
+    let Ok(document) = reader.open(&pdf, ample()).await else {
         panic!("{} does not open", scan.display());
     };
     let placed = document

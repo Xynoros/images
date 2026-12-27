@@ -35,13 +35,18 @@ pub enum Question {
 /// to read a page of it. So a run answers for as many pages as it comes to.
 pub const READS_ON_FOR: Duration = Duration::from_secs(5);
 
-/// How many words, or widgets, end a run's reading on: some five megabytes of
-/// them.
+/// How many words, or widgets, end a run's reading on. Their places are some
+/// five megabytes.
 pub const READS_ON_UNTIL: usize = 100_000;
+
+/// How many bytes of text end a run's reading on, however few words it is: a
+/// document of long words is then counted page by page, and is not a run that
+/// answered with too much.
+pub const READS_ON_UNTIL_BYTES: usize = 16 * 1024 * 1024;
 
 /// The most bytes the program may answer with where it is asked for no
 /// pixels: a page's words and those of the pages before it, which are fewer
-/// than [`READS_ON_UNTIL`].
+/// than [`READS_ON_UNTIL`] and [`READS_ON_UNTIL_BYTES`].
 const LARGEST_WORDS: u64 = 64 * 1024 * 1024;
 
 /// The most bytes the program may answer with of one document's words and

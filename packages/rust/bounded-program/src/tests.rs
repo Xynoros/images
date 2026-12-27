@@ -6,7 +6,6 @@ use super::*;
 use std::collections::BTreeSet;
 use std::io::Read;
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::ExitStatusExt;
 use tokio::sync::oneshot;
 use tokio::time::sleep;
@@ -119,11 +118,11 @@ async fn a_run_reads_an_input_larger_than_a_pipe_holds_while_it_prints_as_much()
 }
 
 #[tokio::test]
-async fn a_file_with_no_name_is_handed_to_one_run_after_another() {
-    let file = unnamed(b"what it holds")
-        .await
-        .expect("the file is written");
-    assert_eq!(file.metadata().expect("the file is there").nlink(), 0);
+async fn an_open_file_is_handed_to_one_run_after_another() {
+    let path = std::env::temp_dir().join(format!("handed-over-{}", Uuid::new_v4()));
+    std::fs::write(&path, b"what it holds").expect("the file is written");
+    let file = File::open(&path).expect("the file opens");
+    std::fs::remove_file(&path).expect("the file's name is taken from it");
     for _ in 0..2 {
         let answered = shell(AMPLE)
             .turn()

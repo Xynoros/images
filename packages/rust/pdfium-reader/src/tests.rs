@@ -87,7 +87,8 @@ impl Drop for StandIn {
 /// Opens a document, with time enough for whatever a test runs.
 async fn open(reader: &PdfiumReader, content: &[u8]) -> Result<PdfiumDocument, Unopened> {
     let time = Arc::new(DocumentTime::of(Duration::from_secs(600)));
-    reader.open(Bytes::copy_from_slice(content), time).await
+    let pdf = PdfFile::of(content).await.expect("the PDF is written");
+    reader.open(&pdf, time).await
 }
 
 fn run(text: &str) -> Run {

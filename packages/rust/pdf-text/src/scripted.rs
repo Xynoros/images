@@ -9,13 +9,15 @@
 
 use crate::extraction::{Awaiting, Extraction, ExtractionFailed, ReadsPdfs, Unready};
 use crate::ocr_engine::{OcrEngine, OcrRead};
+use crate::pdf_file::PdfFile;
 use crate::pdf_reader::{
     FormField, Matrix, PdfDocument, PdfReader, PdfUnreadable, Pixels, PlacedImage, Run, Unopened,
     Unread,
 };
 use crate::program::{DocumentTime, Installed, ProgramFailed};
-use bytes::Bytes;
 use std::collections::{HashMap, VecDeque};
+use std::fs::File;
+use std::os::unix::fs::FileExt;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use xynolog::transport::BoxFuture;
@@ -34,6 +36,24 @@ pub fn installed(name: &'static str) -> Installed {
         name,
         version: "1.0".to_owned(),
     }
+}
+
+/// A PDF of `length` bytes, none of which are written: for what goes by how
+/// many there are, and reads none.
+pub fn pdf_of(length: usize) -> std::io::Result<PdfFile> {
+    let path = std::env::temp_dir().join(format!("pdf-of-{}", uuid::Uuid::new_v4()));
+    let file = File::create_new(&path)?;
+    std::fs::remove_file(&path)?;
+    file.set_len(length as u64)?;
+    Ok(PdfFile { file, length })
+}
+
+/// The bytes of a PDF, read without moving where a program would read on.
+fn bytes_of(pdf: &PdfFile) -> Vec<u8> {
+    let mut bytes = vec![0; pdf.length];
+    let read = pdf.file.read_exact_at(&mut bytes, 0);
+    read.expect("a PDF's file has all of it");
+    bytes
 }
 
 /// An image a scripted page paints. `pixels` is what it decodes to, and `None`
@@ -223,13 +243,18 @@ impl PdfReader for ScriptedPdfReader {
         LONGEST_RUN
     }
 
-    async fn open(&self, content: Bytes, _: Arc<DocumentTime>) -> Result<ScriptedOpened, Unopened> {
+    async fn open(
+        &self,
+        content: &PdfFile,
+        _: Arc<DocumentTime>,
+    ) -> Result<ScriptedOpened, Unopened> {
+        let content = bytes_of(content);
         {
             let mut asked = held(&self.asked);
-            asked.opened.push(content.to_vec());
+            asked.opened.push(content.clone());
             asked.answers().map_err(Unopened::Failed)?;
         }
-        match self.documents.get(content.as_ref()).cloned() {
+        match self.documents.get(&content).cloned() {
             None => Err(Unopened::Unreadable(PdfUnreadable(
                 "bytes no test said anything of".to_owned(),
             ))),
@@ -312,7 +337,7 @@ pub struct ScriptedTexts {
     outcomes: Mutex<VecDeque<Result<Extraction, ExtractionFailed>>>,
     /// How long it takes over a PDF.
     takes: Duration,
-    handed: Mutex<Vec<Bytes>>,
+    handed: Mutex<Vec<PdfFile>>,
     unready: Option<Unready>,
 }
 
@@ -351,15 +376,24 @@ impl ScriptedTexts {
     }
 
     /// The bytes of each PDF it was handed, in order.
-    pub fn handed(&self) -> Vec<Bytes> {
-        held(&self.handed).clone()
+    pub fn handed(&self) -> Vec<Vec<u8>> {
+        held(&self.handed).iter().map(bytes_of).collect()
+    }
+
+    /// How many bytes each PDF it was handed is, in order.
+    pub fn lengths(&self) -> Vec<usize> {
+        held(&self.handed).iter().map(PdfFile::length).collect()
     }
 }
 
 impl ReadsPdfs for ScriptedTexts {
+    fn reader(&self) -> &'static str {
+        READER
+    }
+
     fn extract<'a>(
         &'a self,
-        content: Bytes,
+        content: PdfFile,
         _: &'a dyn Awaiting,
     ) -> BoxFuture<'a, Result<Extraction, ExtractionFailed>> {
         Box::pin(async move {
