@@ -362,7 +362,10 @@ impl Log {
         fetched: Fetched,
     ) -> Result<Stream, RecordError> {
         let Some(files) = fetched? else {
-            return self.read(stream);
+            crate::memory::said("before the stream is read");
+            let read = self.read(stream);
+            crate::memory::said("the events are read");
+            return read;
         };
         let mut read = Stream {
             events: Vec::new(),

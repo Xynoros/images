@@ -527,7 +527,11 @@ impl Views {
         found: Found,
     ) -> Result<PathBuf, RecordError> {
         let path = self.path(resource_id)?;
-        write_if_changed(&path, &indented(view), found)?;
+        let text = indented(view);
+        if text.len() > 1_000_000 {
+            crate::memory::said("the view's text is made");
+        }
+        write_if_changed(&path, &text, found)?;
         Ok(path)
     }
 

@@ -291,7 +291,14 @@ impl Record {
         let Some(view) = view::build(id, events) else {
             return Ok(None);
         };
+        let large = events.len() > 1000;
+        if large {
+            crate::memory::said("the view is built");
+        }
         let path = views.save_if_changed(id, &view, found)?;
+        if large {
+            crate::memory::said("the view is compared or written, and its text let go");
+        }
         held.extend(places_of(id, &view));
         gathering.add(id, &view);
         Ok(Some(path))

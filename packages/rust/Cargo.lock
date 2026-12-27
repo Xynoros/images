@@ -3301,6 +3301,7 @@ dependencies = [
  "ring",
  "serde-saphyr",
  "serde_json",
+ "tikv-jemalloc-ctl",
  "unicode-normalization",
  "uuid",
  "xynolog",
