@@ -33,8 +33,9 @@
 #    image cli's script for it prints, at the commit the cli submodule pins,
 #    run as the launcher runs it, in the memory the launcher's row for it
 #    gives it. A Neo4j's default database is the one the harness prints for
-#    the suites. Then each suite, in its test image, on that network, once
-#    each store it needs answers that it is ready. The stores and the network
+#    the suites. Then each suite, in its test image, started as the launcher
+#    starts a service's (launched-with.sh), on that network, once each store
+#    it needs answers that it is ready. The stores and the network
 #    are removed when the run ends.
 set -euo pipefail
 
@@ -209,6 +210,8 @@ remove() {
 trap remove EXIT
 docker network create "$network" >/dev/null
 
+read -r -a launched_with <<< "$(scripts/launched-with.sh docker)"
+
 needed=" $(for suite in "${suites[@]}"; do stores "$suite"; done | sort -u | paste -sd ' ' -) "
 if [[ "$needed" == *" qdrant "* ]]; then
   qdrant_image="$(ci_image copy qdrant)"
@@ -224,7 +227,7 @@ if [[ "$needed" == *" neo4j "* ]]; then
   # The database the suites keep their graph in, which their Neo4j must
   # already hold: the harness prints it, from Protocol's tables, and every
   # test image holds the same harness.
-  database="$(docker run --rm "$(test_image "${suites[0]}")" xynolog-conformance suite-database)"
+  database="$(docker run --rm "${launched_with[@]}" "$(test_image "${suites[0]}")" xynolog-conformance suite-database)"
   echo "Neo4j: $neo4j_image, in $neo4j_memory, its default database $database"
   NEO4J_AUTH="neo4j/$key" docker run --detach --name "$neo4j" --network "$network" --memory "$neo4j_memory" \
     --env NEO4J_ACCEPT_LICENSE_AGREEMENT=yes --env NEO4J_AUTH \
@@ -255,7 +258,7 @@ ready() {
         --post-data '{"statement":"RETURN 1"}' "http://$neo4j:7474/db/$database/query/v2")
       ;;
   esac
-  docker run --rm --network "$network" "$(test_image "$suite")" sh -euc '
+  docker run --rm "${launched_with[@]}" --network "$network" "$(test_image "$suite")" sh -euc '
     holds="$2"
     deadline=$(($(date +%s) + $1))
     shift 2
@@ -283,7 +286,7 @@ run() {
       neo4j) environment+=(--env "NEO4J_HOST=$neo4j" --env "NEO4J_PASSWORD=$key") ;;
     esac
   done
-  docker run --rm --network "$network" ${environment[@]+"${environment[@]}"} "$(test_image "$suite")" \
+  docker run --rm "${launched_with[@]}" --network "$network" ${environment[@]+"${environment[@]}"} "$(test_image "$suite")" \
     xynolog-conformance "$(harness_suite "$suite")" --implementations /opt/xynolog/service-suites/implementations.json
 }
 
