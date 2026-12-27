@@ -32,6 +32,7 @@ def main():
     asked.add_argument("--annotations", type=int, default=50_000)
     asked.add_argument("--runs", type=int, default=8)
     asked.add_argument("--requests", type=int, default=30)
+    asked.add_argument("--gap", type=float, default=0.2, help="seconds from an answer to the next request")
     asked.add_argument("--port", type=int, default=24103)
     args = asked.parse_args()
     builds = [named.split("=", 1) for named in args.archivist]
@@ -84,7 +85,7 @@ def main():
                 for number, (_, resource, ask) in enumerate(itertools.islice(asks, args.requests)):
                     ask(resource, number)
                     row["answered"] += 1
-                    time.sleep(0.2)
+                    time.sleep(args.gap)
                 row["ended"] = None
 
             try:

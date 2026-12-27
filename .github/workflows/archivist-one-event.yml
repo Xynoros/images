@@ -5,7 +5,7 @@ name: The Archivist's requests, one event at a time, measured
 
 on:
   push:
-    branches: [2026-12-26-one_event_2gb_measured]
+    branches: [2026-12-26-one_event_requests_measured]
 
 permissions:
   contents: read
@@ -17,7 +17,7 @@ env:
   BUILT_BY: 52049232847
 
 concurrency:
-  group: archivist-one-event-2gb
+  group: archivist-one-event-requests
   cancel-in-progress: true
 
 jobs:
@@ -29,12 +29,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: requests, given 2 GB
+          - name: requests with no pause between them, given 2 GB
             after: 0 100 1000
-            asks: killed.py --runs 8
-          - name: what giving memory back sooner costs
-            after: 10000 0 100 1000
-            asks: cost.py --runs 4
+            asks: killed.py --runs 8 --gap 0
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/download-artifact@v8
