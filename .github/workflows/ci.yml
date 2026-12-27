@@ -65,3 +65,58 @@ jobs:
             | sed -E 's/.*comm="([^"]*)".* sig=([0-9]+) .*syscall=([0-9]+) .*/RESULT \1 sig=\2 syscall=\3/' \
             | sort | uniq -c | sort -rn | head -60
           exit "$status"
+
+  # Not for merging: how a container has to be started for tini and the shell
+  # of its health check to be hidden.
+  starts:
+    name: What Docker starts, and who can read it (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: read
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          submodules: recursive
+      - uses: ./.github/actions/sign-in-to-ghcr
+      - run: scripts/try-starts.sh
+
+  # Not for merging: the whole image test, in a container that is started with
+  # no capability at all.
+  dropped:
+    name: The image test, started with no capability (${{ matrix.runner }})
+    needs: sdk
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: read
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          submodules: recursive
+      - uses: ./.github/actions/sign-in-to-ghcr
+      - uses: actions/download-artifact@v8
+        with:
+          name: sdk-artifacts
+          path: ${{ runner.temp }}/sdk-artifacts
+      - uses: ./.github/actions/set-up-buildx
+      - uses: crazy-max/ghaction-github-runtime@v4.1.0
+      - env:
+          SDK_ARTIFACTS: ${{ runner.temp }}/sdk-artifacts
+        run: make smelter
+      - env:
+          SDK_ARTIFACTS: ${{ runner.temp }}/sdk-artifacts
+        run: |
+          sed -i 's/--name "$smelter" --network none/--name "$smelter" --cap-drop ALL --network none/; / has-a-capability || status=1$/d' scripts/test-locked-down.sh
+          grep -n 'cap-drop' scripts/test-locked-down.sh
+          make test-locked-down
