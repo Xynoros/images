@@ -1,9 +1,8 @@
 /**
  * Harness-only. Forwards the e2e container's localhost ports to the host
- * bridge so BOTH Node (globalSetup's seed) and Chromium can use
- * `http://localhost:*`. Chromium then gets a real secure context — which
- * PKCE in the browser requires — and the KB the tests register is the
- * same origin the launcher advertises, so the app sees one KB, not two.
+ * bridge, so that the suite reaches the gateway and the worker's health at
+ * `http://localhost:*`. A sign-in goes to the issuer the gateway names, which
+ * is on the bridge address already.
  *
  * Each port goes to where a container dials it under Apple container. The
  * gateway listens for a person on the Mac's loopback, which no container
