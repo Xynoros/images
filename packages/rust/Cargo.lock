@@ -3372,7 +3372,6 @@ dependencies = [
 name = "xynolog-dispatcher"
 version = "0.0.0"
 dependencies = [
- "futures",
  "opentelemetry",
  "reqwest",
  "rustls",
@@ -3396,6 +3395,7 @@ dependencies = [
 name = "xynolog-dispatcher-handlers"
 version = "0.0.0"
 dependencies = [
+ "futures",
  "jiff",
  "serde",
  "serde_json",
