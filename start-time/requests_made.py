@@ -4,6 +4,7 @@ import base64
 import hashlib
 import http.client
 import json
+import queue
 import subprocess
 import threading
 import time
@@ -71,12 +72,12 @@ def upload(connection, token, name, key, bytes_of_it=2_000):
     return resource
 
 
-def over_the_bus(channel, payload):
+def over_the_bus(channel, payload, timeout=600):
     """The reply to one request, with nothing else asked meanwhile."""
     correlation = f"{time.monotonic_ns()}"
     StandIn.ask(channel, payload, correlation)
     while True:
-        _, reply, _ = StandIn.replies.get(timeout=600)
+        _, reply, _ = StandIn.replies.get(timeout=timeout)
         if reply["correlationId"] == correlation:
             if reply["channel"].endswith("-failed"):
                 raise SystemExit(f"{channel} was refused: {json.dumps(reply)[:500]}")
@@ -104,8 +105,8 @@ def annotation(resource, name):
     }
 
 
-def batch(resource, job, names):
-    return over_the_bus("mark:commit", {**WORKER, "resourceId": resource, "jobId": job, "annotations": [annotation(resource, name) for name in names]})
+def batch(resource, job, names, timeout=600):
+    return over_the_bus("mark:commit", {**WORKER, "resourceId": resource, "jobId": job, "annotations": [annotation(resource, name) for name in names]}, timeout)
 
 
 def process_of(program):

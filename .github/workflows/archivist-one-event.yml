@@ -31,12 +31,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: requests of one long history
-            builds: main change main-given-back change-given-back
-            asks: long.py --runs 5
-          - name: what giving memory back at once costs
-            builds: change change-given-back inside
-            asks: cost.py --runs 6
+          - name: requests, given 2 GB
+            builds: main change change-given-back
+            asks: killed.py --runs 8
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/download-artifact@v8

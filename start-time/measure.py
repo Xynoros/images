@@ -339,6 +339,8 @@ def start(program, work, root, state, port, gateway, under=(), while_healthy=lam
             while_healthy()
         except BaseException:
             print("\n".join(["What the Archivist said last:", *(line[:600] for line in lines[-12:])]), flush=True)
+            time.sleep(1)
+            print(f"It ended with {process.poll()}", flush=True)
             process.kill()
             raise
         status = Path(f"/proc/{process.pid}/status").read_text()
