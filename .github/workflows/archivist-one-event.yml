@@ -1,0 +1,112 @@
+# What a history read one event at a time takes of memory and time, before and
+# after, and what giving memory back at once would cost. A measurement: it runs
+# on this branch alone, holds nothing to a bound, and is not to be merged.
+name: The Archivist, one event at a time, measured
+
+on:
+  push:
+    branches: [2026-12-26-one_event_at_a_time_measured]
+
+permissions:
+  contents: read
+
+env:
+  MAIN: de22dd6d
+  CHANGE: ac5aff1a
+  # The change, with the allocator told from inside to give memory back at once.
+  INSIDE: a004ca70
+  # The same, told from outside.
+  GIVEN_BACK: dirty_decay_ms:0,muzzy_decay_ms:0
+
+concurrency:
+  group: archivist-one-event
+  cancel-in-progress: true
+
+jobs:
+  sdk:
+    uses: xynolog/sdk/.github/workflows/upstream.yml@c16347b9ef52e3a5644f40ac190b0410aa38882e
+    with:
+      languages: rust
+      release: false
+
+  build:
+    needs: sdk
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          submodules: true
+          fetch-depth: 0
+      - uses: ./.github/actions/sign-in-to-ghcr
+      - uses: actions/download-artifact@v8
+        with:
+          name: sdk-artifacts
+          path: ${{ runner.temp }}/sdk-artifacts
+      - name: Build the Archivist
+        env:
+          SDK_ARTIFACTS: ${{ runner.temp }}/sdk-artifacts
+        run: start-time/build.sh "$RUNNER_TEMP/built" "main=$MAIN" "change=$CHANGE" "inside=$INSIDE"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: archivist-one-event
+          path: ${{ runner.temp }}/built
+          retention-days: 5
+
+  measure:
+    name: ${{ matrix.name }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: starts on long histories, given 2 GB
+            builds: main change
+            asks: memory.py --log 5x50000 --log 10x50000 --runs 8 --limit 2g
+          - name: starts on long histories, memory enough
+            builds: main change change-given-back inside
+            asks: memory.py --log 5x50000 --log 10x50000 --runs 5
+          - name: starts on 50,000 short histories, memory
+            builds: main change change-given-back
+            asks: memory.py --log 50000x5 --runs 6
+          - name: starts on 50,000 short histories, time
+            builds: main change
+            asks: measure.py --starts-alone --log 50000x5 --states settled,cold,copied --runs 6 --out results.json
+          - name: requests of one long history
+            builds: main change main-given-back change-given-back
+            asks: long.py --runs 5
+          - name: what giving memory back at once costs
+            builds: change change-given-back inside
+            asks: cost.py --runs 6
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8
+        with:
+          name: archivist-one-event
+          path: ${{ runner.temp }}/built
+      - name: Measure
+        shell: bash
+        env:
+          BUILT: ${{ runner.temp }}/built
+        run: |
+          uname -a; nproc; free -m
+          . /etc/os-release; docker pull --quiet "ubuntu:$VERSION_ID"
+          chmod +x "$BUILT"/*
+          for name in ${{ matrix.builds }}; do
+            program="$BUILT/${name%-given-back}"
+            [[ "$name" == *-given-back ]] && program+="@$GIVEN_BACK"
+            builds+=(--archivist "$name=$program")
+          done
+          python3 start-time/${{ matrix.asks }} "${builds[@]}" --work "$RUNNER_TEMP/work" 2>&1 | tee "$RUNNER_TEMP/said.txt"
+          { echo "### ${{ matrix.name }}"; echo; grep '^|\|^$' "$RUNNER_TEMP/said.txt"; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: one-event ${{ strategy.job-index }}
+          path: ${{ runner.temp }}/said.txt
+          if-no-files-found: ignore
