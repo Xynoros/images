@@ -66,13 +66,8 @@ elif command in ("stop", "clean", "forget", "useradd", "status"):
         print("    queue    " + os.environ["SMOKE_TEST_QUEUE"])
 """
 DRAINED = "0 pending · 0 running · 4 completed · 0 failed since worker start"
-# The SDK artifact bundle's npm packages, as its artifacts.json lists them, beside a crate, which the
-# suite has no use for.
-BUNDLE = [
-    {"ecosystem": "npm", "package": "@xynolog/core", "version": "0.9.0", "path": "npm/xynolog-core-0.9.0.tgz"},
-    {"ecosystem": "npm", "package": "@xynolog/http-transport", "version": "0.9.0", "path": "npm/xynolog-http-transport-0.9.0.tgz"},
-    {"ecosystem": "cargo", "package": "xynolog-core", "version": "0.9.0", "path": "cargo/xynolog-core-0.9.0.crate"},
-]
+# How e2e/run.sh begins the suite, and what the smoke tells it: what a person tells it comes after.
+SPECS = ["/venv/bin/pytest", "-o", "testpaths=specs", "--junit-xml=test-results/report.xml", "-m", "not slow and not model"]
 
 
 class Init(TypedDict):
@@ -90,22 +85,17 @@ class SmokeStackTest(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         self.kb = self.root / "kb"
-        script = self.root / "tests/stack/smoke-stack.sh"
-        script.parent.mkdir(parents=True)
-        shutil.copyfile(SOURCE, script)
-        runtime_helper = self.root / "build-tools/container-runtime.sh"
-        runtime_helper.parent.mkdir(parents=True)
-        shutil.copyfile(SOURCE.parents[2] / "build-tools/container-runtime.sh", runtime_helper)
-        for name in ("e2e/package.json", "e2e/scripts/stage-sdk.py"):
+        for name in (
+            "tests/stack/smoke-stack.sh",
+            "build-tools/container-runtime.sh",
+            "e2e/run.sh",
+            "scripts/python-container.sh",
+            "pyproject.toml",
+        ):
             copied = self.root / name
             copied.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(SOURCE.parents[2] / name, copied)
+            shutil.copy(SOURCE.parents[2] / name, copied)
         self.bundle = self.root / "sdk bundle"
-        for artifact in BUNDLE:
-            archive = self.bundle / artifact["path"]
-            archive.parent.mkdir(parents=True, exist_ok=True)
-            archive.write_text(f"{artifact['package']} of the bundle")
-        (self.bundle / "artifacts.json").write_text(json.dumps({"artifacts": BUNDLE}))
         self.resolve_bundle(f"printf '%s\\n' '{self.bundle}'")
         for directory in ("bin", "state home"):
             (self.root / directory).mkdir(parents=True)
@@ -138,12 +128,13 @@ class SmokeStackTest(unittest.TestCase):
             # sleep returning at once outran.
             "sleep": '[ "$*" = 10 ] && exit 0\nexec /bin/sleep "$@"',
             runtime: f'printf "%s\\n" "$*" >> "{log}"\n'
-            # The suite's run: after `sh -c <script>`, the shell's $0 and arguments, one per field, and
-            # what e2e/.sdk holds for it to install.
+            # The suite's run: the gateway and the password it is given, and its command: what follows
+            # `bash -euc <script> bash`, one argument per field.
             'if [ "$1" = run ]; then\n'
-            f'  ls "{self.root / "e2e/.sdk"}" > "{self.root / "staged.log"}"\n'
-            '  while [ $# -gt 0 ] && [ "$1" != -c ]; do shift; done\n'
-            "  shift 2\n"
+            f'  printf "%s\\n" "$E2E_GATEWAY_URL" >> "{self.root / "gateways.log"}"\n'
+            f'  printf "%s\\n" "$E2E_PASSWORD" >> "{self.root / "passwords.log"}"\n'
+            '  while [ $# -gt 0 ] && [ "$1" != -euc ]; do shift; done\n'
+            "  shift 3\n"
             f'  printf "%s\\t" "$@" >> "{self.root / "suites.log"}"\n'
             f'  printf "\\n" >> "{self.root / "suites.log"}"\n'
             f"  exit {e2e_status}\n"
@@ -173,10 +164,12 @@ class SmokeStackTest(unittest.TestCase):
                 "SMOKE_TEST_QUEUE": queue,
                 "CONTAINER_RUNTIME": self.runtime,
                 "SMOKE_KB": str(self.kb),
+                "XDG_CACHE_HOME": str(self.root / "cache"),
             },
             capture_output=True,
             text=True,
-            timeout=60,
+            # Less than the half minute an engine's probe leaves a sleep for: nothing left behind may hold the output open.
+            timeout=20,
         )
 
     def logged(self, name: str) -> list[str]:
@@ -208,9 +201,8 @@ class SmokeStackTest(unittest.TestCase):
         return [os.path.realpath(call[call.index("--root") + 1]) for call in self.commands() if call[0] == "status"]
 
     def suites(self) -> list[list[str]]:
-        """Each run of the suite: its shell's $0 and arguments."""
-        path = self.root / "suites.log"
-        return [line.rstrip("\t").split("\t") for line in path.read_text().splitlines()] if path.exists() else []
+        """The command of each run of the suite."""
+        return [line.rstrip("\t").split("\t") for line in self.logged("suites.log")]
 
     def assert_document_restored(self) -> None:
         assert self.worker_document.read_text() == WORKER_DOCUMENT
@@ -300,39 +292,27 @@ class SmokeStackTest(unittest.TestCase):
         for start in self.starts()[1:]:
             assert "ghcr.io/xynolog/xynolog-gateway:0.7.1\n" in start["gateway"]
         assert os.path.realpath(self.kb) not in self.stopped()
-        calls = (self.root / "runtime.log").read_text()
-        assert "E2E_GATEWAY_URL=http://localhost:4010" in calls
-        assert "E2E_GATEWAY_URL=http://localhost:4020" in calls
+        assert self.logged("gateways.log") == ["http://localhost:4010", "http://localhost:4020"]
         assert (self.kb / ".smoke-kept").exists()
 
-    def test_e2e_runs_test_ci_unless_another_script_is_named(self) -> None:
+    def test_e2e_runs_the_specs_that_are_neither_slow_nor_the_models_unless_told_more(self) -> None:
         assert self.smoke("up", "0.7.1").returncode == 0
-        for args in (
-            (),
-            ("--script", "test:slow"),
-            ("--", "specs/20-x.spec.ts", "--repeat-each=5"),
-            ("--script", "test:model", "--", "--grep", "two words"),
-        ):
+        for args in ((), ("--", "specs/test_20_x.py", "-k", "two words"), ("--", "-m", "slow")):
             with self.subTest(args=args):
                 result = self.smoke("e2e", *args)
                 assert result.returncode == 0, result.stdout + result.stderr
-        assert self.suites() == [
-            ["sh", "smoke-test-runtime", "test:ci"],
-            ["sh", "smoke-test-runtime", "test:slow"],
-            ["sh", "smoke-test-runtime", "test:ci", "specs/20-x.spec.ts", "--repeat-each=5"],
-            ["sh", "smoke-test-runtime", "test:model", "--grep", "two words"],
-        ]
+        assert self.suites() == [SPECS, [*SPECS, "specs/test_20_x.py", "-k", "two words"], [*SPECS, "-m", "slow"]]
 
-    def test_e2e_installs_the_npm_packages_of_the_sdk_bundle(self) -> None:
+    def test_e2e_gives_the_suite_the_sdk_of_the_bundle_and_the_users_password_by_name(self) -> None:
         assert self.smoke("up", "0.7.1").returncode == 0
-        staged = self.root / "e2e/.sdk"
-        staged.mkdir()
-        (staged / "xynolog-core.tgz").write_text("an earlier bundle's")
-        (staged / "xynolog-retired.tgz").write_text("a package this bundle has no more")
         result = self.smoke("e2e")
         assert result.returncode == 0, result.stdout + result.stderr
-        assert (self.root / "staged.log").read_text().splitlines() == ["xynolog-core.tgz", "xynolog-http-transport.tgz"]
-        assert (staged / "xynolog-core.tgz").read_text() == "@xynolog/core of the bundle"
+        calls = (self.root / "runtime.log").read_text()
+        assert f"--volume {self.bundle}:/sdk-bundle:ro" in calls
+        (password,) = self.logged("passwords.log")
+        assert password
+        assert "--env E2E_PASSWORD" in calls
+        assert password not in calls + result.stdout + result.stderr
 
     def test_e2e_makes_no_knowledge_base_when_there_is_no_sdk_bundle(self) -> None:
         assert self.smoke("up", "0.7.1").returncode == 0
@@ -343,14 +323,14 @@ class SmokeStackTest(unittest.TestCase):
         assert len(self.inits()) == 1, "UP's alone"
         assert self.suites() == []
 
-    def test_run_gives_its_e2e_the_script_and_arguments(self) -> None:
-        result = self.smoke("run", "local", "--e2e", "--script", "test:slow", "--", "specs/20-x.spec.ts")
+    def test_run_gives_its_e2e_the_arguments(self) -> None:
+        result = self.smoke("run", "local", "--e2e", "--", "-m", "slow", "specs/test_20_x.py")
         assert result.returncode == 0, result.stdout + result.stderr
-        assert self.suites() == [["sh", "smoke-test-runtime", "test:slow", "specs/20-x.spec.ts"]]
+        assert self.suites() == [[*SPECS, "-m", "slow", "specs/test_20_x.py"]]
 
     def test_e2e_binds_its_knowledge_base_to_the_model_named_and_up_to_inits(self) -> None:
         assert self.smoke("up", "0.7.1").returncode == 0
-        for args in ((), ("--script", "test:slow", "--model", "gemma4:26b")):
+        for args in ((), ("--model", "gemma4:26b", "--", "-m", "slow")):
             with self.subTest(args=args):
                 result = self.smoke("e2e", *args)
                 assert result.returncode == 0, result.stdout + result.stderr
@@ -358,7 +338,7 @@ class SmokeStackTest(unittest.TestCase):
         assert up["flags"] == ["--yes", "--domain", "example.github.io:stack-smoke"]
         assert default["flags"] == ["--yes", "--domain", default["domain"]]
         assert named["flags"] == ["--yes", "--domain", named["domain"], "--model", "gemma4:26b"]
-        assert self.suites() == [["sh", "smoke-test-runtime", "test:ci"], ["sh", "smoke-test-runtime", "test:slow"]]
+        assert self.suites() == [SPECS, [*SPECS, "-m", "slow"]]
 
     def test_run_gives_its_e2e_the_model(self) -> None:
         result = self.smoke("run", "local", "--e2e", "--model", "gemma4:26b")
@@ -369,14 +349,13 @@ class SmokeStackTest(unittest.TestCase):
 
     def test_an_option_it_does_not_know_starts_nothing(self) -> None:
         for args in (
-            ("e2e", "--scirpt", "test:slow"),
-            ("e2e", "--script"),
-            ("e2e", "--script", ""),
+            ("e2e", "--modle", "gemma4:26b"),
             ("e2e", "--model"),
             ("e2e", "--model", ""),
-            ("e2e", "specs/20-x.spec.ts"),
-            ("run", "local", "--script", "test:slow"),
-            ("run", "local", "--e2e", "test:slow"),
+            ("e2e", "-m", "slow"),
+            ("e2e", "specs/test_20_x.py"),
+            ("run", "local", "--model", "gemma4:26b"),
+            ("run", "local", "--e2e", "specs/test_20_x.py"),
         ):
             with self.subTest(args=args):
                 result = self.smoke(*args)
@@ -447,14 +426,10 @@ class SmokeStackTest(unittest.TestCase):
                     assert result.returncode == int(status != 0), result.stdout + result.stderr
                     self.assert_document_restored()
                     assert not (self.kb / ".smoke-kept").exists()
-                    calls = (self.root / "runtime.log").read_text()
-                    assert "e2e-localhost-bridge.mjs" in calls
-                    assert "sh " + runtime in calls
-                    if runtime == "container":
-                        assert "--network host" not in calls
-                        assert "--ipc host" not in calls
-                    else:
-                        assert "--network host --ipc host" in calls
+                    # The stack is at the suite's localhost: by the host's network, or by the bridge.
+                    bridge = ["/venv/bin/python", "-m", "suite.localhost_bridge"] if runtime == "container" else []
+                    assert self.suites() == [[*bridge, *SPECS]]
+                    assert ("--network host" in (self.root / "runtime.log").read_text()) == (runtime != "container")
                     stops = self.stopped()
                     assert stops[-1] == os.path.realpath(self.kb)
                     assert os.path.realpath(self.kb) not in stops[:-1]
@@ -462,7 +437,6 @@ class SmokeStackTest(unittest.TestCase):
                     e2e = os.path.realpath(self.inits()[1]["cwd"])
                     assert e2e in stops
                     assert not Path(e2e).exists()
-                    assert self.suites() == [["sh", runtime, "test:ci"]]
 
 
 if __name__ == "__main__":

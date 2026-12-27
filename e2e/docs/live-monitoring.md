@@ -1,6 +1,6 @@
 # Live monitoring
 
-Sibling workflow to the e2e suite. Where Playwright tests assert that
+Sibling workflow to the e2e suite. Where the specs assert that
 specific flows work, **live monitoring** is for the cases the suite
 doesn't cover: a human poking around the dev stack, finding
 something visibly wrong, and needing to know what fired.
@@ -15,7 +15,7 @@ material you collect feeds directly into closing the coverage gap.
 | You're testing a known flow that should keep working forever | An e2e spec ([`writing.md`](writing.md)) |
 | You're poking around a new feature pre-CI, want to see what fires | Live monitoring |
 | A user reported "I clicked X and got Y" and you can repro | Live monitoring (snapshot) → write an e2e spec when fixed |
-| A failing e2e spec attached its `jaeger-*.json` artifacts | The auto-attached evidence — see [`jaeger.md`](jaeger.md) |
+| A failing e2e spec left its `jaeger-*.json` files | The evidence each failed spec leaves — see [`jaeger.md`](jaeger.md) |
 | A failing e2e spec needs the per-test container log slice | Run [`scripts/slice-container-logs.py`](../scripts/slice-container-logs.py) post-hoc |
 
 The relationship is: **live monitoring catches what the e2e suite
@@ -149,7 +149,7 @@ got console errors." Steps:
    in a Node runtime.
 
 5. **Write the e2e spec** that would have caught it before the merge —
-   in this case [`specs/09-generate-from-reference.spec.ts`](../specs/09-generate-from-reference.spec.ts),
+   in this case [`specs/test_09_generate_from_reference.py`](../specs/test_09_generate_from_reference.py),
    which waits for the job to be complete. The spec failing against the buggy
    stack with the same
    error message confirms it's the right regression target.
@@ -176,9 +176,9 @@ got console errors." Steps:
 - [`scripts/snapshot.py`](../scripts/snapshot.py) — point-in-time
   rewind of containers + Jaeger.
 - [`scripts/slice-container-logs.py`](../scripts/slice-container-logs.py)
-  — companion for *post-test* slicing (driven by Jaeger summary
-  windows from a Playwright run).
-- [`fixtures/jaeger.ts`](../fixtures/jaeger.ts) — the in-Playwright
-  fixture that captures spans per test (auto-attached to the report).
+  — companion for *post-test* slicing (driven by the Jaeger summary
+  windows of a run of the specs).
+- [`suite/evidence.py`](../suite/evidence.py) — what captures the spans of
+  each failed test, during a run of the specs.
 
 The same Jaeger and container-log substrate underlies all four.
