@@ -1,14 +1,13 @@
 import { test, expect } from '@playwright/test';
 import {
-  MARK_MOTIVATIONS,
   faultOf,
   kbDid,
   said,
   type components,
-  type JobFilter,
   byteSourceOf,
 } from '@xynolog/core';
 import { GATEWAY_URL } from '../playwright.config';
+import { JOBS, named } from '../fixtures/jobs';
 import { signInSession } from '../fixtures/sdk-session';
 
 const STAMP = `${Date.now().toString(36)}`;
@@ -37,7 +36,7 @@ const STAMP = `${Date.now().toString(36)}`;
  *    one entry each. The entry whose `domain` is the one `browse.kb()` names is
  *    `working`, names the one agent the worker is there
  *    (`did:web:<domain>:agents:<subject>`), lists each engine once, and each
- *    engine's jobs are jobs a claim can name.
+ *    engine's jobs are jobs there are.
  * 3. **The lifecycle.** One real delegated job advances the vitals of the
  *    engine it is done with: `jobsCompleted` increments, `lastClaimAt`/
  *    `lastFinishedAt` populate with claim ≤ finish, and `activeJob` returns to
@@ -66,21 +65,9 @@ const WORKER_HEALTH_URL = (() => {
 
 type EngineHealth = components['schemas']['WorkerEngineHealth'];
 
-/** A job as a claim names it, in words: `mark.<motivation>`, or `yield`. */
-const named = (filter: JobFilter): string =>
-  filter.jobType === 'mark'
-    ? `mark.${filter.params.motivation}`
-    : filter.jobType;
-
-/** Every job a claim can name: a `mark` job of each motivation, and a `yield` job. */
-const JOBS = [
-  ...MARK_MOTIVATIONS.map((motivation) => `mark.${motivation}`),
-  'yield',
-];
-
-/** An engine, as a key: `<provider> <model>`. */
+/** An engine, as a key: `<provider> <model>`, and `reader` for what reads files, which is none. */
 const engineKey = ({ engine }: EngineHealth): string =>
-  `${engine.provider} ${engine.model}`;
+  engine === undefined ? 'reader' : `${engine.provider} ${engine.model}`;
 
 /** A vitals timestamp as epoch ms; the schema has already held it to `date-time`. */
 const epoch = (at: string | null): number | null =>
@@ -153,7 +140,7 @@ test.describe('worker vitals (/health)', () => {
           for (const filter of e.jobs) {
             expect(
               JOBS,
-              `engine ${engineKey(e)}: "${named(filter)}" is a job a claim can name`,
+              `engine ${engineKey(e)}: "${named(filter)}" is a job there is`,
             ).toContain(named(filter));
           }
         }
@@ -202,8 +189,8 @@ test.describe('worker vitals (/health)', () => {
           'the highlighting job reports its counts',
         ).toBe(true);
 
-        // ── 5. The vitals advanced. Poll: job:complete on the bus and the
-        // adapter's own bookkeeping are near-simultaneous, not ordered. ──
+        // ── 5. The vitals advanced. Poll: the job's last announcement and the
+        // worker's own bookkeeping are near-simultaneous, not ordered. ──
         await expect
           .poll(
             async () => {
@@ -252,7 +239,7 @@ test.describe('worker vitals (/health)', () => {
         ).not.toBeNull();
         expect(
           e.lastQueuedEventAt,
-          'the claim implies the job:queued announcement was seen (SSE push, no polling)',
+          'the claim implies the announcement of a job that waits was seen (SSE push, no polling)',
         ).not.toBeNull();
 
         // ── 6. Monotonicity across every engine ──

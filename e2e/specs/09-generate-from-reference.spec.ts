@@ -1,7 +1,7 @@
 import { getBodySource } from '@xynolog/core';
 import { PHOTOSYNTHESIS, uploadCopy } from '../fixtures/documents';
 import { expectGeneratedAt } from '../fixtures/generated';
-import { doneBy } from '../fixtures/jobs';
+import { resourceMadeBy } from '../fixtures/jobs';
 import { test, expect } from '../fixtures/test';
 
 /**
@@ -12,13 +12,14 @@ import { test, expect } from '../fixtures/test';
  *
  *   `client.gather.annotation(...)` → the reference's context
  *     → `client.yield.delegate(params)` (the job's resource derived from the context's focus)
- *     → bus `job:create` (with jobType="yield")
- *     → bus `job:created` (jobId)
+ *     → bus `job:create` (with job.jobType="yield")
+ *     → bus `job:created` (the job, which waits)
  *     → worker claims job, calls inference, uploads result via
  *       `client.yield.resource(...)` (multipart POST /resources), which names
  *       the reference
  *     → the Archivist records the new resource, and the reference's new body
- *     → bus `job:complete` (with `result.resourceId`)
+ *     → worker's `job:settle` → `job:announce` of the job, complete, with the
+ *       resource the record says was made for it
  *
  * Why we wait for completion (not just dispatch): the load-bearing failure
  * modes of a generation are downstream of dispatch — at upload time, when the
@@ -65,8 +66,9 @@ test.describe('generate from unresolved reference', () => {
     );
     const runId = Date.now();
     const storagePath = `generated/e2e-09-${runId}.md`;
-    const made = doneBy(
+    const made = resourceMadeBy(
       await client.yield.delegate({
+        yields: 'resource',
         context,
         title: `e2e-spec-09-${runId}`,
         storageUri: `file://${storagePath}`,

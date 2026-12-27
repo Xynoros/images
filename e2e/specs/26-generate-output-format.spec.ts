@@ -2,7 +2,7 @@ import type { SupportedMediaType } from '@xynolog/core';
 import type { ResourceId, XynologClient } from '@xynolog/sdk';
 import { PHOTOSYNTHESIS, uploadCopy } from '../fixtures/documents';
 import { expectGeneratedAt } from '../fixtures/generated';
-import { doneBy } from '../fixtures/jobs';
+import { resourceMadeBy } from '../fixtures/jobs';
 import { test, expect } from '../fixtures/test';
 
 /**
@@ -34,8 +34,9 @@ async function generate(
 ): Promise<ResourceId> {
   const source = await uploadCopy(client, PHOTOSYNTHESIS);
   const context = await client.gather.resource(source);
-  const { resourceId } = doneBy(
+  const { resourceId } = resourceMadeBy(
     await client.yield.delegate({
+      yields: 'resource',
       context,
       title: 'e2e-spec-26',
       storageUri: `file://${storagePath}`,
