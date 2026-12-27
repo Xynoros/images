@@ -22,6 +22,7 @@ mod floats;
 pub mod ocr_engine;
 pub mod ocr_text;
 pub mod packed;
+pub mod pdf_file;
 pub mod pdf_reader;
 pub mod png;
 pub mod program;

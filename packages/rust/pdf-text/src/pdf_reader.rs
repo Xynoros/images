@@ -13,8 +13,8 @@
 //!
 //! No type of a reader's library appears here.
 
+use crate::pdf_file::PdfFile;
 use crate::program::{DocumentTime, Installed, ProgramFailed};
-use bytes::Bytes;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -229,10 +229,10 @@ pub trait PdfReader: Send + Sync {
     /// Open a document: `Encrypted` for one that asks for a password,
     /// `Unreadable` for bytes that are no PDF, and `Failed` where the reader
     /// did not come to say. Whatever is run for the document, now and later, is
-    /// run in its `time`.
+    /// run in its `time`. A document that is opened needs `content` no longer.
     fn open(
         &self,
-        content: Bytes,
+        content: &PdfFile,
         time: Arc<DocumentTime>,
     ) -> impl Future<Output = Result<Self::Document, Unopened>> + Send;
 }

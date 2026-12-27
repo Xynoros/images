@@ -28,6 +28,7 @@ use xynolog::errors::XynologError;
 use xynolog::media_types::{MEDIA_TYPES, MediaTypeCapabilities};
 use xynolog::prelude::YieldNamespace;
 use xynolog::service_texts::worker_messages_errors_unsupported_output;
+use xynolog::timing::MAX_GENERATED_BYTES_COUNT;
 use xynolog::types::{
     Annotation, AnnotationBodies, AnnotationBody, AnnotationSelector, BodyPurpose,
     GenerationJobParams, JobProgressCompleteGenerated, JobProgressCreatingResource,
@@ -35,7 +36,7 @@ use xynolog::types::{
     SpecificResource, SupportedMediaType, YieldJobDone, YieldJobResult, byte_source_of,
 };
 use xynolog_inference::client::InferenceClient;
-use xynolog_pdf_text::extraction::{LARGEST_PDF_BYTES, ReadsPdfs};
+use xynolog_pdf_text::extraction::ReadsPdfs;
 use xynolog_typst::TypstCompiler;
 
 pub(crate) use cited::PdfCitation;
@@ -318,10 +319,8 @@ fn linking_to(resource: &ResourceId, passage: Option<AnnotationSelector>) -> Ann
 }
 
 /// Refuses what weighs more than a generation may, whatever made it so heavy.
-/// It is the most that is read of a PDF, so a PDF within it is one whose text
-/// can be had.
 fn within_budget(bytes: usize) -> Result<(), GenerationFailed> {
-    if bytes > LARGEST_PDF_BYTES {
+    if bytes > MAX_GENERATED_BYTES_COUNT {
         return Err(GenerationFailed::OverBudget { bytes });
     }
     Ok(())

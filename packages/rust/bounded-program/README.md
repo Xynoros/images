@@ -19,8 +19,8 @@ bad end means are its caller's.
 - **A run is given** a directory of its own, which is removed however the run
   ends, the files and the input its question comes with, and the variables its
   `Program` states. It is told nothing of the service's environment.
-- **An input** is bytes, or a file that is open. `unnamed` makes such a file,
-  for a document that is asked about more than once.
+- **An input** is bytes, or a file that is open, for a document that is large or
+  is asked about more than once.
 - **A run is held to** its `Limits`: a time, the memory it may name, and what it
   may print. The memory is each process's own limit, so a run is also marked as
   the first that the system ends where memory runs out.

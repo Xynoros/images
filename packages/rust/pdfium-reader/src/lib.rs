@@ -8,8 +8,8 @@
 //! answer: `ProgramFailed`, and never a document that is unreadable.
 //!
 //! **The document** is one file, which has no name and which every run is
-//! handed open. So a large document is not copied for each question, and
-//! nothing of it is left once what is held of it here is dropped.
+//! handed open to be read. So a large document is not copied for each question,
+//! nor held in this process at all.
 //!
 //! **The pages** are asked for from one on, and a run answers for that page
 //! and for those after it that it comes to. What it read of the words is held
@@ -27,16 +27,17 @@
 pub mod carried;
 pub mod question;
 
-use bytes::Bytes;
 use carried::Carried;
 use question::{LARGEST_DOCUMENT, MOST_PAGES, Pages, Question, Refused};
 use std::fs::File;
+use std::io::Error;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::sync::{Mutex, OnceCell, Semaphore};
-use xynolog_bounded_program::{Asked, Input, Limits, Program, unnamed};
+use xynolog_bounded_program::{Asked, Input, Limits, Program};
+use xynolog_pdf_text::pdf_file::PdfFile;
 use xynolog_pdf_text::pdf_reader::{
     FormField, PdfDocument, PdfReader, PdfUnreadable, Pixels, PlacedImage, Run, Unopened, Unread,
 };
@@ -156,14 +157,11 @@ impl PdfReader for PdfiumReader {
 
     async fn open(
         &self,
-        content: Bytes,
+        content: &PdfFile,
         time: Arc<DocumentTime>,
     ) -> Result<PdfiumDocument, Unopened> {
-        let content = unnamed(content).await.map_err(|error| {
-            Unopened::Failed(ProgramFailed::Unstarted(format!(
-                "the document was not written to a file: {error}"
-            )))
-        })?;
+        let content = content.handed_over().map_err(not_handed_over);
+        let content = content.map_err(Unopened::Failed)?;
         let mut document = PdfiumDocument {
             runs: self.runs.clone(),
             content,
@@ -226,9 +224,7 @@ impl PdfiumDocument {
         &self,
         question: Question,
     ) -> Result<T, ProgramFailed> {
-        let content = self.content.try_clone().map_err(|error| {
-            ProgramFailed::Unstarted(format!("the document was not handed over: {error}"))
-        })?;
+        let content = self.content.try_clone().map_err(not_handed_over)?;
         let input = Input::File(content);
         let (answer, bytes) = answered(&self.runs, question, input, &self.time).await?;
         if matches!(question, Question::Words { .. } | Question::Fields { .. }) {
@@ -254,6 +250,11 @@ impl PdfiumDocument {
                 )))
             })
     }
+}
+
+/// What a run comes to that was to have the document open, and did not get it.
+fn not_handed_over(error: Error) -> ProgramFailed {
+    ProgramFailed::Unstarted(format!("the document was not handed over: {error}"))
 }
 
 /// What a run that was asked for a page and answered for none came to.

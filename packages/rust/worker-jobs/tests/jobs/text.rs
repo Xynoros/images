@@ -165,7 +165,7 @@ async fn a_pdf_is_given_the_text_read_of_its_bytes_by_what_read_them_for_the_job
     let made = doing(&rig, &readers).await;
 
     assert_eq!(made.result(), done("added", &display_s(&rig)));
-    assert_eq!((readers.handed(), reads(&rig)), (vec![Bytes::from(PDF)], 1));
+    assert_eq!((readers.handed(), reads(&rig)), (vec![PDF.to_vec()], 1));
     let [text] = &rig.texts()[..] else {
         panic!("one text")
     };
@@ -268,7 +268,7 @@ async fn ends_unread(rig: &Rig, result: Value) {
 #[tokio::test(start_paused = true)]
 async fn a_pdf_of_the_most_that_is_read_is_read_and_one_a_byte_over_is_declined_by_its_checksum() {
     // W3.
-    const PIECE: usize = 8 * 1024 * 1024;
+    const PIECE: usize = 4 * 1024 * 1024;
     let zeros = Bytes::from(vec![0; PIECE]);
     let pieces: Vec<Bytes> = vec![zeros; LARGEST_PDF_BYTES / PIECE];
     assert_eq!(pieces.len() * PIECE, LARGEST_PDF_BYTES);
@@ -294,8 +294,7 @@ async fn a_pdf_of_the_most_that_is_read_is_read_and_one_a_byte_over_is_declined_
         let made = doing(&rig, &readers).await;
 
         assert_eq!(made.failure().words(), "not kept");
-        let lengths: Vec<usize> = readers.handed().iter().map(Bytes::len).collect();
-        assert_eq!(lengths, handed);
+        assert_eq!(readers.lengths(), handed);
     }
 }
 

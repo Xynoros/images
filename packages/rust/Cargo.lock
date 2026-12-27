@@ -3638,9 +3638,9 @@ dependencies = [
 name = "xynolog-pdf-text"
 version = "0.0.0"
 dependencies = [
- "bytes",
  "miniz_oxide",
  "tokio",
+ "uuid",
  "xynolog",
  "xynolog-protocol-data",
 ]
@@ -3665,7 +3665,6 @@ dependencies = [
 name = "xynolog-pdfium-reader"
 version = "0.0.0"
 dependencies = [
- "bytes",
  "tokio",
  "xynolog",
  "xynolog-bounded-program",

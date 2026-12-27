@@ -54,8 +54,8 @@ mod start;
 use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fs::{DirBuilder, File};
-use std::io::{Error, ErrorKind, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::io::{Error, ErrorKind};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
@@ -331,27 +331,6 @@ async fn printed(from: impl AsyncRead + Unpin, most: u64) -> Result<Vec<u8>, Una
         return Err(Unanswered::TooMuchOutput);
     }
     Ok(all)
-}
-
-/// A file that holds `content` and has no name, open to be read: for
-/// [`Input::File`], where several runs are handed the same input. It is gone
-/// once nothing has it open.
-pub async fn unnamed(content: impl AsRef<[u8]> + Send + 'static) -> Result<File, Error> {
-    let path = std::env::temp_dir().join(format!("handed-over-{}", Uuid::new_v4()));
-    tokio::task::spawn_blocking(move || {
-        let mut writing = File::options()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)?;
-        // Its name is taken from it before anything is in it, so that nothing leaves it behind.
-        let reading = File::open(&path);
-        std::fs::remove_file(&path)?;
-        writing.write_all(content.as_ref())?;
-        reading
-    })
-    .await
-    .expect("writing a file does not panic")
 }
 
 /// A directory made for one run. It is removed when this is dropped, and so

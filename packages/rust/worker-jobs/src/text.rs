@@ -15,9 +15,9 @@
 //! A cancellation stops such a job after the page being read, and before
 //! anything is added. Once the text is sent, the job runs to its end.
 
-use bytes::{Bytes, BytesMut};
 use futures::TryStreamExt;
 use sha2::{Digest, Sha256};
+use std::io::Error;
 use xynolog::anchored_text::anchored_text_checksum;
 use xynolog::claims::HeldYieldJob;
 use xynolog::client::XynologClient;
@@ -40,6 +40,7 @@ use xynolog_pdf_text::extraction::{
     Awaiting, Extraction, ExtractionFailed, LARGEST_PDF_BYTES, ReadsPdfs,
 };
 use xynolog_pdf_text::packed::packed;
+use xynolog_pdf_text::pdf_file::{ArrivingPdf, PdfFile};
 
 use crate::failure::{PassingJobError, WorkError};
 use crate::instrument::of_programs;
@@ -48,48 +49,20 @@ use crate::said;
 use crate::source::{declined_as, described};
 use crate::work::Ended;
 
-/// A content whose text is to be made.
+/// A content whose text is to be made. It is held in a file, and not in memory:
+/// each knowledge base may have one, and each may wait for its turn to be read.
 pub(crate) struct Content {
     pub(crate) checksum: String,
-    /// None where there are more of them than are read for a text.
-    bytes: Option<Bytes>,
+    /// None where it is larger than what is read for a text.
+    pdf: Option<PdfFile>,
 }
 
 impl Content {
     /// The content that `bytes` are, however many there are.
-    pub(crate) fn of(bytes: Bytes) -> Content {
-        Content {
-            checksum: hexadecimal(Sha256::digest(&bytes)),
-            bytes: Some(bytes),
-        }
-    }
-
-    /// The content that the display of `resource_id` has now. Past the most
-    /// that is read for a text, it is read for its checksum, and none of it is
-    /// held.
-    async fn of_display(
-        client: &XynologClient,
-        resource_id: &ResourceId,
-    ) -> Result<Content, XynologError> {
-        let display = client
-            .browse
-            .resource_representation_stream(resource_id, None)
-            .await?;
-        let mut arriving = display.stream;
-        let mut digest = Sha256::new();
-        let mut held = Some(BytesMut::new());
-        while let Some(some) = arriving.try_next().await? {
-            digest.update(&some);
-            held = held
-                .filter(|held| held.len() + some.len() <= LARGEST_PDF_BYTES)
-                .map(|mut held| {
-                    held.extend_from_slice(&some);
-                    held
-                });
-        }
+    pub(crate) async fn of(bytes: &[u8]) -> Result<Content, Error> {
         Ok(Content {
-            checksum: hexadecimal(digest.finalize()),
-            bytes: held.map(BytesMut::freeze),
+            checksum: hexadecimal(Sha256::digest(bytes)),
+            pdf: Some(PdfFile::of(bytes).await?),
         })
     }
 }
@@ -134,8 +107,8 @@ impl Giving<'_> {
         replaces: Option<String>,
         awaiting: &dyn Awaiting,
     ) -> Result<Given, NotGiven> {
-        let extraction = match content.bytes {
-            Some(bytes) => self.readers.extract(bytes, awaiting).await,
+        let extraction = match content.pdf {
+            Some(pdf) => self.readers.extract(pdf, awaiting).await,
             None => Ok(Extraction::Read {
                 outcome: ExtractionOutcome::ExtractionDeclined(ExtractionDeclined::new(
                     ExtractionDeclinedReason::TooLarge,
@@ -161,6 +134,15 @@ impl Giving<'_> {
             Ok(_) => Ok(Given::Added(outcome)),
             Err(refused) if refused.code == TransportErrorCode::Conflict => Ok(Given::AlreadyThere),
             Err(refused) => Err(NotGiven::Unadded(refused)),
+        }
+    }
+
+    /// What a content comes to that was not written to its file: what opens a
+    /// PDF has none to open, and nothing is known of the content.
+    pub(crate) fn unwritten(&self, error: Error) -> ExtractionFailed {
+        ExtractionFailed::Unstarted {
+            program: self.readers.reader(),
+            why: format!("the document was not written to a file: {error}"),
         }
     }
 
@@ -244,12 +226,7 @@ impl GivingText<'_> {
         checksum: Option<String>,
         mut text: Option<String>,
     ) -> Result<Ended<YieldJobResult>, WorkError> {
-        let Giving {
-            client,
-            resource_id,
-            ..
-        } = self.giving;
-        let content = Content::of_display(client, resource_id).await?;
+        let content = self.displayed().await?;
         let read = content.checksum.clone();
         if checksum.as_ref() != Some(&read) {
             // It was given other content since, or its file was written to and the record has yet to say so.
@@ -271,8 +248,47 @@ impl GivingText<'_> {
             }
             Ok(Given::AlreadyThere) => Ok(ended_as(Became::AlreadyThere, Some(read))),
             Ok(Given::LeftOff) => Ok(Ended::Cancelled(Vec::new())),
-            Err(why) => Err(WorkError::Passing(PassingJobError::new(self.words_of(why)))),
+            Err(why) => Err(self.failed(why)),
         }
+    }
+
+    /// The content that the display has now, written to its file as it comes.
+    /// Past the most that is read for a text, it is read for its checksum, and
+    /// nothing of it is kept.
+    async fn displayed(&self) -> Result<Content, WorkError> {
+        let Giving {
+            client,
+            resource_id,
+            ..
+        } = self.giving;
+        let unwritten = |error| self.failed(NotGiven::Unread(self.giving.unwritten(error)));
+        let display = client
+            .browse
+            .resource_representation_stream(resource_id, None)
+            .await?;
+        let mut arriving = display.stream;
+        let mut digest = Sha256::new();
+        let mut held = Some(ArrivingPdf::begun().await.map_err(unwritten)?);
+        while let Some(some) = arriving.try_next().await.map_err(XynologError::from)? {
+            digest.update(&some);
+            held = held.filter(|pdf| pdf.length() + some.len() <= LARGEST_PDF_BYTES);
+            if let Some(pdf) = &mut held {
+                pdf.add(&some).await.map_err(unwritten)?;
+            }
+        }
+        let pdf = match held {
+            Some(pdf) => Some(pdf.whole().await.map_err(unwritten)?),
+            None => None,
+        };
+        Ok(Content {
+            checksum: hexadecimal(digest.finalize()),
+            pdf,
+        })
+    }
+
+    /// The job's failure, for why nothing was added.
+    fn failed(&self, why: NotGiven) -> WorkError {
+        WorkError::Passing(PassingJobError::new(self.words_of(why)))
     }
 
     /// What the record says of the resource now.

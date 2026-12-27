@@ -2,7 +2,7 @@
 //!
 //! A citation's claim is words of the source the model wrote, and a PDF is
 //! anchored by where its words are on a page. So a claim is cited by finding
-//! it in the PDF's own text, as the Smelter read it back. That text differs
+//! it in the PDF's own text, as the job read it back. That text differs
 //! from the source in two ways: lines are broken where the page is, and a word
 //! hyphenated at a line's end comes back as its two halves, with no hyphen
 //! between them.

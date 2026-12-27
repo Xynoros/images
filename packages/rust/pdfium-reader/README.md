@@ -16,9 +16,8 @@ holds that it links no PDFium crate and no network crate.
   [`xynolog-bounded-program`](../bounded-program/README.md), which also has it
   locked down: a document that takes the program over gets at none of the
   service's keys and at no network.
-- **The document** is written once, to a file with no name, and every run is
-  handed that file open. Nothing is copied for a question, and nothing is left
-  behind.
+- **The document** is a file with no name, and every run is handed that file
+  open. Nothing is copied for a question, and nothing is left behind.
 - **Pages are read several to a run,** since opening a long document can take
   longer than reading a page of it. A run reads on for 5 seconds, or 100,000
   words.
