@@ -21,14 +21,17 @@
 //! it, and most programs end themselves for that. A caller who stops waiting
 //! for a run ends it.
 //!
-//! The limits are those of the one process that is started, and it is that
-//! process that is ended. A program that starts others is none to run here.
+//! Whatever the program started is ended with it, however it ended. The memory
+//! is each process's own limit, though: what another process of the run takes,
+//! or what is kept in a file that is held in memory, is not counted. So a run
+//! is also marked as the first that the system ends where memory runs out.
 //!
 //! The limits are Linux's to hold. Where a system does not take them the
 //! program is not started, which is [`Unanswered::NotStarted`].
 
 #![deny(unsafe_code)]
 
+mod group;
 mod limits;
 
 use std::borrow::Cow;
@@ -42,6 +45,8 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, Command};
 use uuid::Uuid;
+
+use group::Group;
 
 /// A program that is run for one document at a time, and what each run of it
 /// may use.
@@ -139,14 +144,17 @@ impl Program {
             .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .process_group(0)
             .kill_on_drop(true);
         limits::on(&mut command, &self.limits);
         let mut program = command.spawn().map_err(Unanswered::NotStarted)?;
+        let group = Group::of(&program);
         let run = follow(&mut program, input, self.limits.output);
         let ended = match tokio::time::timeout(self.limits.time, run).await {
             Ok(ended) => ended,
             Err(_) => Err(Unanswered::OutOfTime),
         };
+        drop(group);
         if ended.is_err() {
             program.kill().await.map_err(Unanswered::Lost)?;
         }

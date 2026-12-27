@@ -102,20 +102,18 @@ async fn a_program_that_is_not_installed_fails_by_its_name() {
         program: program(missing),
         stamp: String::new(),
     };
-    let why = failure(engine.read(&[image()]).await);
+    let why = failure(engine.read(image()).await);
     assert!(
         why.contains("`tesseract` program is not installed"),
         "{why}"
     );
-    // No image, and no program is run.
-    assert_eq!(engine.read(&[]).await, Ok(Vec::new()));
 }
 
 #[tokio::test]
 async fn a_program_that_exits_with_a_failure_fails_with_what_it_said() {
     let stand_in = StandIn::new("exits").await;
     let engine = stand_in.engine(&format!("{TAKES_ALL}\necho 'no such language' >&2\nexit 3"));
-    let why = failure(engine.read(&[image()]).await);
+    let why = failure(engine.read(image()).await);
     assert_eq!(
         why,
         "`tesseract stdin stdout --oem 1 --psm 3 -l eng tsv` exited with 3: no such language"
@@ -157,7 +155,7 @@ async fn a_program_that_prints_what_is_no_table_fails_by_its_name() {
                 + "\nprintf 'level\\tpage_num\\tblock_num\\tpar_num\\tline_num\\tword_num\\tleft\\ttop\\twidth\\theight\\tconf\\ttext'",
         ),
     ] {
-        let why = failure(stand_in.engine(&script).read(&[image()]).await);
+        let why = failure(stand_in.engine(&script).read(image()).await);
         assert!(
             why.contains("`tesseract` program printed what is no TSV"),
             "{what}: {why}"
@@ -212,10 +210,10 @@ async fn a_table_is_read_as_its_paragraphs_of_lines_of_words() {
         }],
     };
     assert_eq!(
-        engine.read(&[image()]).await,
-        Ok(vec![OcrRead {
+        engine.read(image()).await,
+        Ok(OcrRead {
             paragraphs: vec![first, second]
-        }])
+        })
     );
 }
 

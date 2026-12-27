@@ -32,7 +32,7 @@ use crate::floats::sum;
 use crate::ocr_engine::{OcrEngine, OcrFailed};
 use crate::ocr_text::{assemble, place};
 use crate::pdf_reader::{
-    FormField, Matrix, PdfDocument, PdfReader, Pixels, PlacedImage, ReaderFailed, Unopened, Unread,
+    FormField, PdfDocument, PdfReader, PlacedImage, ReaderFailed, Unopened, Unread,
 };
 use crate::tables::{detect_table, render_table};
 use crate::wire;
@@ -58,8 +58,8 @@ pub const LARGEST_PDF_BYTES: usize = 200 * 1024 * 1024;
 /// pixels, and an A0 sheet at 300 about 35 million: both are read. An ordinary
 /// page at 300 is about 8 million. A decoded image is three bytes for each
 /// pixel, 144 MB at the bound, beside what its reader holds while it decodes.
-/// The images of one page are held, decoded, until the engine has read that
-/// page's, and no longer: a scan of hundreds of pages is never held whole.
+/// One is held at a time, and until the engine has read it: a page of a few
+/// kilobytes can place one large image a thousand times.
 pub const LARGEST_IMAGE_PIXELS: u64 = 48_000_000;
 
 /// A word the engine was less sure of than this, of 100, is counted among
@@ -74,8 +74,6 @@ pub enum ExtractionFailed {
     Reader(ReaderFailed),
     /// The engine failed.
     Engine(OcrFailed),
-    /// The engine answered for another number of images than it was handed.
-    Answers { images: usize, answers: usize },
 }
 
 impl fmt::Display for ExtractionFailed {
@@ -83,10 +81,6 @@ impl fmt::Display for ExtractionFailed {
         match self {
             ExtractionFailed::Reader(failed) => write!(f, "the PDF reader failed: {failed}"),
             ExtractionFailed::Engine(failed) => write!(f, "the OCR engine failed: {failed}"),
-            ExtractionFailed::Answers { images, answers } => write!(
-                f,
-                "the OCR engine was handed {images} images and answered for {answers}"
-            ),
         }
     }
 }
@@ -465,13 +459,11 @@ impl<R: PdfReader, E: OcrEngine> PdfExtractor<R, E> {
     /// What the engine reads of the images some pages paint: the text, with
     /// each word placed on its page.
     ///
-    /// The engine is asked once for each page that has an image to read, with
-    /// that page's images, and a page's pixels are let go of before the next
-    /// page's are decoded. It is not asked for a page with no image. An image
-    /// over the pixel budget is not decoded, and one its reader does not
-    /// decode is passed over. The texts of one page's images are a line feed
-    /// apart, and two pages' an empty line apart. A page nothing was read from
-    /// has no item.
+    /// The engine is asked once for each image, and an image's pixels are let
+    /// go of before the next one is decoded. An image over the pixel budget is
+    /// not decoded, and one its reader does not decode is passed over. The
+    /// texts of one page's images are a line feed apart, and two pages' an
+    /// empty line apart. A page nothing was read from has no item.
     async fn read(&self, document: &R::Document, pages: &[u64]) -> Result<Recovered, Stopped> {
         let mut text = String::new();
         let mut length = 0;
@@ -479,34 +471,20 @@ impl<R: PdfReader, E: OcrEngine> PdfExtractor<R, E> {
         let mut confidences = Vec::new();
         let mut last = None;
         for &page in pages {
-            let mut matrices: Vec<Matrix> = Vec::new();
-            let mut images: Vec<Pixels> = Vec::new();
             for image in document.placed_images(page).await? {
                 if !within_budget(&image) {
                     continue;
                 }
-                if let Some(decoded) = document.decode(page, &image).await? {
-                    matrices.push(image.matrix);
-                    images.push(decoded);
-                }
-            }
-            if images.is_empty() {
-                continue;
-            }
-            let answers = self
-                .engine
-                .read(&images)
-                .await
-                .map_err(ExtractionFailed::Engine)?;
-            if answers.len() != images.len() {
-                return Err(ExtractionFailed::Answers {
-                    images: images.len(),
-                    answers: answers.len(),
-                }
-                .into());
-            }
-            for ((matrix, pixels), answer) in matrices.iter().zip(&images).zip(&answers) {
-                let found = assemble(answer);
+                let Some(pixels) = document.decode(page, &image).await? else {
+                    continue;
+                };
+                let (width, height) = (pixels.width(), pixels.height());
+                let read = self
+                    .engine
+                    .read(pixels)
+                    .await
+                    .map_err(ExtractionFailed::Engine)?;
+                let found = assemble(&read);
                 if found.text.trim().is_empty() {
                     continue;
                 }
@@ -517,9 +495,9 @@ impl<R: PdfReader, E: OcrEngine> PdfExtractor<R, E> {
                 }
                 items.extend(place(
                     &found.words,
-                    pixels.width(),
-                    pixels.height(),
-                    matrix,
+                    width,
+                    height,
+                    &image.matrix,
                     page,
                     length,
                 ));

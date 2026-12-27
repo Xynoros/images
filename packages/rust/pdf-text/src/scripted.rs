@@ -125,7 +125,9 @@ impl PdfDocument for ScriptedOpened {
 /// `documents` gives, for some bytes, the document they are, or why opening
 /// them fails. `opened` is the bytes of every document asked for, in order;
 /// `closed` every document that was let go of; and `decoded` every image that
-/// was decoded, as its page and its place among the page's images.
+/// was decoded, as its page and its place among the page's images. A clone is
+/// the same reader.
+#[derive(Clone)]
 pub struct ScriptedPdfReader {
     stamp: String,
     documents: HashMap<Vec<u8>, Result<ScriptedDocument, Unopened>>,
@@ -184,12 +186,11 @@ impl PdfReader for ScriptedPdfReader {
 /// other image.
 ///
 /// `reads` gives, for the bytes of some images' pixels, what is read of them.
-/// `asked` is the images of every call, in order: an engine is asked once for
-/// each page it is to read, and a test can hold that.
+/// `asked` is the image of every call, in order.
 pub struct ScriptedOcrEngine {
     stamp: String,
     reads: HashMap<Vec<u8>, OcrRead>,
-    asked: Mutex<Vec<Vec<Pixels>>>,
+    asked: Mutex<Vec<Pixels>>,
 }
 
 impl ScriptedOcrEngine {
@@ -204,7 +205,7 @@ impl ScriptedOcrEngine {
         }
     }
 
-    pub fn asked(&self) -> Vec<Vec<Pixels>> {
+    pub fn asked(&self) -> Vec<Pixels> {
         held(&self.asked).clone()
     }
 }
@@ -214,11 +215,9 @@ impl OcrEngine for ScriptedOcrEngine {
         &self.stamp
     }
 
-    async fn read(&self, images: &[Pixels]) -> Result<Vec<OcrRead>, OcrFailed> {
-        held(&self.asked).push(images.to_vec());
-        Ok(images
-            .iter()
-            .map(|image| self.reads.get(image.rgb()).cloned().unwrap_or_default())
-            .collect())
+    async fn read(&self, image: Pixels) -> Result<OcrRead, OcrFailed> {
+        let read = self.reads.get(image.rgb()).cloned().unwrap_or_default();
+        held(&self.asked).push(image);
+        Ok(read)
     }
 }

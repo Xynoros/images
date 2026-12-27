@@ -141,18 +141,13 @@ impl OcrEngine for TesseractEngine {
         &self.stamp
     }
 
-    async fn read(&self, images: &[Pixels]) -> Result<Vec<OcrRead>, OcrFailed> {
-        let mut reads = Vec::with_capacity(images.len());
-        for image in images {
-            // Deflating an image is work for a processor, and is done off the
-            // task's thread.
-            let image = image.clone();
-            let encoded = tokio::task::spawn_blocking(move || png(&image))
-                .await
-                .expect("deflating an image does not panic");
-            reads.push(read(&printed(&self.program, &READ, encoded).await?)?);
-        }
-        Ok(reads)
+    async fn read(&self, image: Pixels) -> Result<OcrRead, OcrFailed> {
+        // Deflating an image is work for a processor, and is done off the
+        // task's thread.
+        let encoded = tokio::task::spawn_blocking(move || png(&image))
+            .await
+            .expect("deflating an image does not panic");
+        read(&printed(&self.program, &READ, encoded).await?)
     }
 }
 

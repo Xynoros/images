@@ -21,9 +21,10 @@ what a bad end means are its caller's.
 - **An input** is bytes, or a file that is open. `unnamed` makes such a file,
   for a document that is asked about more than once.
 - **A run is held to** its `Limits`: a time, the memory it may name, and what it
-  may print. They are those of one process, so a program that starts others is
-  none to run here.
+  may print. The memory is each process's own limit, so a run is also marked as
+  the first that the system ends where memory runs out.
+- **Whatever the program started** is ended with it, however it ended.
 - **A caller who stops waiting** ends the run.
 
-`src/limits.rs` is the only unsafe code. The tests have a shell in the place of
+`src/limits.rs` and `src/group.rs` are the only unsafe code. The tests have a shell in the place of
 the program. `make test-rust` runs them.

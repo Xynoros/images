@@ -82,13 +82,10 @@ async fn engine() -> TesseractEngine {
 #[tokio::test]
 async fn the_words_of_an_image_are_read_in_their_lines_and_each_is_inside_the_image() {
     let image = legible().await;
-    let reads = engine().await.read(std::slice::from_ref(&image)).await;
-    let [read] = reads
-        .expect("the image is read")
-        .try_into()
-        .expect("one answer");
-    assert_eq!(lines(&read), [["RECOVERED", "FROM"], ["THE", "PIXELS"]]);
     let (width, height) = (f64::from(image.width()), f64::from(image.height()));
+    let read = engine().await.read(image).await;
+    let read = read.expect("the image is read");
+    assert_eq!(lines(&read), [["RECOVERED", "FROM"], ["THE", "PIXELS"]]);
     for line in read
         .paragraphs
         .iter()
@@ -109,30 +106,9 @@ async fn the_words_of_an_image_are_read_in_their_lines_and_each_is_inside_the_im
 
 #[tokio::test]
 async fn an_image_with_no_character_in_it_is_read_as_no_word() {
-    let reads = engine().await.read(&[bars()]).await;
-    let [read] = reads
-        .expect("the image is read")
-        .try_into()
-        .expect("one answer");
+    let read = engine().await.read(bars()).await;
+    let read = read.expect("the image is read");
     assert!(lines(&read).is_empty(), "{read:?}");
-}
-
-#[tokio::test]
-async fn each_image_has_an_answer_of_its_own_in_the_order_of_the_images() {
-    let reads = engine()
-        .await
-        .read(&[bars(), legible().await, bars()])
-        .await
-        .expect("the images are read");
-    let found: Vec<Vec<Vec<&str>>> = reads.iter().map(lines).collect();
-    assert_eq!(
-        found,
-        [
-            vec![],
-            vec![vec!["RECOVERED", "FROM"], vec!["THE", "PIXELS"]],
-            vec![]
-        ]
-    );
 }
 
 #[tokio::test]
@@ -151,11 +127,8 @@ async fn the_largest_image_that_is_decoded_is_read_in_the_memory_a_run_may_use()
         }
     }
     let page = Pixels::new(width as u32, height as u32, rgb).expect("the page is an image");
-    let reads = engine().await.read(&[page]).await;
-    let [read] = reads
-        .expect("the image is read")
-        .try_into()
-        .expect("one answer");
+    let read = engine().await.read(page).await;
+    let read = read.expect("the image is read");
     let one: [&[&str]; 2] = [&["RECOVERED", "FROM"], &["THE", "PIXELS"]];
     assert_eq!(lines(&read), one.repeat(copies));
 }

@@ -1,12 +1,14 @@
 //! What a run is given and held to, and how it ends, with a shell in the place
-//! of the program, which does as its test says. The shell starts no other
-//! program, since the limits are those of one process: `exec` puts one in the
-//! shell's own place.
+//! of the program, which does as its test says. `exec` puts another program in
+//! the shell's own place.
 
 use super::*;
 use std::collections::BTreeSet;
+use std::io::Read;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::ExitStatusExt;
+use tokio::sync::oneshot;
 use tokio::time::sleep;
 
 const MEGABYTE: u64 = 1024 * 1024;
@@ -308,6 +310,51 @@ async fn one_run_s_end_is_no_other_s() {
     assert!(matches!(loud, Err(Unanswered::TooMuchOutput)));
     assert!(dropped.is_err());
     assert_eq!(said("echo $PPID").await.trim(), itself.to_string());
+}
+
+#[tokio::test]
+async fn whatever_a_program_started_ends_with_it_however_it_ended() {
+    let short = Limits {
+        time: Duration::from_millis(300),
+        ..AMPLE
+    };
+    for (limits, then) in [
+        (AMPLE, "exit 0"),
+        (AMPLE, "exit 1"),
+        (AMPLE, "kill -SEGV $$"),
+        (AMPLE, "while :; do echo more; done"),
+        (short, "exec sleep 600"),
+        // The caller stops waiting for this one.
+        (AMPLE, "exec sleep 600"),
+    ] {
+        // What the shell starts holds the end of a pipe that is written to, and nothing else does once the shell is gone. A
+        // shell takes its input from what it starts beside itself, so the pipe is given another number first.
+        let (mut reading, writing) = std::io::pipe().expect("a pipe is made");
+        let script = format!("exec 3>&0; sleep 600 >/dev/null 2>&1 & {then}");
+        let (shell, arguments) = (shell(limits), ["-c", script.as_str()]);
+        let run = shell.answer(Asked {
+            arguments: &arguments,
+            input: Input::File(File::from(OwnedFd::from(writing))),
+            ..Asked::default()
+        });
+        let _ = tokio::time::timeout(Duration::from_secs(2), run).await;
+        // On a thread of its own, which nothing waits for where it never ends.
+        let (tell, told) = oneshot::channel();
+        std::thread::spawn(move || tell.send(reading.read_to_end(&mut Vec::new())));
+        tokio::time::timeout(Duration::from_secs(10), told)
+            .await
+            .unwrap_or_else(|_| panic!("something is left of `{script}`"))
+            .expect("the thread answers")
+            .expect("the pipe is read to its end");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_run_is_the_first_that_the_system_ends_when_memory_runs_out() {
+    assert_eq!(said("exec cat /proc/self/oom_score_adj").await, "1000\n");
+    // What it starts is marked too.
+    assert_eq!(said("cat /proc/self/oom_score_adj; :").await, "1000\n");
 }
 
 #[tokio::test]
