@@ -7,8 +7,8 @@ use xynolog_librarian_answers::gathering::Ungathered;
 use xynolog_librarian_answers::prompts::AnnotationSummary;
 use xynolog_librarian_answers::summary::summarize;
 
-use crate::doubles::{annotation_id, for_a_text, id, reference};
-use crate::gathering::{World, stored, tag};
+use crate::doubles::{Text, annotation_id, extracted, for_a_text, id, reference};
+use crate::gathering::{SETTLE, World, stored, stored_pdf, tag};
 use crate::table::{read, wire};
 
 const WAR: &str = "res-war";
@@ -54,8 +54,9 @@ async fn summarized(world: &World) -> Result<ContextualSummaryResponse, Ungather
         &request,
         &world.record,
         &world.content,
-        &world.anchored,
+        &world.texts.client,
         &world.model,
+        &mut world.settling(),
     )
     .await
 }
@@ -145,14 +146,13 @@ async fn a_text_that_is_not_there_or_cannot_be_read_fails_and_no_model_is_asked(
     let mut world = world(position());
     let pdf = json!({"representations": [{"rel": "display", "mediaType": "application/pdf", "storageUri": "file://war"}]});
     world.records(&stored(WAR, "Black Hawk War", pdf));
-    let absent = read(&json!({"kind": "not-yet"}));
-    world.anchored.held.insert(id(WAR), absent);
+    world.has_text(WAR, &[Text::NotYet]);
     let refused = refusal(&world).await;
     assert!(
         refused.starts_with("Resource content not found"),
         "{refused}"
     );
-    assert_eq!(world.anchored.asked.all(), [id(WAR)]);
+    assert_eq!(world.texts.asked(), [id(WAR)]);
 
     world.records(&stored(WAR, "Black Hawk War", json!({})));
     world.content.held.clear();
@@ -166,4 +166,14 @@ async fn a_model_that_fails_fails_the_request() {
     world.model.texts = vec![None];
     let refused = refusal(&world).await;
     assert!(refused.contains("the model is away"), "{refused}");
+}
+
+#[tokio::test]
+async fn a_text_that_was_just_added_is_waited_for_and_the_passage_is_found_in_it() {
+    let mut world = world(position());
+    world.records(&stored_pdf(WAR, "Black Hawk War"));
+    world.has_text(WAR, &[Text::NotYet, extracted(&text())]);
+    let answered = summarized(&world).await.expect("it is answered");
+    assert_eq!(answered.context.selected, PASSAGE);
+    assert_eq!(world.waited(), [(WAR.to_owned(), SETTLE.as_secs_f64())]);
 }

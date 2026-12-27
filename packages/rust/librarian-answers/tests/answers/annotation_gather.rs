@@ -1,6 +1,8 @@
 //! Gathering around an annotation (protocol/contract/LIBRARIAN.md §
 //! Gathering around an annotation).
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
 use xynolog::types::{GatherAnnotationOptions, GatherAnnotationRequest};
 use xynolog_graph::store::Reference;
@@ -9,10 +11,10 @@ use xynolog_librarian_answers::reads::Projection;
 use xynolog_vectors::store::{SearchFilter, SearchOptions, VectorSearchResult};
 
 use crate::doubles::{
-    Embedding, IndexFailure, annotation_id, described, for_a_text, hit, id, reference,
+    Embedding, IndexFailure, Text, annotation_id, described, extracted, for_a_text, hit, id,
+    reference,
 };
-use crate::gathering::{World, link, nodes, said, stored, tag};
-use crate::table::read;
+use crate::gathering::{SETTLE, World, link, nodes, said, stored, stored_pdf, tag};
 
 const MYTHS: &str = "res-myths";
 const OLYMPUS: &str = "res-olympus";
@@ -330,14 +332,13 @@ async fn an_annotation_of_more_than_100_entity_types_is_stated_by_its_first_100_
     assert_eq!(world.model.asked.all(), [for_a_text(&relating.prompt())]);
 }
 
-#[tokio::test]
-async fn a_text_that_is_not_there_yet_and_one_that_places_nothing_give_no_selection_and_the_gather_goes_on()
+#[tokio::test(start_paused = true)]
+async fn a_text_that_is_not_there_in_time_and_one_that_places_nothing_give_no_selection_and_the_gather_goes_on()
  {
     let mut no_text = world(&[]);
-    let pdf = json!({"representations": [{"rel": "display", "mediaType": "application/pdf", "storageUri": "file://myths"}]});
-    no_text.records(&stored(MYTHS, "Greek Myths", pdf));
-    let absent = read(&json!({"kind": "not-yet"}));
-    no_text.anchored.held.insert(id(MYTHS), absent);
+    no_text.records(&stored_pdf(MYTHS, "Greek Myths"));
+    no_text.has_text(MYTHS, &[Text::NotYet]);
+    no_text.smelt.takes = SETTLE * 2;
 
     let mut unplaced = world(&[]);
     unplaced.says(MYTHS, "Of pumpkins, nothing is told.");
@@ -350,6 +351,32 @@ async fn a_text_that_is_not_there_yet_and_one_that_places_nothing_give_no_select
         assert!(world.embedding.asked.all().is_empty());
         assert!(world.degraded.all().is_empty());
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_texts_of_the_resource_and_of_the_one_it_links_to_are_each_waited_for_out_of_one_bound()
+{
+    let mut world = linked("");
+    world.records(&stored_pdf(MYTHS, "Greek Myths"));
+    world.records(&stored_pdf(THEOGONY, "Theogony"));
+    let myths = extracted(&format!("{BEFORE}Zeus{AFTER}"));
+    world.has_text(MYTHS, &[Text::NotYet, myths]);
+    let theogony = extracted("Verily at the first Chaos came to be.");
+    world.has_text(THEOGONY, &[Text::NotYet, theogony]);
+    world.smelt.takes = Duration::from_secs(4);
+
+    let said = gathered(&world).await;
+
+    assert_eq!(said["focus"]["selected"], selected());
+    assert_eq!(
+        said["focus"]["targetContext"]["content"],
+        "Verily at the first Chaos came to be."
+    );
+    assert_eq!(
+        world.waited(),
+        [(MYTHS.to_owned(), 15.0), (THEOGONY.to_owned(), 11.0)]
+    );
+    assert!(world.content.asked.all().is_empty());
 }
 
 #[tokio::test]

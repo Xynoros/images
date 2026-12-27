@@ -34,6 +34,7 @@ mod said;
 pub mod schemas;
 pub mod score;
 pub mod searching;
+pub mod settling;
 pub mod summary;
 pub mod telemetry;
 pub mod text_search;

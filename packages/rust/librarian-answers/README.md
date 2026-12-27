@@ -15,10 +15,11 @@ that writes a store.
 
 | Module | What it is |
 |---|---|
-| `librarian` | The Librarian: it takes each frame of its stream, tells the two waits of each signal, and answers each request once |
-| `reads` | What it is handed beside the shared crates' traits: the record, the profiles, the anchored texts, the two waits, and the count of what a gather went without |
+| `librarian` | The Librarian: it takes each frame of its stream, tells the waits of each signal, and answers each request once |
+| `reads` | What it is handed beside the shared crates' traits: the record, the profiles, the waits, and the count of what a gather went without |
 | `record` | The record and the profiles, read over the bus |
-| `progress` | The two waits: what `weave:applied` and `smelt:settled` have signalled of each resource |
+| `progress` | What `weave:applied` and `smelt:settled` have signalled of each resource, which a request waits on |
+| `settling` | How long one request may wait for the Smelter, for its texts and for the index together |
 | `telemetry` | The count, on the meter the process installed |
 | `annotation_gather`, `resource_gather` | The context gathered around an annotation, and around a resource |
 | `gathering` | What both gathers read by and have in common, and why one is not answered |
@@ -39,9 +40,6 @@ that writes a store.
 | `schemas` | Whether both models hold a reply to a schema, which a Librarian that starts asks |
 | `bounds` | How many things a list of a reply holds at most, read from its schema |
 
-Of the traits in `reads`, the anchored texts have no implementation here:
-the gateway is the binary's to ask.
-
 The replies to the two searches have their principals named. A gather's and
 a summary's do not. The annotation and the resources in them are as the
 Archivist answered them, which has named their principals already, and the
@@ -53,7 +51,7 @@ no person named.
 - `tests/answers/` runs the score, search, knowledge-graph, derive-views,
   window, prompt and reply tables of Protocol's `specs/src/librarian` and the
   naming table of its `specs/src/principals`, read through the SDK, and what the contract says that no row of them states:
-  the gathers, the summary and the two waits among it. `librarian` is the
+  the gathers, the summary and the waits among it. `librarian` is the
   Librarian on a bus in the process, from the frame that asks to the reply.
   `messages` runs the tests that meet what each row of the messages table's
   `logged` is said of, and holds the lines they log to those rows.

@@ -6,6 +6,7 @@ use std::fmt;
 
 use serde_json::json;
 use xynolog::annotations::target_source;
+use xynolog::client::XynologClient;
 use xynolog::resources::primary_representation;
 use xynolog::types::{
     Annotation, GatheredContextMetadata, InvalidIdentifier, ResourceDescriptor, ResourceId,
@@ -23,10 +24,11 @@ use crate::resource_text::TextUnread;
 use crate::window::{Unplaced, WindowRefused};
 
 /// What a gather reads by: each a reference to what the binary hands over.
-pub struct Sources<'a, R, C, A, G, W, V, I, D> {
+pub struct Sources<'a, R, C, G, W, V, I, D> {
     pub record: &'a R,
     pub content: &'a C,
-    pub anchored: &'a A,
+    /// What reads a resource's anchored text.
+    pub client: &'a XynologClient,
     pub graph: &'a G,
     pub weave: &'a W,
     pub vectors: &'a V,
