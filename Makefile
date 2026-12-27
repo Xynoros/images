@@ -16,11 +16,9 @@ SDK_REPO ?= ../sdk
 ## SDK_ARTIFACTS=path: Use and verify this SDK artifact bundle instead
 ## SMOKE_TAG=tag: The image tag stack-up and smoke run
 SMOKE_TAG ?= local
-## E2E_SCRIPT=name: The E2E npm script
-E2E_SCRIPT ?= test:ci
 ## E2E_MODEL=id: The E2E KB's model; else the one init picks
 E2E_MODEL ?=
-## E2E_ARGS=words: Extra Playwright arguments, after --
+## E2E_ARGS=words: pytest's arguments for the specs, such as '-m slow' for the slow ones
 E2E_ARGS ?=
 ## XYNOLOG=path: The xynolog executable; else the one on PATH
 XYNOLOG ?=
@@ -88,9 +86,9 @@ test-ollama-live:
 stack-up:
 	@./tests/stack/smoke-stack.sh up "$(SMOKE_TAG)"
 
-## e2e: Run E2E_SCRIPT against a fresh KB beside the stack
+## e2e: Run the end-to-end specs against a fresh KB beside the stack, less those marked slow or model
 e2e:
-	@./tests/stack/smoke-stack.sh e2e --script "$(E2E_SCRIPT)" $(if $(strip $(E2E_MODEL)),--model "$(E2E_MODEL)") $(if $(strip $(E2E_ARGS)),-- $(E2E_ARGS))
+	@./tests/stack/smoke-stack.sh e2e $(if $(strip $(E2E_MODEL)),--model "$(E2E_MODEL)") $(if $(strip $(E2E_ARGS)),-- $(E2E_ARGS))
 
 ## stack-down: Stop the stack and remove failed E2E KBs
 stack-down:
@@ -103,7 +101,7 @@ smoke:
 	@status=0; down_status=0; \
 	./tests/stack/smoke-stack.sh up "$(SMOKE_TAG)" || status=$$?; \
 	if [ $$status -eq 0 ]; then \
-	  ./tests/stack/smoke-stack.sh e2e --script "$(E2E_SCRIPT)" $(if $(strip $(E2E_MODEL)),--model "$(E2E_MODEL)") $(if $(strip $(E2E_ARGS)),-- $(E2E_ARGS)) || status=$$?; \
+	  ./tests/stack/smoke-stack.sh e2e $(if $(strip $(E2E_MODEL)),--model "$(E2E_MODEL)") $(if $(strip $(E2E_ARGS)),-- $(E2E_ARGS)) || status=$$?; \
 	fi; \
 	./tests/stack/smoke-stack.sh down || down_status=$$?; \
 	if [ $$status -ne 0 ]; then exit $$status; else exit $$down_status; fi

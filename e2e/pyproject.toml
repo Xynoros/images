@@ -13,7 +13,7 @@ requires-python = ">=3.12"
 dependencies = ["cryptography", "httpx", "opentelemetry-api", "pydantic"]
 
 [dependency-groups]
-dev = ["anyio", "mypy==2.5.0", "pyright==1.1.414", "ruff==0.17.8", "pytest==9.2.0"]
+dev = ["anyio", "mypy==2.5.0", "pyright==1.1.414", "ruff==0.17.8", "pytest==9.2.0", "pytest-repeat==0.9.4"]
 
 [tool.uv]
 package = false

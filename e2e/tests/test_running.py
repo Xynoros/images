@@ -164,6 +164,17 @@ def test_what_is_kept_is_what_the_run_was_told(
     assert len(jaeger) == 3 * len(of)
 
 
+def test_a_spec_that_is_repeated_keeps_it_of_each_time(
+    specs: pytest.Pytester, jaeger: list[dict[str, list[str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("JAEGER_ATTACH", "always")
+    written(specs, "def test_repeated() -> None: ...")
+    run(specs, "specs", "--count=2").assert_outcomes(passed=2)
+    kept = sorted(kept.name for kept in specs.path.glob("test-results/*"))
+    assert kept == ["test_01_tried.test_repeated-1-2", "test_01_tried.test_repeated-2-2"]
+    assert len(jaeger) == 3 * 2
+
+
 def test_a_jaeger_that_does_not_answer_is_said_to_have_not(specs: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("JAEGER_QUERY_URL", "http://127.0.0.1:1")
     monkeypatch.setenv("JAEGER_SERVICES", "xynolog-worker")

@@ -2,13 +2,6 @@
 
 Sharp edges, and what to do about each.
 
-## Playwright version must match the Docker image tag
-
-When `@playwright/test` is upgraded, pull the matching
-`mcr.microsoft.com/playwright:v<version>-noble` image. A mismatch
-produces a "please update docker image as well" error at test
-startup. See [containers.md](containers.md).
-
 ## Container IPs change on every restart
 
 Apple's container runtime assigns a fresh bridge IP on every

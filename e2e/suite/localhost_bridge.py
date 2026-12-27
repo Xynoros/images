@@ -27,6 +27,8 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from ipaddress import IPv4Address
 from pathlib import Path
 
+import pytest
+
 from suite.sign_in import gateway
 
 __all__ = ["bridged", "forwarded", "mac_of"]
@@ -74,14 +76,13 @@ async def bridged(command: Sequence[str], ports: Mapping[int, int], host: str) -
 
     servers = [await asyncio.start_server(answering(there), "127.0.0.1", here) for here, there in ports.items()]
     process = await asyncio.create_subprocess_exec(*command)
+    # Whoever interrupts this means the command: a run of pytest then reports what it has.
+    loop = asyncio.get_running_loop()
+    loop.add_signal_handler(signal.SIGINT, process.send_signal, signal.SIGINT)
     try:
         return await process.wait()
-    except asyncio.CancelledError:
-        # Whoever interrupts this means the command: a run of pytest then reports what it has.
-        process.send_signal(signal.SIGINT)
-        await process.wait()
-        raise
     finally:
+        loop.remove_signal_handler(signal.SIGINT)
         for server in servers:
             server.close()
 
@@ -95,4 +96,7 @@ async def _carried(source: asyncio.StreamReader, sink: asyncio.StreamWriter) -> 
 
 
 if __name__ == "__main__":
-    sys.exit(asyncio.run(bridged(sys.argv[1:], forwarded(gateway().port), mac_of(Path("/proc/net/route").read_text()))))
+    try:
+        sys.exit(asyncio.run(bridged(sys.argv[1:], forwarded(gateway().port), mac_of(Path("/proc/net/route").read_text()))))
+    except pytest.exit.Exception as untold:
+        sys.exit(untold.msg)

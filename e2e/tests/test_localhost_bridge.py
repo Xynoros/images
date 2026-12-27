@@ -26,6 +26,19 @@ ASKING = dedent("""
 """)
 """Asks a port of localhost, and ends with 3 when the gateway answered, 4 when nobody did."""
 
+INTERRUPTING = dedent("""
+    import os, signal, socket, sys, time
+    with socket.create_connection(("127.0.0.1", int(sys.argv[1]))) as asked:
+        asked.shutdown(socket.SHUT_WR)
+        asked.recv(4096)
+    try:
+        os.kill(os.getppid(), signal.SIGINT)
+        time.sleep(50)
+    except KeyboardInterrupt:
+        sys.exit(7)
+""")
+"""Interrupts whoever runs it, once the gateway has answered, and ends with 7 when it is interrupted itself."""
+
 
 @asynccontextmanager
 async def gateway() -> AsyncGenerator[int]:
@@ -62,6 +75,12 @@ async def test_a_command_reaches_the_gateway_at_localhost_and_its_status_is_the_
     here = await unused_port()
     async with gateway() as there:
         assert await bridged([sys.executable, "-c", ASKING, str(here)], {here: there}, "127.0.0.1") == 3
+
+
+async def test_an_interruption_is_passed_on_and_the_commands_status_is_still_the_bridges() -> None:
+    here = await unused_port()
+    async with gateway() as there:
+        assert await bridged([sys.executable, "-c", INTERRUPTING, str(here)], {here: there}, "127.0.0.1") == 7
 
 
 async def test_a_port_nobody_answers_at_closes_and_says_so(capsys: pytest.CaptureFixture[str]) -> None:
