@@ -1,6 +1,6 @@
 //! The Archivist's state: the record and what stands around it. One lock
-//! holds the record, so an event is appended, its views changed and its fact
-//! queued before the next is begun.
+//! holds the record, so a command's events for a stream are on the disk, their
+//! views changed and their facts queued before the next append is begun.
 
 use crate::anchored::SmeltProgress;
 use crate::content::Content;
@@ -17,16 +17,20 @@ use tokio::sync::{OwnedMutexGuard, RwLock};
 use xynolog::channels::{Channel, MarkAdded, MarkBodyUpdated, Recorded};
 use xynolog::service_texts::{
     archivist_messages_refusals_annotated_resource_not_found,
-    archivist_messages_refusals_annotation_not_found,
-    archivist_messages_refusals_resource_not_found,
+    archivist_messages_refusals_annotation_not_found, archivist_messages_refusals_call_not_found,
+    archivist_messages_refusals_conversation_not_found,
+    archivist_messages_refusals_message_not_found, archivist_messages_refusals_resource_not_found,
+    archivist_messages_refusals_run_not_found, archivist_messages_refusals_turn_not_found,
 };
-use xynolog::types::ArchivistConfig;
-use xynolog::types::{CommandErrorCode, InvalidIdentifier};
+use xynolog::types::{ArchivistConfig, CommandErrorCode, Instrument, InvalidIdentifier};
+use xynolog_archivist_record::catalog::{Catalog, Page, Told};
 use xynolog_archivist_record::kb::Committed;
+use xynolog_archivist_record::log::{Events, NotAppended};
 use xynolog_archivist_record::record::Record;
 use xynolog_archivist_record::view;
-use xynolog_archivist_record::{Object, SYSTEM};
+use xynolog_archivist_record::{Object, RecordError};
 use xynolog_archivist_staging::Staging;
+use xynolog_core::streams::StreamName;
 
 /// A clone token: the resource it lets its holder copy, and until when.
 pub struct CloneToken {
@@ -43,17 +47,20 @@ pub struct Archivist {
     /// The resources being given a file, by id: an upload sent again while the
     /// first is recorded waits for it, and a resource gains one file at a time.
     pub resources: Locks,
+    /// The conversations being added to, by id: what is sent of one, by command
+    /// and by upload, is handled one at a time.
+    pub conversations: Locks,
     /// The places in the working tree a file is being stored at or taken into
     /// the record from, each by what all its names have in common. Whoever
-    /// holds a resource too holds it first.
+    /// holds a resource too has taken the resource before them.
     pub places: Locks,
     /// The working tree's files. Whoever stores one, or takes one into the
     /// record, shares them. An upload that takes its files out again when it is
     /// refused has them alone, from before it stores the first until it can no
     /// longer be refused, so that nobody has recorded one of those it takes
     /// out. Holding their places keeps that for the names we know a place by,
-    /// and a disk may have others. Whoever holds a resource or a place holds
-    /// it first.
+    /// and a disk may have others. Whoever holds a resource, a conversation or
+    /// a place too has taken those before the files.
     pub files: RwLock<()>,
     pub content: Content,
     pub staging: Arc<dyn Staging>,
@@ -95,6 +102,28 @@ impl Refusal {
     pub fn annotation_not_found() -> Refusal {
         Refusal::not_found(archivist_messages_refusals_annotation_not_found())
     }
+
+    /// A conversation that has no turn.
+    pub fn conversation_not_found() -> Refusal {
+        Refusal::not_found(archivist_messages_refusals_conversation_not_found())
+    }
+
+    pub fn run_not_found(run_id: &str) -> Refusal {
+        Refusal::not_found(archivist_messages_refusals_run_not_found(run_id))
+    }
+
+    pub fn turn_not_found(turn_id: &str) -> Refusal {
+        Refusal::not_found(archivist_messages_refusals_turn_not_found(turn_id))
+    }
+
+    /// The resource a turn says its message is.
+    pub fn message_not_found() -> Refusal {
+        Refusal::not_found(archivist_messages_refusals_message_not_found())
+    }
+
+    pub fn call_not_found(run_id: &str, call_id: &str) -> Refusal {
+        Refusal::not_found(archivist_messages_refusals_call_not_found(run_id, call_id))
+    }
 }
 
 impl From<String> for Refusal {
@@ -112,8 +141,8 @@ impl From<&str> for Refusal {
     }
 }
 
-impl From<xynolog_archivist_record::RecordError> for Refusal {
-    fn from(error: xynolog_archivist_record::RecordError) -> Refusal {
+impl From<RecordError> for Refusal {
+    fn from(error: RecordError) -> Refusal {
         Refusal::from(error.to_string())
     }
 }
@@ -151,25 +180,56 @@ where
 }
 
 /// An event of `C`, whose own payload is `payload`, as a command builds one.
-pub fn recorded<C: Recorded>(resource_id: Option<&str>, user: &str, payload: &C::Event) -> Object
+pub fn recorded<C: Recorded>(
+    resource_id: Option<&str>,
+    user: &str,
+    instrument: Option<&[Instrument]>,
+    payload: &C::Event,
+) -> Object
 where
     C::Event: Serialize,
 {
-    event(C::NAME, resource_id, user, event_payload::<C>(payload))
+    event(
+        C::NAME,
+        resource_id,
+        user,
+        instrument,
+        event_payload::<C>(payload),
+    )
 }
 
 /// An event as a command builds one: its type, the resource it is about when
-/// it is about one, who sent the command, and its payload.
-pub fn event(kind: &str, resource_id: Option<&str>, user: &str, payload: Object) -> Object {
+/// it is about one, who sent the command, what they say they did it with when
+/// they say, and its payload.
+pub fn event(
+    kind: &str,
+    resource_id: Option<&str>,
+    user: &str,
+    instrument: Option<&[Instrument]>,
+    payload: Object,
+) -> Object {
     let mut event = Object::new();
     event.insert("type".into(), json!(kind));
     if let Some(resource_id) = resource_id {
         event.insert("resourceId".into(), json!(resource_id));
     }
     event.insert("userId".into(), json!(user));
+    if let Some(instrument) = instrument {
+        event.insert("instrument".into(), json!(instrument));
+    }
     event.insert("version".into(), json!(1));
     event.insert("payload".into(), Value::Object(payload));
     event
+}
+
+/// The id of the annotation `event` adds or changes the body of, whose fact
+/// carries it.
+fn annotation_changed(event: &Object) -> Option<&Value> {
+    match event.get("type").and_then(Value::as_str) {
+        Some(MarkAdded::NAME) => event["payload"]["annotation"].get("id"),
+        Some(MarkBodyUpdated::NAME) => event["payload"].get("annotationId"),
+        _ => None,
+    }
 }
 
 impl Archivist {
@@ -189,6 +249,7 @@ impl Archivist {
             kb,
             record: Mutex::new(record),
             resources: Locks::default(),
+            conversations: Locks::default(),
             places: Locks::default(),
             files: RwLock::new(()),
             staging,
@@ -220,96 +281,188 @@ impl Archivist {
         locked(&self.record)
     }
 
-    /// Append an event: write its line, change the views, stage what
-    /// changed, and queue its fact, carrying its annotation when its type
-    /// calls for one. Answers the stored event.
-    pub fn append(&self, event: Object) -> Result<Object, Refusal> {
+    /// Append events of one stream: put them on the disk, change the views,
+    /// stage what changed, and queue the fact of each, carrying its annotation
+    /// when its type calls for one. A resource's view is read for it, and may be
+    /// large: whoever looked at it before drops theirs first.
+    pub fn append(&self, events: Vec<Object>) -> Result<(), Refusal> {
+        tokio::task::block_in_place(|| self.append_to(&mut self.record(), events))
+    }
+
+    /// Append an event of the vocabulary or of a principal, unless it says
+    /// what its stream said last of the same thing: compared and appended with
+    /// the record held once, so that of two alike sent at once, one is
+    /// appended. Answers whether it was.
+    pub fn append_unless_repeated(&self, event: Object) -> Result<bool, Refusal> {
         tokio::task::block_in_place(|| {
             let mut record = self.record();
-            let recorded = record.append(event)?;
-            for path in &recorded.changed {
-                self.staging.stage(path);
+            if record.repeats(&event)? {
+                return Ok(false);
             }
-            let stored = recorded.event;
-            let mut published = stored.clone();
-            let annotation_id = match stored.get("type").and_then(Value::as_str) {
-                Some(MarkAdded::NAME) => stored["payload"]["annotation"].get("id").cloned(),
-                Some(MarkBodyUpdated::NAME) => stored["payload"].get("annotationId").cloned(),
-                _ => None,
-            };
-            if let (Some(annotation_id), Some(resource_id)) = (
-                annotation_id,
-                stored.get("resourceId").and_then(Value::as_str),
-            ) && let Some(view) = record.views.get(resource_id)?
-                && let Some(annotation) = view["annotations"]["annotations"]
-                    .as_array()
-                    .and_then(|held| held.iter().find(|a| a.get("id") == Some(&annotation_id)))
-            {
-                published.insert("annotation".into(), annotation.clone());
-            }
-            self.unpublished.fetch_add(1, Ordering::SeqCst);
-            let _ = self.facts.send(published);
-            Ok(stored)
+            self.append_to(&mut record, vec![event])?;
+            Ok(true)
         })
     }
 
-    /// A resource's view as held, or none.
+    /// Append to the record while it is held. Where the disk may not have what
+    /// the log holds the process ends, before anything reads the record again.
+    fn append_to(&self, record: &mut Record, events: Vec<Object>) -> Result<(), Refusal> {
+        let appended = match record.append(events) {
+            Ok(appended) => appended,
+            Err(NotAppended::Refused(why)) => return Err(why.into()),
+            Err(NotAppended::Unsure(why)) => {
+                xynolog_logging::error(
+                    "The disk may not have what was written to the event log: the Archivist ends",
+                    json!({ "component": "archivist", "error": why.to_string() }),
+                );
+                std::process::exit(1);
+            }
+        };
+        for path in &appended.changed {
+            self.staging.stage(path);
+        }
+        let annotated = appended
+            .events
+            .iter()
+            .find(|event| annotation_changed(event).is_some())
+            .and_then(|event| event.get("resourceId")?.as_str());
+        let view = match annotated {
+            Some(resource_id) => record.view(resource_id)?,
+            None => None,
+        };
+        let annotations = view
+            .as_ref()
+            .and_then(|view| view["annotations"]["annotations"].as_array());
+        for mut fact in appended.events {
+            let annotation = annotation_changed(&fact)
+                .zip(annotations)
+                .and_then(|(id, held)| held.iter().find(|a| a.get("id") == Some(id)));
+            if let Some(annotation) = annotation {
+                fact.insert("annotation".into(), annotation.clone());
+            }
+            self.unpublished.fetch_add(1, Ordering::SeqCst);
+            let _ = self.facts.send(fact);
+        }
+        Ok(())
+    }
+
+    /// A resource's view, as `Record::view` has it. None for a resource with no
+    /// events.
     pub fn held_view(&self, resource_id: &str) -> Result<Option<Object>, Refusal> {
         Ok(tokio::task::block_in_place(|| {
-            self.record().views.get(resource_id)
+            self.record().view(resource_id)
         })?)
     }
 
-    /// Every event of a stream, oldest first.
-    pub fn events(&self, stream: &str) -> Result<Vec<Object>, Refusal> {
-        Ok(tokio::task::block_in_place(|| self.record().log.read(stream))?.events)
+    /// What `ask` finds in the catalog. When there is no telling every resource,
+    /// that is logged.
+    fn catalog<T>(&self, ask: impl FnOnce(&Catalog) -> T) -> Result<T, Refusal> {
+        let answer = tokio::task::block_in_place(|| self.record().catalog().map(ask));
+        answer.map_err(|error| {
+            xynolog_logging::error(
+                "The views cannot be read",
+                json!({ "component": "archivist", "error": error.to_string() }),
+            );
+            error.into()
+        })
     }
 
-    /// Every event of a resource, oldest first: none for the knowledge
-    /// base's own stream, which is no resource's.
-    pub fn resource_events(&self, resource_id: &str) -> Result<Vec<Object>, Refusal> {
+    /// A part of the list of resources, as `Catalog::page` has it.
+    pub fn page(
+        &self,
+        archived: Option<bool>,
+        entity_type: Option<&str>,
+        made_for_conversation: Option<bool>,
+        offset: u64,
+        limit: u64,
+    ) -> Result<Page, Refusal> {
+        self.catalog(|catalog| {
+            catalog.page(archived, entity_type, made_for_conversation, offset, limit)
+        })
+    }
+
+    /// Of each of `uris` that the index says a resource has a file at, what
+    /// there is to tell of that resource. The record is let go after each, so
+    /// that a directory of many files holds nobody up.
+    pub fn told_of<'a>(
+        &self,
+        uris: impl Iterator<Item = &'a String>,
+    ) -> Result<HashMap<String, Told>, Refusal> {
+        let holder = |uri: &'a String| match self.record().index.resolve(uri) {
+            Ok(holder) => Some(Ok((uri, holder?))),
+            Err(error) => Some(Err(error)),
+        };
+        let holders: Vec<(&String, String)> =
+            tokio::task::block_in_place(|| uris.filter_map(holder).collect::<Result<_, _>>())?;
+        let ids = holders.iter().map(|(_, holder)| holder.clone()).collect();
+        let told = self.catalog(|catalog| catalog.told(&ids))?;
+        Ok(holders
+            .into_iter()
+            .filter_map(|(uri, holder)| Some((uri.clone(), told.get(&holder)?.clone())))
+            .collect())
+    }
+
+    /// What `ask` makes of the events of a resource, oldest first. The record is
+    /// held while it does.
+    pub fn events<T>(
+        &self,
+        resource_id: &str,
+        ask: impl FnOnce(&mut Events) -> Result<T, RecordError>,
+    ) -> Result<T, Refusal> {
         Ok(tokio::task::block_in_place(|| {
-            self.record().resource_events(resource_id)
+            let record = self.record();
+            let mut events = record.resource_events(resource_id)?;
+            ask(&mut events)
         })?)
     }
 
-    /// Every event of the knowledge base's own stream.
-    pub fn system_events(&self) -> Result<Vec<Object>, Refusal> {
-        self.events(SYSTEM)
+    /// A resource's view, or none, and what `ask` makes of its events, oldest
+    /// first: read together, for an append that hangs on them.
+    pub fn held_to_append<T>(
+        &self,
+        resource_id: &str,
+        ask: impl FnOnce(&mut Events) -> Result<T, RecordError>,
+    ) -> Result<(Option<Object>, T), Refusal> {
+        Ok(tokio::task::block_in_place(|| {
+            let mut record = self.record();
+            let answer = record.ask_resource_to_append(resource_id, ask)?;
+            Ok::<_, RecordError>((record.view(resource_id)?, answer))
+        })?)
     }
 
     /// A stream's events from sequence `from` on, at most `at_most` of them,
     /// and the sequence number of its last event, read together.
     pub fn events_from(
         &self,
-        stream: &str,
+        stream: &StreamName,
         from: u64,
         at_most: usize,
     ) -> Result<(Vec<Object>, u64), Refusal> {
         Ok(tokio::task::block_in_place(|| {
             let record = self.record();
-            let read = record.log.read_from(stream, from, at_most)?;
+            let events = record.log.read_from(stream, from, at_most)?;
             let last = record.log.last_sequence(stream)?;
-            Ok::<_, xynolog_archivist_record::RecordError>((read.events, last))
+            Ok::<_, RecordError>((events, last))
         })?)
     }
 
-    /// Every stream of the log, the knowledge base's own among them, each
-    /// with the sequence number of its last event.
-    pub fn streams(&self) -> Result<Vec<(String, u64)>, Refusal> {
+    /// Every stream of the log that has an event, each with the sequence
+    /// number of its last.
+    pub fn streams(&self) -> Result<Vec<(StreamName, u64)>, Refusal> {
         Ok(tokio::task::block_in_place(|| {
             let record = self.record();
-            let (mut streams, _) = record.log.streams()?;
-            if record.log.stream_dir(SYSTEM)?.is_dir() {
-                streams.push(SYSTEM.to_owned());
+            let streams = record.log.streams()?;
+            if let Some((_, error)) = streams.unread.into_iter().next() {
+                return Err(error);
             }
-            streams
-                .into_iter()
-                .map(|stream| {
-                    let last = record.log.last_sequence(&stream)?;
-                    Ok((stream, last))
-                })
-                .collect::<Result<Vec<_>, xynolog_archivist_record::RecordError>>()
+            let mut listed = Vec::new();
+            for stream in streams.names {
+                match record.log.last_sequence(&stream)? {
+                    0 => {}
+                    last => listed.push((stream, last)),
+                }
+            }
+            Ok(listed)
         })?)
     }
 }
@@ -346,9 +499,34 @@ pub fn representation_of<'a>(view: &'a Object, checksum: &str) -> Option<&'a Obj
 
 #[cfg(test)]
 mod tests {
-    use super::Refusal;
+    use super::{Refusal, event};
+    use serde_json::json;
     use std::collections::BTreeMap;
+    use xynolog::channels::{Channel, MarkRemoved};
     use xynolog::service_tables::archivist_messages;
+    use xynolog::types::Instrument;
+    use xynolog_archivist_record::Object;
+
+    /// What a sender did it with stands beside who they are. Of one who does
+    /// not say, the event says nothing.
+    #[test]
+    fn an_event_says_what_it_was_done_with_beside_who_did_it() {
+        const ALICE: &str = "did:web:kb.example:users:alice";
+        let written = |instrument: Option<&[Instrument]>| {
+            let mut payload = Object::new();
+            payload.insert("annotationId".into(), json!("ann-1"));
+            let made = event(MarkRemoved::NAME, Some("res-1"), ALICE, instrument, payload);
+            serde_json::to_string(&made).expect("an event serializes")
+        };
+        assert_eq!(
+            written(Some(&[Instrument::new("A pencil")])),
+            r#"{"type":"mark:removed","resourceId":"res-1","userId":"did:web:kb.example:users:alice","instrument":[{"name":"A pencil"}],"version":1,"payload":{"annotationId":"ann-1"}}"#
+        );
+        assert_eq!(
+            written(None),
+            r#"{"type":"mark:removed","resourceId":"res-1","userId":"did:web:kb.example:users:alice","version":1,"payload":{"annotationId":"ann-1"}}"#
+        );
+    }
 
     /// Each refusal that Protocol's table gives a code is made here, in the
     /// table's words and with its code. A row that gains a code fails this
@@ -362,6 +540,14 @@ mod tests {
                 Refusal::annotated_resource_not_found("{resourceId}"),
             ),
             ("annotation-not-found", Refusal::annotation_not_found()),
+            ("conversation-not-found", Refusal::conversation_not_found()),
+            ("run-not-found", Refusal::run_not_found("{runId}")),
+            ("turn-not-found", Refusal::turn_not_found("{turnId}")),
+            ("message-not-found", Refusal::message_not_found()),
+            (
+                "call-not-found",
+                Refusal::call_not_found("{runId}", "{callId}"),
+            ),
         ])
         .into_iter()
         .map(|(name, refusal)| (name.to_owned(), (refusal.code, refusal.message)))

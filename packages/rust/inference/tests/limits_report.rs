@@ -31,7 +31,6 @@ use xynolog::channels::{
 };
 use xynolog::errors::{BusRequestError, TransportError, TransportErrorCode};
 use xynolog::event_bus::EventBus;
-use xynolog::protocol_data::worker_messages;
 use xynolog::testing::FaultyTransport;
 use xynolog::timing::{ClientTiming, INFERENCE_LIMITS_TIMEOUT};
 use xynolog::transport::{
@@ -48,6 +47,7 @@ use xynolog_inference::error::{InferenceError, ProviderStatusError};
 use xynolog_inference::limits_report::answer_limits_requests;
 use xynolog_inference::once::Once;
 use xynolog_logging::testing::{line_of, logged_by, logging};
+use xynolog_protocol_data::worker_messages;
 
 /// How far short of the bound, and how far past it, a test moves the clock.
 const MOMENT: Duration = Duration::from_millis(100);
@@ -195,6 +195,10 @@ impl InferenceClient for Client {
     }
 
     fn verify_detection_yield(&self) -> bool {
+        true
+    }
+
+    fn sends_temperature(&self) -> bool {
         true
     }
 

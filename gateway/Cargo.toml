@@ -29,27 +29,31 @@ opentelemetry = { workspace = true, features = ["trace", "metrics"] }
 percent-encoding.workspace = true
 reqwest = { workspace = true, features = ["rustls-no-provider", "stream", "json"] }
 ring.workspace = true
-rustls = { workspace = true, features = ["ring", "std"] }
 xynolog.workspace = true
 xynolog-core = { workspace = true, features = ["nats"] }
 xynolog-http-service.workspace = true
 xynolog-http-transport.workspace = true
 xynolog-logging.workspace = true
 xynolog-observability.workspace = true
+xynolog-service.workspace = true
 xynolog-service-account.workspace = true
 xynolog-telemetry.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
 socket2.workspace = true
 tikv-jemallocator.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "signal", "sync", "io-util", "fs"] }
+tokio = { workspace = true, features = ["rt", "macros", "net", "time", "sync", "io-util", "fs"] }
 tower = { workspace = true, features = ["util"] }
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
+# What a binary installs, so that a test asks by its client too.
+rustls = { workspace = true, features = ["ring", "std"] }
 # The reads client's retry, and the waits for the Archivist's answers, on tokio's paused clock.
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["process", "test-util"] }
 # The bus log's lines, kept for a test to read.
 xynolog = { workspace = true, features = ["testing"] }
 # What a test logs, read back.
 xynolog-logging = { workspace = true, features = ["testing"] }
+xynolog-protocol-data.workspace = true
+xynolog-service = { workspace = true, features = ["testing"] }

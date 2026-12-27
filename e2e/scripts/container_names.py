@@ -3,7 +3,7 @@ The containers a ``--containers`` list names, for the e2e log scripts.
 
 Each entry is a full container name (``xynolog-…``), used as is, or a bare
 product (``gateway``): the one container that ``container list --all`` shows
-as ``xynolog-<product>`` (the machine's, such as the Browser) or
+as ``xynolog-<product>`` (the machine's, such as Ollama) or
 ``xynolog-<kb>-<product>`` (a knowledge base's, such as the gateway and the
 smelter). With several knowledge bases running, a bare product matches
 several and is skipped: name those containers in full. ``worker`` is every

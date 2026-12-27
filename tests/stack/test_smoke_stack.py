@@ -11,21 +11,12 @@ from pathlib import Path
 from typing import TypedDict, override
 
 SOURCE = Path(__file__).with_name("smoke-stack.sh")
-DOCUMENTS = {
-    "browser": "image: ghcr.io/xynolog/xynolog-browser:previous\nkeep: browser-setting\n",
-    "worker": "image: ghcr.io/xynolog/xynolog-worker:previous\nkeep: worker-setting\n",
-}
+WORKER_DOCUMENT = "image: ghcr.io/xynolog/xynolog-worker:previous\nkeep: worker-setting\n"
 ISSUER = "http://192.0.2.1:8080/realms/example.github.io-stack-smoke"
 PROTECTED_RESOURCE = {
     "resource": "https://example.github.io/stack-smoke",
     "authorization_servers": [ISSUER],
     "bearer_methods_supported": ["header"],
-}
-# Keycloak's shape: the token endpoint again under mtls_endpoint_aliases, after the top-level one.
-DISCOVERY = {
-    "issuer": ISSUER,
-    "token_endpoint": f"{ISSUER}/protocol/openid-connect/token",
-    "mtls_endpoint_aliases": {"token_endpoint": f"{ISSUER}/protocol/openid-connect/token"},
 }
 # Each init writes a KnowledgeBase document whose gateway has a port of its own,
 # as init gives a knowledge base beside another the next port block.
@@ -58,10 +49,11 @@ elif command == "settings":
 elif command == "start":
     starts = root / "starts.jsonl"
     count = len(starts.read_text().splitlines()) if starts.exists() else 0
-    snapshot = {name: (root / "state home" / f"{name}.yaml").read_text() for name in ("browser", "worker")}
-    snapshot["gateway"] = (Path.cwd() / ".xynolog/stack/knowledge-base.yaml").read_text()
-    snapshot["cwd"] = os.getcwd()
-    log("starts.jsonl", snapshot)
+    log("starts.jsonl", {
+        "worker": (root / "state home/worker.yaml").read_text(),
+        "gateway": (Path.cwd() / ".xynolog/stack/knowledge-base.yaml").read_text(),
+        "cwd": os.getcwd(),
+    })
     statuses = os.environ["SMOKE_TEST_START_STATUS"].split(",")
     sys.exit(int(statuses[min(count, len(statuses) - 1)]))
 elif command in ("stop", "clean", "forget", "useradd", "status"):
@@ -74,6 +66,13 @@ elif command in ("stop", "clean", "forget", "useradd", "status"):
         print("    queue    " + os.environ["SMOKE_TEST_QUEUE"])
 """
 DRAINED = "0 pending · 0 running · 4 completed · 0 failed since worker start"
+# The SDK artifact bundle's npm packages, as its artifacts.json lists them, beside a crate, which the
+# suite has no use for.
+BUNDLE = [
+    {"ecosystem": "npm", "package": "@xynolog/core", "version": "0.9.0", "path": "npm/xynolog-core-0.9.0.tgz"},
+    {"ecosystem": "npm", "package": "@xynolog/http-transport", "version": "0.9.0", "path": "npm/xynolog-http-transport-0.9.0.tgz"},
+    {"ecosystem": "cargo", "package": "xynolog-core", "version": "0.9.0", "path": "cargo/xynolog-core-0.9.0.crate"},
+]
 
 
 class Init(TypedDict):
@@ -97,29 +96,40 @@ class SmokeStackTest(unittest.TestCase):
         runtime_helper = self.root / "build-tools/container-runtime.sh"
         runtime_helper.parent.mkdir(parents=True)
         shutil.copyfile(SOURCE.parents[2] / "build-tools/container-runtime.sh", runtime_helper)
-        e2e_package = self.root / "e2e/package.json"
-        e2e_package.parent.mkdir(parents=True)
-        shutil.copyfile(SOURCE.parents[2] / "e2e/package.json", e2e_package)
+        for name in ("e2e/package.json", "e2e/scripts/stage-sdk.py"):
+            copied = self.root / name
+            copied.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(SOURCE.parents[2] / name, copied)
+        self.bundle = self.root / "sdk bundle"
+        for artifact in BUNDLE:
+            archive = self.bundle / artifact["path"]
+            archive.parent.mkdir(parents=True, exist_ok=True)
+            archive.write_text(f"{artifact['package']} of the bundle")
+        (self.bundle / "artifacts.json").write_text(json.dumps({"artifacts": BUNDLE}))
+        self.resolve_bundle(f"printf '%s\\n' '{self.bundle}'")
         for directory in ("bin", "state home"):
             (self.root / directory).mkdir(parents=True)
-        for name, text in DOCUMENTS.items():
-            (self.root / "state home" / f"{name}.yaml").write_text(text)
+        self.worker_document = self.root / "state home/worker.yaml"
+        self.worker_document.write_text(WORKER_DOCUMENT)
         self.xynolog = self.root / "bin/xynolog"
         self.xynolog.write_text(f"#!{sys.executable}\n" + LAUNCHER)
         self.xynolog.chmod(0o755)
         self.use_runtime("smoke-test-runtime", 0)
+
+    def resolve_bundle(self, body: str) -> None:
+        """Stand in for build-tools' script that prints the SDK artifact bundle it verified."""
+        (self.root / "build-tools/prepare-sdk-artifacts.sh").write_text(f"{body}\n")
 
     def use_runtime(self, runtime: str, e2e_status: int) -> None:
         self.runtime = runtime
         log = self.root / "runtime.log"
         for name, body in {
             # The gateway names an issuer on a host of the runtime's choosing, which
-            # answers discovery and the Browser's origin. The URL is curl's last argument.
+            # answers discovery. The URL is curl's last argument.
             "curl": f'for url; do :; done\nprintf "%s\\n" "$url" >> "{self.root / "curl.log"}"\n'
             'case "$url" in\n'
             f"  */.well-known/oauth-protected-resource) printf '%s' '{json.dumps(PROTECTED_RESOURCE)}' ;;\n"
-            f"  {ISSUER}/.well-known/openid-configuration) printf '%s' '{json.dumps(DISCOVERY)}' ;;\n"
-            f"  {DISCOVERY['token_endpoint']}) printf 'access-control-allow-origin: http://localhost:3000\\n' ;;\n"
+            f"  {ISSUER}/.well-known/openid-configuration) printf '%s' '{json.dumps({'issuer': ISSUER})}' ;;\n"
             "  *) exit 7 ;;\n"
             "esac",
             "nc": "exit 1",
@@ -128,8 +138,10 @@ class SmokeStackTest(unittest.TestCase):
             # sleep returning at once outran.
             "sleep": '[ "$*" = 10 ] && exit 0\nexec /bin/sleep "$@"',
             runtime: f'printf "%s\\n" "$*" >> "{log}"\n'
-            # The suite's run: after `sh -c <script>`, the shell's $0 and arguments, one per field.
+            # The suite's run: after `sh -c <script>`, the shell's $0 and arguments, one per field, and
+            # what e2e/.sdk holds for it to install.
             'if [ "$1" = run ]; then\n'
+            f'  ls "{self.root / "e2e/.sdk"}" > "{self.root / "staged.log"}"\n'
             '  while [ $# -gt 0 ] && [ "$1" != -c ]; do shift; done\n'
             "  shift 2\n"
             f'  printf "%s\\t" "$@" >> "{self.root / "suites.log"}"\n'
@@ -177,7 +189,7 @@ class SmokeStackTest(unittest.TestCase):
         return [json.loads(line) for line in self.logged("xynolog.jsonl")]
 
     def starts(self) -> list[dict[str, str]]:
-        """Each start: the browser, worker and gateway documents it found, and its cwd."""
+        """Each start: the worker and gateway documents it found, and its cwd."""
         return [json.loads(line) for line in self.logged("starts.jsonl")]
 
     def inits(self) -> list[Init]:
@@ -200,25 +212,22 @@ class SmokeStackTest(unittest.TestCase):
         path = self.root / "suites.log"
         return [line.rstrip("\t").split("\t") for line in path.read_text().splitlines()] if path.exists() else []
 
-    def assert_documents_restored(self) -> None:
-        for name, original in DOCUMENTS.items():
-            assert (self.root / "state home" / f"{name}.yaml").read_text() == original
+    def assert_document_restored(self) -> None:
+        assert self.worker_document.read_text() == WORKER_DOCUMENT
 
-    def test_up_names_the_images_and_down_restores_the_documents(self) -> None:
+    def test_up_names_the_images_and_down_restores_the_workers_document(self) -> None:
         for tag in ("local", "latest", "0.7.1"):
             with self.subTest(tag=tag):
                 result = self.smoke("up", tag)
                 assert result.returncode == 0, result.stdout + result.stderr
-                for name in DOCUMENTS:
-                    assert f"image: ghcr.io/xynolog/xynolog-{name}:{tag}\n" in (self.root / "state home" / f"{name}.yaml").read_text()
+                named = f"image: ghcr.io/xynolog/xynolog-worker:{tag}\nkeep: worker-setting\n"
+                assert self.worker_document.read_text() == named
                 started = self.starts()[-1]
-                for name in ("browser", "worker", "gateway"):
-                    assert f"ghcr.io/xynolog/xynolog-{name}:{tag}\n" in started[name]
-                    if name != "gateway":
-                        assert f"keep: {name}-setting\n" in started[name]
+                assert started["worker"] == named
+                assert f"ghcr.io/xynolog/xynolog-gateway:{tag}\n" in started["gateway"]
                 result = self.smoke("down")
                 assert result.returncode == 0, result.stdout + result.stderr
-                self.assert_documents_restored()
+                self.assert_document_restored()
                 assert os.path.realpath(self.kb) in self.stopped()
                 shutil.rmtree(self.kb)
 
@@ -247,13 +256,12 @@ class SmokeStackTest(unittest.TestCase):
         assert (self.root / "curl.log").read_text().splitlines() == [
             "http://localhost:4000/.well-known/oauth-protected-resource",
             f"{ISSUER}/.well-known/openid-configuration",
-            DISCOVERY["token_endpoint"],
         ]
 
     def test_a_failed_up_takes_its_stack_down(self) -> None:
         result = self.smoke("up", "local", start_status="1")
         assert result.returncode == 1, result.stdout + result.stderr
-        self.assert_documents_restored()
+        self.assert_document_restored()
         assert not (self.kb / ".smoke-kept").exists()
         assert self.smoke("down").returncode != 0
         assert "xynolog-another-kb-gateway" not in result.stdout + result.stderr, (
@@ -315,6 +323,26 @@ class SmokeStackTest(unittest.TestCase):
             ["sh", "smoke-test-runtime", "test:model", "--grep", "two words"],
         ]
 
+    def test_e2e_installs_the_npm_packages_of_the_sdk_bundle(self) -> None:
+        assert self.smoke("up", "0.7.1").returncode == 0
+        staged = self.root / "e2e/.sdk"
+        staged.mkdir()
+        (staged / "xynolog-core.tgz").write_text("an earlier bundle's")
+        (staged / "xynolog-retired.tgz").write_text("a package this bundle has no more")
+        result = self.smoke("e2e")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (self.root / "staged.log").read_text().splitlines() == ["xynolog-core.tgz", "xynolog-http-transport.tgz"]
+        assert (staged / "xynolog-core.tgz").read_text() == "@xynolog/core of the bundle"
+
+    def test_e2e_makes_no_knowledge_base_when_there_is_no_sdk_bundle(self) -> None:
+        assert self.smoke("up", "0.7.1").returncode == 0
+        self.resolve_bundle("echo 'Set SDK_REPO to an SDK checkout' >&2\nexit 2")
+        result = self.smoke("e2e")
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "Set SDK_REPO to an SDK checkout" in result.stderr
+        assert len(self.inits()) == 1, "UP's alone"
+        assert self.suites() == []
+
     def test_run_gives_its_e2e_the_script_and_arguments(self) -> None:
         result = self.smoke("run", "local", "--e2e", "--script", "test:slow", "--", "specs/20-x.spec.ts")
         assert result.returncode == 0, result.stdout + result.stderr
@@ -371,7 +399,7 @@ class SmokeStackTest(unittest.TestCase):
         assert not Path(kept).exists()
         # The shared containers stop with the last knowledge base, so UP's is last.
         assert self.stopped() == [kept, os.path.realpath(self.kb)]
-        self.assert_documents_restored()
+        self.assert_document_restored()
 
     def test_e2e_fails_on_a_job_left_pending_or_running(self) -> None:
         assert self.smoke("up", "0.7.1").returncode == 0
@@ -417,7 +445,7 @@ class SmokeStackTest(unittest.TestCase):
                     self.use_runtime(runtime, status)
                     result = self.smoke("run", "local", "--e2e")
                     assert result.returncode == int(status != 0), result.stdout + result.stderr
-                    self.assert_documents_restored()
+                    self.assert_document_restored()
                     assert not (self.kb / ".smoke-kept").exists()
                     calls = (self.root / "runtime.log").read_text()
                     assert "e2e-localhost-bridge.mjs" in calls

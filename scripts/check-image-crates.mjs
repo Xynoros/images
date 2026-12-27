@@ -32,15 +32,15 @@ import { loadPolicy } from '../.github/scripts/license-policy.mjs';
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 /** The supervisor's package, which every Rust image ships beside its service's binary. */
 const SUPERVISOR = 'xynolog-supervisor';
-/** Each image that ships a Rust binary: the binary's package, and the image's NOTICE. */
+/** Each image that ships a Rust service: the packages of its binaries, the service's first, and the image's NOTICE. */
 const IMAGES = [
-  { service: 'gateway', binary: 'xynolog-gateway', notice: 'gateway/NOTICE' },
-  { service: 'dispatcher', binary: 'xynolog-dispatcher', notice: 'dispatcher/NOTICE' },
-  { service: 'archivist', binary: 'xynolog-archivist', notice: 'archivist/NOTICE' },
-  { service: 'smelter', binary: 'xynolog-smelter', notice: 'smelter/NOTICE' },
-  { service: 'weaver', binary: 'xynolog-weaver', notice: 'weaver/NOTICE' },
-  { service: 'librarian', binary: 'xynolog-librarian', notice: 'librarian/NOTICE' },
-  { service: 'worker', binary: 'xynolog-worker', notice: 'worker/NOTICE' },
+  { service: 'gateway', binaries: ['xynolog-gateway'], notice: 'gateway/NOTICE' },
+  { service: 'dispatcher', binaries: ['xynolog-dispatcher'], notice: 'dispatcher/NOTICE' },
+  { service: 'archivist', binaries: ['xynolog-archivist'], notice: 'archivist/NOTICE' },
+  { service: 'smelter', binaries: ['xynolog-smelter', 'xynolog-pdfium'], notice: 'smelter/NOTICE' },
+  { service: 'weaver', binaries: ['xynolog-weaver'], notice: 'weaver/NOTICE' },
+  { service: 'librarian', binaries: ['xynolog-librarian'], notice: 'librarian/NOTICE' },
+  { service: 'worker', binaries: ['xynolog-worker'], notice: 'worker/NOTICE' },
 ];
 const NATIVE_HEADING = '  Native code those crates compile into the binaries:';
 
@@ -123,11 +123,12 @@ const nativeAnywhere = new Set();
 for (const service of listingsOf.keys()) {
   if (!IMAGES.some((image) => image.service === service)) problems.push(`${service}/Dockerfile builds a Rust binary, and IMAGES does not list it`);
 }
-for (const { service, binary, notice: noticePath } of IMAGES) {
-  const binaries = `${binary} and ${SUPERVISOR}`;
-  const { linked, native } = linkedBy(service, [binary, SUPERVISOR]);
+for (const { service, binaries, notice: noticePath } of IMAGES) {
+  const linking = [...binaries, SUPERVISOR];
+  const { linked, native } = linkedBy(service, linking);
+  const named = linking.join(' and ');
   if (linked.size === 0) {
-    problems.push(`the listings name no crate ${binaries} link. Silence is not agreement.`);
+    problems.push(`the listings name no crate ${named} link. Silence is not agreement.`);
     continue;
   }
   for (const name of native) nativeAnywhere.add(name);
@@ -137,7 +138,7 @@ for (const { service, binary, notice: noticePath } of IMAGES) {
     else if (!policy.allows(spdx(judged), name)) problems.push(`${name} is ${judged}, which .github/licenses/allowlist.txt does not permit`);
   }
   for (const name of [...native].sort()) {
-    if (!(name in NATIVE)) problems.push(`${name} compiles native code into ${binaries}, and NATIVE does not say what: read its source, then describe it`);
+    if (!(name in NATIVE)) problems.push(`${name} compiles native code into ${named}, and NATIVE does not say what: read its source, then describe it`);
   }
 
   const crateLines = [...linked].sort(([a], [b]) => a.localeCompare(b)).map(([name, license]) => `    ${name} - ${spdx(license ?? policy.exceptionFor(name))}`);
@@ -166,10 +167,11 @@ for (const { service, binary, notice: noticePath } of IMAGES) {
     }
     const have = new Set(credited);
     const missing = lines.filter((l) => !have.has(l)).map((l) => `${noticePath} does not credit: ${l.trim()}`);
-    const extra = credited.filter((l) => !lines.includes(l)).map((l) => `${noticePath} credits, and neither ${binaries} links: ${l.trim()}`);
+    const extra = credited.filter((l) => !lines.includes(l)).map((l) => `${noticePath} credits, and none of ${named} links: ${l.trim()}`);
     problems.push(...missing, ...extra, ...(missing.length + extra.length === 0 ? [`${noticePath}'s ${what} list is out of order`] : []));
   };
-  census(`  Rust crates compiled into the ${service} binary and the supervisor (from crates.io):`, crateLines, 'crates');
+  const compiledInto = binaries.length === 1 ? `the ${service} binary` : `the ${service}'s binaries`;
+  census(`  Rust crates compiled into ${compiledInto} and the supervisor (from crates.io):`, crateLines, 'crates');
   census(NATIVE_HEADING, nativeLines, 'native libraries');
   if (notice !== before) writeFileSync(join(ROOT, noticePath), notice);
 }
@@ -186,4 +188,4 @@ if (problems.length > 0) {
   console.error('  the NOTICE lists are rewritten with --write.');
   process.exit(1);
 }
-console.log(`✓ image crates — ${IMAGES.map((i) => i.binary).join(' and ')}, each beside ${SUPERVISOR}: each crate linked permitted by the licence policy and credited in its image's NOTICE`);
+console.log(`✓ image crates — ${IMAGES.flatMap((i) => i.binaries).join(' and ')}, each beside ${SUPERVISOR}: each crate linked permitted by the licence policy and credited in its image's NOTICE`);

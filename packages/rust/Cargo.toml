@@ -4,74 +4,79 @@
 [workspace]
 resolver = "3"
 members = [
+    "archivist-record",
+    "archivist-staging",
     "bolt",
+    "bounded-program",
     "core",
+    "dispatcher-handlers",
+    "dispatcher-jetstream",
     "graph",
     "graph-drivers",
     "http-service",
     "inference",
     "inference-drivers",
+    "librarian-answers",
     "logging",
     "observability",
+    "pdf-text",
+    "pdfium",
+    "pdfium-reader",
     "service",
     "service-account",
+    "smelter-follow",
     "supervisor",
+    "tesseract",
     "text",
+    "typst",
     "vectors",
     "vectors-drivers",
+    "weaver-follow",
+    "worker-jobs",
     "../../archivist",
-    "../../archivist/record",
-    "../../archivist/staging",
     "../../dispatcher",
-    "../../dispatcher/handlers",
-    "../../dispatcher/jetstream",
     "../../gateway",
     "../../librarian",
-    "../../librarian/answers",
     "../../smelter",
-    "../../smelter/extraction",
-    "../../smelter/follow",
-    "../../smelter/pdfium",
-    "../../smelter/tesseract",
     "../../weaver",
-    "../../weaver/follow",
     "../../worker",
-    "../../worker/jobs",
-    "../../worker/typst",
 ]
 
 # Every crate a member uses, by version, once: a member names the ones it uses
 # with `.workspace = true` and adds the features it needs.
 [workspace.dependencies]
-xynolog = "=0.8.5-dev.20261225015239.g31a494c"
-xynolog-archivist-record = { path = "../../archivist/record" }
-xynolog-archivist-staging = { path = "../../archivist/staging" }
+xynolog = "=0.8.5-dev.20261227005026.gc16347b"
+xynolog-archivist-record = { path = "archivist-record" }
+xynolog-archivist-staging = { path = "archivist-staging" }
 xynolog-bolt = { path = "bolt" }
-xynolog-dispatcher-handlers = { path = "../../dispatcher/handlers" }
-xynolog-dispatcher-jetstream = { path = "../../dispatcher/jetstream" }
+xynolog-bounded-program = { path = "bounded-program" }
+xynolog-dispatcher-handlers = { path = "dispatcher-handlers" }
+xynolog-dispatcher-jetstream = { path = "dispatcher-jetstream" }
 xynolog-core = { path = "core" }
 xynolog-graph = { path = "graph" }
 xynolog-graph-drivers = { path = "graph-drivers", default-features = false }
 xynolog-http-service = { path = "http-service" }
-xynolog-http-transport = "=0.8.5-dev.20261225015239.g31a494c"
+xynolog-http-transport = "=0.8.5-dev.20261227005026.gc16347b"
 xynolog-inference = { path = "inference" }
 xynolog-inference-drivers = { path = "inference-drivers", default-features = false }
-xynolog-librarian-answers = { path = "../../librarian/answers" }
+xynolog-librarian-answers = { path = "librarian-answers" }
 xynolog-logging = { path = "logging" }
 xynolog-observability = { path = "observability" }
+xynolog-pdf-text = { path = "pdf-text" }
+xynolog-pdfium-reader = { path = "pdfium-reader" }
+# The tests' reader of Protocol's printed tree: a dev-dependency alone.
+xynolog-protocol-data = "=0.8.5-dev.20261227005026.gc16347b"
 xynolog-service = { path = "service" }
 xynolog-service-account = { path = "service-account" }
-xynolog-smelter-extraction = { path = "../../smelter/extraction" }
-xynolog-smelter-follow = { path = "../../smelter/follow" }
-xynolog-smelter-pdfium = { path = "../../smelter/pdfium" }
-xynolog-smelter-tesseract = { path = "../../smelter/tesseract" }
-xynolog-telemetry = "=0.8.5-dev.20261225015239.g31a494c"
+xynolog-smelter-follow = { path = "smelter-follow" }
+xynolog-telemetry = "=0.8.5-dev.20261227005026.gc16347b"
+xynolog-tesseract = { path = "tesseract" }
 xynolog-text = { path = "text" }
+xynolog-typst = { path = "typst" }
 xynolog-vectors = { path = "vectors" }
 xynolog-vectors-drivers = { path = "vectors-drivers", default-features = false }
-xynolog-weaver-follow = { path = "../../weaver/follow" }
-xynolog-worker-jobs = { path = "../../worker/jobs" }
-xynolog-worker-typst = { path = "../../worker/typst" }
+xynolog-weaver-follow = { path = "weaver-follow" }
+xynolog-worker-jobs = { path = "worker-jobs" }
 async-nats = { version = "0.50.0", default-features = false }
 axum = { version = "0.8.9", default-features = false }
 base64 = "0.23.1"
@@ -99,6 +104,7 @@ reqwest = { version = "0.13.5", default-features = false }
 ring = "0.17.14"
 rustls = { version = "0.23.46", default-features = false }
 rustls-platform-verifier = "0.7.1"
+seccompiler = "0.5.0"
 serde = "1.0.229"
 serde_json = "1.0.151"
 serde-saphyr = "2.0.0"

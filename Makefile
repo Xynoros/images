@@ -1,13 +1,10 @@
 .DEFAULT_GOAL := build
 
-# Each image by the language of the SDK it builds against: the one place the
-# groups are written (scripts/image-groups.sh reads them). The Rust images share
-# the Rust workspace's toolchain and recipe.
-RUST_IMAGES := gateway archivist dispatcher smelter weaver librarian worker
-TYPESCRIPT_IMAGES := browser
-IMAGE_NAMES := $(RUST_IMAGES) $(TYPESCRIPT_IMAGES)
+# Every image, each a service of the Rust workspace: the one place they are
+# named (scripts/image-names.sh reads it).
+IMAGE_NAMES := gateway archivist dispatcher smelter weaver librarian worker
 
-.PHONY: help build clean $(IMAGE_NAMES) test-rust test-python test-browser check-e2e test-service-suites test-qdrant-live test-bolt-live test-neo4j-live test-janusgraph-live test-ollama-live stack-up e2e stack-down smoke
+.PHONY: help build clean $(IMAGE_NAMES) test-rust test-python check-e2e lock-e2e test-service-suites test-no-hard-links test-locked-down test-qdrant-live test-bolt-live test-neo4j-live test-janusgraph-live test-ollama-live stack-up e2e stack-down smoke
 
 # `make help` prints the `##` lines below, in order (build-tools/make-help.awk).
 ##@ Xynolog Images: make [target] [VARIABLE=value ...]
@@ -50,17 +47,25 @@ test-rust:
 test-python:
 	@./scripts/test-python.sh
 
-## test-browser: The Browser's tests, the type checks of its sources and tests, and stylelint over its CSS, in its build container
-test-browser:
-	@./scripts/test-browser.sh
-
-## check-e2e: E2E's specs, fixtures and scripts type-check against the SDK bundle and are in Prettier's format, in a Node container
+## check-e2e: E2E's lock is what the SDK bundle's packages need, and its specs, fixtures and scripts type-check against them and are in Prettier's format, in a Node container
 check-e2e:
 	@./scripts/check-e2e.sh
+
+## lock-e2e: Write e2e/package-lock.json for the SDK bundle's packages, in a Node container
+lock-e2e:
+	@./scripts/lock-e2e.sh
 
 ## test-service-suites: Protocol's conformance suites for the smelter, gateway, dispatcher, archivist, weaver, worker and librarian images, each in a test image built FROM its service's, beside the broker and the stores it needs (Docker)
 test-service-suites:
 	@./scripts/test-service-suites.sh
+
+## test-no-hard-links: The Archivist's storing tests (archivist/src/content/tests/storing.rs), in its toolchain's container, on a FAT file system of the run's own, which has no hard links (Docker, on Linux)
+test-no-hard-links:
+	@./scripts/test-no-hard-links.sh
+
+## test-locked-down: What PDFium and Tesseract get at when a file has taken them over, and that they read as before, in the Smelter's image beside a Smelter; `make smelter` builds the image (Docker)
+test-locked-down:
+	@./scripts/test-locked-down.sh
 
 ## test-qdrant-live: The Rust Qdrant store's and reader's live leg (vectors-drivers' examples/qdrant_live.rs), in its toolchain's container, against a Qdrant of the run's own, the image the launcher runs (Docker)
 test-qdrant-live:

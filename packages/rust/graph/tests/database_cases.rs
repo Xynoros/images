@@ -5,9 +5,9 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use xynolog::protocol_data::{GraphDatabaseCasesCasesItem as Case, graph_database_cases};
 use xynolog::types::KbDid;
 use xynolog_graph::database::database_name;
+use xynolog_protocol_data::{GraphDatabaseCasesCasesItem as Case, graph_database_cases};
 
 fn protocol() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../protocol")

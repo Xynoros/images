@@ -11,9 +11,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
-use xynolog::protocol_data::{
-    WorkerFailureClassCasesFailure, WorkerFailureClassCasesStatus, worker_failure_class_cases,
-};
 use xynolog::service_texts::{
     worker_messages_details_not_json, worker_messages_errors_generation_failed,
     worker_messages_errors_limits_unstated, worker_messages_errors_no_structured_outputs,
@@ -27,6 +24,9 @@ use xynolog_inference::error::{
 };
 use xynolog_inference::estimate::OverWindow;
 use xynolog_inference::schema::{Dialect, array_schema};
+use xynolog_protocol_data::{
+    WorkerFailureClassCasesFailure, WorkerFailureClassCasesStatus, worker_failure_class_cases,
+};
 
 fn protocol() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../protocol")

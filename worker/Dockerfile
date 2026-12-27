@@ -36,46 +36,32 @@ COPY version.json ./
 COPY packages/rust/Cargo.toml packages/rust/Cargo.lock packages/rust/
 COPY archivist/Cargo.toml archivist/
 COPY archivist/src archivist/src
-COPY archivist/record/Cargo.toml archivist/record/
-COPY archivist/record/src archivist/record/src
-COPY archivist/staging/Cargo.toml archivist/staging/
-COPY archivist/staging/src archivist/staging/src
 COPY gateway/Cargo.toml gateway/
 COPY gateway/src gateway/src
 COPY dispatcher/Cargo.toml dispatcher/
 COPY dispatcher/src dispatcher/src
-COPY dispatcher/handlers/Cargo.toml dispatcher/handlers/
-COPY dispatcher/handlers/src dispatcher/handlers/src
-COPY dispatcher/jetstream/Cargo.toml dispatcher/jetstream/
-COPY dispatcher/jetstream/src dispatcher/jetstream/src
 COPY smelter/Cargo.toml smelter/
 COPY smelter/src smelter/src
-COPY smelter/extraction/Cargo.toml smelter/extraction/
-COPY smelter/extraction/src smelter/extraction/src
-COPY smelter/follow/Cargo.toml smelter/follow/
-COPY smelter/follow/src smelter/follow/src
-COPY smelter/pdfium/Cargo.toml smelter/pdfium/
-COPY smelter/pdfium/src smelter/pdfium/src
-COPY smelter/tesseract/Cargo.toml smelter/tesseract/
-COPY smelter/tesseract/src smelter/tesseract/src
 COPY librarian/Cargo.toml librarian/
 COPY librarian/src librarian/src
-COPY librarian/answers/Cargo.toml librarian/answers/
-COPY librarian/answers/src librarian/answers/src
 COPY weaver/Cargo.toml weaver/
 COPY weaver/src weaver/src
-COPY weaver/follow/Cargo.toml weaver/follow/
-COPY weaver/follow/src weaver/follow/src
 COPY worker/Cargo.toml worker/
 COPY worker/src worker/src
-COPY worker/jobs/Cargo.toml worker/jobs/
-COPY worker/jobs/src worker/jobs/src
-COPY worker/typst/Cargo.toml worker/typst/
-COPY worker/typst/src worker/typst/src
+COPY packages/rust/archivist-record/Cargo.toml packages/rust/archivist-record/
+COPY packages/rust/archivist-record/src packages/rust/archivist-record/src
+COPY packages/rust/archivist-staging/Cargo.toml packages/rust/archivist-staging/
+COPY packages/rust/archivist-staging/src packages/rust/archivist-staging/src
 COPY packages/rust/bolt/Cargo.toml packages/rust/bolt/
 COPY packages/rust/bolt/src packages/rust/bolt/src
+COPY packages/rust/bounded-program/Cargo.toml packages/rust/bounded-program/
+COPY packages/rust/bounded-program/src packages/rust/bounded-program/src
 COPY packages/rust/core/Cargo.toml packages/rust/core/
 COPY packages/rust/core/src packages/rust/core/src
+COPY packages/rust/dispatcher-handlers/Cargo.toml packages/rust/dispatcher-handlers/
+COPY packages/rust/dispatcher-handlers/src packages/rust/dispatcher-handlers/src
+COPY packages/rust/dispatcher-jetstream/Cargo.toml packages/rust/dispatcher-jetstream/
+COPY packages/rust/dispatcher-jetstream/src packages/rust/dispatcher-jetstream/src
 COPY packages/rust/graph/Cargo.toml packages/rust/graph/
 COPY packages/rust/graph/src packages/rust/graph/src
 COPY packages/rust/graph-drivers/Cargo.toml packages/rust/graph-drivers/
@@ -86,22 +72,40 @@ COPY packages/rust/inference/Cargo.toml packages/rust/inference/
 COPY packages/rust/inference/src packages/rust/inference/src
 COPY packages/rust/inference-drivers/Cargo.toml packages/rust/inference-drivers/
 COPY packages/rust/inference-drivers/src packages/rust/inference-drivers/src
+COPY packages/rust/librarian-answers/Cargo.toml packages/rust/librarian-answers/
+COPY packages/rust/librarian-answers/src packages/rust/librarian-answers/src
 COPY packages/rust/logging/Cargo.toml packages/rust/logging/
 COPY packages/rust/logging/src packages/rust/logging/src
 COPY packages/rust/observability/Cargo.toml packages/rust/observability/
 COPY packages/rust/observability/src packages/rust/observability/src
+COPY packages/rust/pdf-text/Cargo.toml packages/rust/pdf-text/
+COPY packages/rust/pdf-text/src packages/rust/pdf-text/src
+COPY packages/rust/pdfium/Cargo.toml packages/rust/pdfium/
+COPY packages/rust/pdfium/src packages/rust/pdfium/src
+COPY packages/rust/pdfium-reader/Cargo.toml packages/rust/pdfium-reader/
+COPY packages/rust/pdfium-reader/src packages/rust/pdfium-reader/src
 COPY packages/rust/service/Cargo.toml packages/rust/service/
 COPY packages/rust/service/src packages/rust/service/src
 COPY packages/rust/service-account/Cargo.toml packages/rust/service-account/
 COPY packages/rust/service-account/src packages/rust/service-account/src
+COPY packages/rust/smelter-follow/Cargo.toml packages/rust/smelter-follow/
+COPY packages/rust/smelter-follow/src packages/rust/smelter-follow/src
 COPY packages/rust/supervisor/Cargo.toml packages/rust/supervisor/
 COPY packages/rust/supervisor/src packages/rust/supervisor/src
+COPY packages/rust/tesseract/Cargo.toml packages/rust/tesseract/
+COPY packages/rust/tesseract/src packages/rust/tesseract/src
 COPY packages/rust/text/Cargo.toml packages/rust/text/
 COPY packages/rust/text/src packages/rust/text/src
+COPY packages/rust/typst/Cargo.toml packages/rust/typst/
+COPY packages/rust/typst/src packages/rust/typst/src
 COPY packages/rust/vectors/Cargo.toml packages/rust/vectors/
 COPY packages/rust/vectors/src packages/rust/vectors/src
 COPY packages/rust/vectors-drivers/Cargo.toml packages/rust/vectors-drivers/
 COPY packages/rust/vectors-drivers/src packages/rust/vectors-drivers/src
+COPY packages/rust/weaver-follow/Cargo.toml packages/rust/weaver-follow/
+COPY packages/rust/weaver-follow/src packages/rust/weaver-follow/src
+COPY packages/rust/worker-jobs/Cargo.toml packages/rust/worker-jobs/
+COPY packages/rust/worker-jobs/src packages/rust/worker-jobs/src
 WORKDIR /build/packages/rust
 RUN cargo chef prepare --recipe-path /recipe.json
 
@@ -154,7 +158,10 @@ FROM ${RUNTIME_IMAGE}
 RUN addgroup --system --gid 1001 xynolog && \
     adduser --system --uid 1001 --ingroup xynolog --home /home/xynolog xynolog
 
-COPY --from=builder /xynolog-worker /usr/local/bin/xynolog-worker
+# The service and its supervisor hide what they are started with from every other
+# process of the image's user, once they run. That user may run their files and
+# not read them, so Linux does it from their first moment on.
+COPY --from=builder --chmod=0711 /xynolog-worker /usr/local/bin/xynolog-worker
 
 # Typst renderer for PDF generation. Pinned to the
 # version whose PDF text-layer geometry was measured — the recorded citation
@@ -182,7 +189,7 @@ COPY LICENSE worker/NOTICE /home/xynolog/
 # it.
 COPY packages/rust/inference/catalogue/model-catalogue.json /usr/share/xynolog/model-catalogue.json
 COPY packages/rust/inference/catalogue/model-catalogue.LICENSE /usr/share/xynolog/model-catalogue.LICENSE
-COPY --from=supervisor /xynolog-supervisor /usr/local/bin/supervise
+COPY --from=supervisor --chmod=0711 /xynolog-supervisor /usr/local/bin/supervise
 COPY shared/boot.sh /usr/local/bin/boot.sh
 
 USER xynolog

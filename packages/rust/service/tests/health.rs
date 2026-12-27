@@ -14,7 +14,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use xynolog_service::health::{Serving, bind_health};
+use xynolog::service_texts::worker_messages_boot_cannot_listen;
+use xynolog_service::health::{Serving, bind_health, serve_health};
 
 fn said() -> Value {
     json!({
@@ -25,11 +26,8 @@ fn said() -> Value {
 }
 
 /// An endpoint on any port that has been told to serve.
-fn serve_health(health: impl Fn() -> Value + Send + Sync + 'static) -> Serving {
-    bind_health(0, health)
-        .expect("a port is taken")
-        .serve()
-        .expect("the endpoint serves")
+fn served(health: impl Fn() -> Value + Send + Sync + 'static) -> Serving {
+    serve_health(0, health).expect("the endpoint serves")
 }
 
 /// What the endpoint answers `request` with: its status line, its headers,
@@ -73,7 +71,7 @@ fn json_of(body: &[u8]) -> Value {
 
 #[tokio::test]
 async fn get_health_is_answered_200_with_what_the_service_says_as_json() {
-    let serving = serve_health(said);
+    let serving = served(said);
     let (status, headers, body) = asked(serving.port(), &get("/health")).await;
     assert_eq!(status, "HTTP/1.1 200 OK");
     assert_eq!(headers["content-type"], "application/json");
@@ -86,7 +84,7 @@ async fn get_health_is_answered_200_with_what_the_service_says_as_json() {
 #[tokio::test]
 async fn each_request_is_answered_with_what_the_service_says_then() {
     let completed = Arc::new(AtomicU64::new(0));
-    let serving = serve_health({
+    let serving = served({
         let completed = completed.clone();
         move || json!({"status": "ok", "jobsCompleted": completed.load(Ordering::SeqCst)})
     });
@@ -101,7 +99,7 @@ async fn each_request_is_answered_with_what_the_service_says_then() {
 #[tokio::test]
 async fn the_path_is_matched_without_its_query_string() {
     for path in ["/health?probe=1", "/health?", "/health?a=b&c=/health/x"] {
-        let serving = serve_health(said);
+        let serving = served(said);
         let (status, _, body) = asked(serving.port(), &get(path)).await;
         assert_eq!(status, "HTTP/1.1 200 OK", "{path}");
         assert_eq!(json_of(&body), said(), "{path}");
@@ -128,9 +126,8 @@ async fn anything_else_is_answered_404_with_no_body() {
         "nonsense",
         "",
     ] {
-        let serving = serve_health(|| {
-            panic!("the service is asked nothing for a request it does not answer")
-        });
+        let serving =
+            served(|| panic!("the service is asked nothing for a request it does not answer"));
         let request = format!("{request_line}\r\nHost: 127.0.0.1\r\n\r\n");
         let (status, headers, body) = asked(serving.port(), request.as_bytes()).await;
         assert_eq!(status, "HTTP/1.1 404 Not Found", "{request_line:?}");
@@ -143,7 +140,7 @@ async fn anything_else_is_answered_404_with_no_body() {
 
 #[tokio::test]
 async fn a_connection_that_sends_no_request_is_answered_nothing_and_the_next_is_answered() {
-    let serving = serve_health(said);
+    let serving = served(said);
     let mut left = TcpStream::connect(("127.0.0.1", serving.port()))
         .await
         .expect("the endpoint is connected to");
@@ -165,12 +162,28 @@ async fn a_port_something_else_listens_on_is_refused() {
         .err()
         .expect("a port something else listens on is refused");
     assert_eq!(refused.kind(), ErrorKind::AddrInUse, "{refused}");
+    // A service that cannot have its port says which it is, and why.
+    assert_eq!(
+        serve_health(port, said).err(),
+        Some(worker_messages_boot_cannot_listen(
+            &port.to_string(),
+            &refused.to_string()
+        ))
+    );
 }
 
+/// Its port is held past its closing: let go, it could be another test's by
+/// the time it is asked, and answer.
+#[cfg(feature = "testing")]
 #[tokio::test]
 async fn once_closed_it_answers_no_more() {
-    let serving = serve_health(said);
-    let port = serving.port();
+    let port = xynolog_service::testing::process::held_port();
+    let serving = bind_health(port, said)
+        .expect("the port held for it is taken")
+        .serve()
+        .expect("the endpoint serves");
+    let (status, _, _) = asked(port, &get("/health")).await;
+    assert_eq!(status, "HTTP/1.1 200 OK");
     serving.close().await;
     let refused = TcpStream::connect(("127.0.0.1", port))
         .await

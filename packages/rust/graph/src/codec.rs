@@ -1,5 +1,5 @@
-//! The graph's two codecs: how an annotation and a resource become the
-//! properties of a node, and how a node is read back.
+//! The graph's codecs: how an annotation, a resource, a conversation and a
+//! turn of one become the properties of a node, and how a node is read back.
 //!
 //! Every store keeps its own dialect: Cypher sets a map on a node, Gremlin
 //! chains properties, the memory store holds a map. What none of them owns
@@ -17,6 +17,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::str::FromStr;
 
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -24,15 +25,18 @@ use xynolog::annotations::{body_source, entity_types, exact_text, target_selecto
 use xynolog::read_as;
 use xynolog::resources::{primary_representation, resource_entity_types};
 use xynolog::types::{
-    Agent, Annotation, AnnotationId, Motivation, OneOrMoreAgents, RepresentationRel,
-    ResourceDescriptor, ResourceId,
+    Agent, AgentPerson, AgentSoftware, Annotation, AnnotationId, ConversationId, Motivation,
+    OneOrMoreAgents, RepresentationRel, ResourceDescriptor, ResourceId, TurnId,
 };
 
-/// Which of the two codecs refused.
+use crate::store::{GraphConversation, GraphTurn};
+
+/// Which of the codecs refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Codec {
     Annotation,
     Resource,
+    Conversation,
 }
 
 impl fmt::Display for Codec {
@@ -40,6 +44,7 @@ impl fmt::Display for Codec {
         f.write_str(match self {
             Codec::Annotation => "Annotation",
             Codec::Resource => "Resource",
+            Codec::Conversation => "Conversation",
         })
     }
 }
@@ -64,8 +69,8 @@ pub enum CodecError {
         from: ResourceId,
         to: ResourceId,
     },
-    /// What a node or an update makes is no annotation or resource of the
-    /// protocol's, as its reader says.
+    /// What a node or an update makes is no annotation, resource or
+    /// conversation of the protocol's, as its reader says.
     Malformed {
         codec: Codec,
         id: String,
@@ -151,16 +156,15 @@ fn says_nothing(value: &Value) -> bool {
     }
 }
 
-/// An agent as the graph holds it on an annotation: who, and not what a
-/// person is called. A person's name is the profile's, which a read joins
-/// on and a person can change: a graph that stored it would hold a copy
-/// that goes stale. Software is stored as the record gives it.
-fn stored_agent(agent: &Agent, id: &str) -> Result<Value, CodecError> {
-    let mut stored = written(agent, Codec::Annotation, id)?;
-    if let (Agent::AgentPerson(_), Value::Object(members)) = (agent, &mut stored) {
-        members.remove("name");
+/// An agent as the graph holds one, a person and software alike: who, and
+/// not what they are called. An agent's name is its profile's, which a read
+/// joins on and which can change: a graph that stored it would hold a copy
+/// that goes stale.
+fn who(agent: &Agent) -> Agent {
+    match agent {
+        Agent::AgentPerson(person) => AgentPerson::new(person.id.as_str()).into(),
+        Agent::AgentSoftware(software) => AgentSoftware::new(software.id.as_str()).into(),
     }
-    Ok(stored)
 }
 
 /// An annotation's properties, each by the codec's name, as the text a
@@ -191,7 +195,10 @@ pub fn encode_annotation(annotation: &Annotation) -> Result<BTreeMap<String, Str
             "motivation".to_owned(),
             annotation.motivation.as_str().to_owned(),
         ),
-        ("creator".to_owned(), stored_agent(creator, id)?.to_string()),
+        (
+            "creator".to_owned(),
+            written(&who(creator), Codec::Annotation, id)?.to_string(),
+        ),
         ("created".to_owned(), annotation.created.clone()),
     ]);
     if let Some(selector) = target_selector(&annotation.target) {
@@ -210,16 +217,12 @@ pub fn encode_annotation(annotation: &Annotation) -> Result<BTreeMap<String, Str
         properties.insert("modified".to_owned(), modified.to_owned());
     }
     if let Some(generator) = &annotation.generator {
-        let stored = match generator {
-            OneOrMoreAgents::Agent(agent) => stored_agent(agent, id)?,
-            OneOrMoreAgents::List(agents) => Value::Array(
-                agents
-                    .iter()
-                    .map(|agent| stored_agent(agent, id))
-                    .collect::<Result<_, _>>()?,
-            ),
-        };
+        let stored = written(&who(generator), Codec::Annotation, id)?;
         properties.insert("generator".to_owned(), stored.to_string());
+    }
+    if let Some(instrument) = &annotation.instrument {
+        let stored = written(instrument, Codec::Annotation, id)?;
+        properties.insert("instrument".to_owned(), stored.to_string());
     }
     Ok(properties)
 }
@@ -231,11 +234,10 @@ pub fn encode_annotation(annotation: &Annotation) -> Result<BTreeMap<String, Str
 /// A store answers edges in no promised order, so the codec states one, by
 /// code point: two readings of the same tags are the same annotation. The
 /// body is the tags, in that order, and then the link; a tag edge with no
-/// name is no tag. A selector stored as the empty object is no selector,
-/// and a generator that is not JSON is passed over: what made an annotation
-/// is advisory. Refused by the property's name for a node that lacks one an
-/// annotation needs, and as malformed for one whose properties are no
-/// annotation the protocol states.
+/// name is no tag. A selector stored as the empty object is no selector.
+/// Refused by the property's name for a node that lacks one an annotation
+/// needs, and as malformed for one that holds under a JSON property text that
+/// is no JSON, or whose properties are no annotation the protocol states.
 pub fn decode_annotation<T: AsRef<str>>(
     properties: &BTreeMap<String, String>,
     tags: &[T],
@@ -302,8 +304,13 @@ pub fn decode_annotation<T: AsRef<str>>(
     if let Some(modified) = stated("modified") {
         annotation.insert("modified".to_owned(), Value::from(modified));
     }
-    if let Some(generator) = stated("generator").and_then(|text| serde_json::from_str(text).ok()) {
+    if let Some(stored) = stated("generator") {
+        let generator = parsed(stored, Codec::Annotation, id)?;
         annotation.insert("generator".to_owned(), generator);
+    }
+    if let Some(stored) = stated("instrument") {
+        let instrument = parsed(stored, Codec::Annotation, id)?;
+        annotation.insert("instrument".to_owned(), instrument);
     }
     read_as(Value::Object(annotation)).map_err(|said| CodecError::Malformed {
         codec: Codec::Annotation,
@@ -376,10 +383,11 @@ pub fn updated_annotation(
 /// A resource's properties, each by the codec's name: its `id`, `name`,
 /// `entityTypes`, `format` (its display's media type),
 /// `archived`, `created` (when the record says it was created), `creator`
-/// (who the record says it is by, `wasAttributedTo`, as JSON),
-/// `contentChecksum`, and `storageUri` where its display is stored. A
-/// resource that states no entity types has none, and one that states no
-/// archived flag is not archived.
+/// (who the record says it is by, `wasAttributedTo`, each without a name, as
+/// JSON), `contentChecksum`, `storageUri` where its display is stored, and
+/// `madeAs` where it was made for a conversation. A resource that states no entity types has none, and one that states no
+/// archived flag is not archived. Who made it and what it was made with are
+/// not among them.
 ///
 /// Refused by the field's name for a resource with no name, date,
 /// attribution, display, media type or checksum: such a resource is
@@ -409,6 +417,10 @@ pub fn encode_resource(resource: &ResourceDescriptor) -> Result<Map<String, Valu
         .was_attributed_to
         .as_ref()
         .ok_or_else(|| refused("wasAttributedTo"))?;
+    let by = match attributed {
+        OneOrMoreAgents::Agent(agent) => OneOrMoreAgents::Agent(who(agent)),
+        OneOrMoreAgents::List(agents) => OneOrMoreAgents::List(agents.iter().map(who).collect()),
+    };
     let checksum = representation
         .checksum
         .as_deref()
@@ -432,7 +444,7 @@ pub fn encode_resource(resource: &ResourceDescriptor) -> Result<Map<String, Valu
     properties.insert("created".to_owned(), Value::from(created));
     properties.insert(
         "creator".to_owned(),
-        Value::from(written(attributed, Codec::Resource, id)?.to_string()),
+        Value::from(written(&by, Codec::Resource, id)?.to_string()),
     );
     properties.insert("contentChecksum".to_owned(), Value::from(checksum));
     if let Some(location) = representation
@@ -442,6 +454,9 @@ pub fn encode_resource(resource: &ResourceDescriptor) -> Result<Map<String, Valu
     {
         // The location lives on the representation, its one home.
         properties.insert("storageUri".to_owned(), Value::from(location));
+    }
+    if let Some(made_as) = resource.made_as {
+        properties.insert("madeAs".to_owned(), Value::from(made_as.as_str()));
     }
     Ok(properties)
 }
@@ -504,7 +519,7 @@ pub fn decode_resource(properties: &Map<String, Value>) -> Result<ResourceDescri
     let entity_types = required("entityTypes")?;
     let archived = required("archived")?;
     let created = text("created")?;
-    let described = json!({
+    let mut described = json!({
         "@context": "https://schema.org/",
         "@id": id,
         "name": name,
@@ -514,9 +529,126 @@ pub fn decode_resource(properties: &Map<String, Value>) -> Result<ResourceDescri
         "dateCreated": created,
         "wasAttributedTo": attributed,
     });
+    if let Some(made_as) = properties.get("madeAs") {
+        described["madeAs"] = made_as.clone();
+    }
     read_as(described).map_err(|said| CodecError::Malformed {
         codec: Codec::Resource,
         id: id.to_owned(),
         said,
     })
+}
+
+// ── A conversation and its turns ───────────────────────────────────────
+
+/// A conversation's properties, each by the codec's name: its `id`, and
+/// `created`, when its first turn was added.
+pub fn encode_conversation(
+    conversation_id: &ConversationId,
+    began: &str,
+) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("id".to_owned(), conversation_id.to_string()),
+        ("created".to_owned(), began.to_owned()),
+    ])
+}
+
+/// The id of a turn's node: its conversation's id and its own, since a
+/// turn's own is its conversation's alone.
+pub fn turn_node_id(conversation_id: &ConversationId, turn_id: &TurnId) -> String {
+    format!("{conversation_id}/{turn_id}")
+}
+
+/// A turn's properties, each by the codec's name. What it comes after and
+/// what its message is are edges, which a store writes.
+pub fn encode_turn(conversation_id: &ConversationId, turn_id: &TurnId) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("id".to_owned(), turn_node_id(conversation_id, turn_id)),
+        ("conversationId".to_owned(), conversation_id.to_string()),
+        ("turnId".to_owned(), turn_id.to_string()),
+    ])
+}
+
+/// Which conversation the properties of a node are, and when it began.
+pub fn decode_conversation(
+    properties: &BTreeMap<String, String>,
+) -> Result<(ConversationId, String), CodecError> {
+    let id = properties.get("id");
+    let required = |field: &'static str| {
+        properties.get(field).ok_or_else(|| CodecError::Missing {
+            codec: Codec::Conversation,
+            id: id.cloned(),
+            field,
+        })
+    };
+    let id = required("id")?;
+    Ok((id_in(id, id)?, required("created")?.clone()))
+}
+
+/// A turn, as a store finds it: by its own id, with the turns it comes after
+/// and the resources that are its message, each by its id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldTurn {
+    pub turn_id: String,
+    pub after: Vec<String>,
+    pub messages: Vec<String>,
+}
+
+/// The conversation the properties of its node, its turns and the ids of the
+/// texts a model was given in it are. A turn comes after one other or none,
+/// and has one message: a conversation with a turn of another shape is
+/// refused.
+pub fn decode_held_conversation(
+    properties: &BTreeMap<String, String>,
+    turns: Vec<HeldTurn>,
+    given: &[String],
+) -> Result<GraphConversation, CodecError> {
+    let (conversation_id, created) = decode_conversation(properties)?;
+    let turns = turns.into_iter().map(|turn| {
+        let HeldTurn {
+            turn_id,
+            after,
+            messages,
+        } = turn;
+        let ([] | [_], [message]) = (after.as_slice(), messages.as_slice()) else {
+            return Err(CodecError::Malformed {
+                codec: Codec::Conversation,
+                id: conversation_id.to_string(),
+                said: format!(
+                    "its turn {turn_id} comes after {} turns and has {} messages",
+                    after.len(),
+                    messages.len()
+                ),
+            });
+        };
+        let held = GraphTurn {
+            prior_turn_id: after
+                .first()
+                .map(|prior| id_in(&conversation_id, prior))
+                .transpose()?,
+            resource_id: id_in(&conversation_id, message)?,
+        };
+        Ok((id_in(&conversation_id, &turn_id)?, held))
+    });
+    Ok(GraphConversation {
+        turns: turns.collect::<Result<_, _>>()?,
+        given: given
+            .iter()
+            .map(|text| id_in(&conversation_id, text))
+            .collect::<Result<_, _>>()?,
+        created,
+    })
+}
+
+/// The id `text` is, which what the graph holds of a conversation names.
+fn id_in<T: FromStr>(conversation_id: &str, text: &str) -> Result<T, CodecError>
+where
+    T::Err: fmt::Display,
+{
+    text.parse()
+        .map_err(|refused: T::Err| CodecError::Malformed {
+            codec: Codec::Conversation,
+            id: conversation_id.to_owned(),
+            said: refused.to_string(),
+        })
 }

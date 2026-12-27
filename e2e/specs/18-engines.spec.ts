@@ -1,15 +1,18 @@
 import { test, expect } from '@playwright/test';
 import {
   MARK_MOTIVATIONS,
+  type Annotation,
   type EngineWithLimits,
   type JobFilter,
   byteSourceOf,
 } from '@xynolog/core';
 import { signInSession } from '../fixtures/sdk-session';
 
+const STAMP = `${Date.now().toString(36)}`;
+
 /**
  * Smoke test: the KB's engines, `browse.engines()`, against a live stack — plus
- * the attribution loop (the engine software's work names is one of them).
+ * the attribution loop (the engine a worker's work names is one of them).
  *
  * Pure **SDK round-trip** (no browser), per the spec-15 pattern: the consumer
  * is chat's delegation chooser, an SDK caller.
@@ -30,18 +33,18 @@ import { signInSession } from '../fixtures/sdk-session';
  *    engine once), each named as a claim names it. Entries without `jobs`
  *    (engines only the librarian's actors ask) are legal.
  * 4. **No secret material.** The reply carries no `apiKey`/endpoint config.
- * 5. **The attribution loop.** After a real delegated job, each `generator`
- *    stamped on the created annotations names an agent's DID — the worker that
- *    did the work — and the engine it used, which is one of the KB's engines:
- *    engines stated ⊇ engines used. An engine used but not stated is the
- *    stated-vs-actual discrepancy this check exists to surface. The KB states
- *    the engines of its own worker, `local`. Any other has its own, so this
- *    needs `local` to be the one worker that is on at the KB.
+ * 5. **The attribution loop.** After a real delegated job, the `generator` of
+ *    each annotation it made names an agent's DID, the worker that did the
+ *    work, and the `instrument` beside it names the engine used, which is one
+ *    of the KB's engines: engines stated ⊇ engines used. An engine used but not
+ *    stated is the stated-vs-actual discrepancy this check exists to surface.
+ *    The KB states the engines of its own worker, `local`. Any other has its
+ *    own, so this needs `local` to be the one worker that is on at the KB.
  *
  * Auth note: the e2e harness's only user is the seeded admin. The load-bearing
- * property is that the channel needs no ADMIN gate (the Browser's bus handlers
- * consult no roles — nothing admin-shaped exists on this path), so the admin
- * session exercises exactly what a non-admin one would. A true non-admin
+ * property is that the channel needs no ADMIN gate (the Archivist's bus
+ * handlers consult no roles — nothing admin-shaped exists on this path), so the
+ * admin session exercises exactly what a non-admin one would. A true non-admin
  * session becomes worth wiring when there is something admin-only to withhold.
  *
  * Self-seeding: creates its own resource for the delegated job. Slow: the
@@ -59,6 +62,10 @@ const JOBS = [
   ...MARK_MOTIVATIONS.map((motivation) => `mark.${motivation}`),
   'yield',
 ];
+
+/** Made by a software agent, as a job's work is; a person's names a Person. */
+const byAgent = (annotation: Annotation): boolean =>
+  annotation.generator?.['@type'] === 'Software';
 
 /** An engine, as a key: `<provider> <model>`. */
 const engineKey = (
@@ -140,7 +147,7 @@ test.describe('the engines (browse.engines)', () => {
         const rid = (
           await client.yield.resource({
             name: 'Engine Attribution',
-            storageUri: 'file://e2e/engine-attribution.txt',
+            storageUri: `file://e2e/engine-attribution-${STAMP}.txt`,
             file: byteSourceOf(
               Buffer.from(
                 'Photosynthesis converts sunlight into chemical energy. ' +
@@ -165,46 +172,42 @@ test.describe('the engines (browse.engines)', () => {
           'the highlighting job reports its counts',
         ).toBe(true);
 
-        // The worker stamps `generator` (single or pipeline array) on what it
-        // created. Poll for projection delivery, then assert the engine's membership.
+        // The generator names the agent, and the `instrument` beside it the
+        // engine it used. Poll for projection delivery, then assert the
+        // engine's membership.
         await expect
           .poll(
             async () =>
-              (await client.browse.annotations(rid).fresh()).some(
-                (a) => a.generator !== undefined,
-              ),
+              (await client.browse.annotations(rid).fresh()).some(byAgent),
             { timeout: 30_000 },
           )
           .toBe(true);
 
-        const generated = (await client.browse.annotations(rid).fresh()).filter(
-          (a) => a.generator !== undefined,
+        const made = (await client.browse.annotations(rid).fresh()).filter(
+          byAgent,
         );
         expect(
-          generated.length,
-          'the delegated job produced ≥1 generator-stamped annotation',
+          made.length,
+          'the delegated job produced ≥1 annotation of an agent',
         ).toBeGreaterThan(0);
 
-        for (const ann of generated) {
-          const generators = Array.isArray(ann.generator)
-            ? ann.generator
-            : [ann.generator!];
-          for (const gen of generators) {
-            expect(gen['@type'], "a worker's work is a software agent's").toBe(
-              'Software',
-            );
-            expect(
-              gen['@id'],
-              'generator names the agent that did the work',
-            ).toMatch(/:agents:/);
-            const software = gen as { provider?: string; model?: string };
-            expect(
-              engines.has(engineKey(software.provider, software.model)),
-              `the engine ${engineKey(software.provider, software.model)} is one of the KB's engines — a miss is a ` +
-                `stated-vs-actual discrepancy, or the work of another worker than the KB's own: ${gen['@id']} did it, ` +
-                `and \`xynolog worker list\` shows which are on here`,
-            ).toBe(true);
-          }
+        for (const ann of made) {
+          expect(
+            ann.generator?.['@id'],
+            'generator names the agent that did the work',
+          ).toMatch(/:agents:/);
+          expect(
+            ann.instrument,
+            'the work was done with one thing, the engine',
+          ).toHaveLength(1);
+          const used = ann.instrument?.[0];
+          const engine = engineKey(used?.provider, used?.name);
+          expect(
+            engines.has(engine),
+            `the engine ${engine} is one of the KB's engines — a miss is a stated-vs-actual discrepancy, or the ` +
+              `work of another worker than the KB's own: ${ann.generator?.['@id']} did it, and ` +
+              '`xynolog worker list` shows which are on here',
+          ).toBe(true);
         }
       } finally {
         opened.dispose();

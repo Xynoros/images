@@ -16,6 +16,7 @@ The gateway is a member of the repository's Rust workspace
 | `xynolog` | [Rust SDK](https://github.com/xynolog/sdk/tree/main/rust/sdk) | What a client needs too: the protocol's types, generated from the spec, which type every body the gateway reads and writes; naming the knowledge base and its principals; the realm's roles; and the bus log |
 | `xynolog-telemetry` | [Rust SDK](https://github.com/xynolog/sdk/tree/main/rust/telemetry) | Its spans' making and the trace context they travel in: a caller's trace continued, and the gateway's own carried on what it sends |
 | `xynolog-http-service` | [packages/rust/http-service](../../packages/rust/http-service) | Connections a service can close from its side, the bearer credential, and the verifier of the trusted issuer's tokens |
+| `xynolog-service` | [packages/rust/service](../../packages/rust/service) | How it runs and ends as a program, its HTTP client, and being told to stop |
 | `xynolog-service-account` | [packages/rust/service-account](../../packages/rust/service-account) | Its service account, read from the environment |
 | `xynolog-logging` | [packages/rust/logging](../../packages/rust/logging) | Its log lines, on stdout, at the level and in the format its document names ([LOGGING.md](LOGGING.md)) |
 | `xynolog-observability` | [packages/rust/observability](../../packages/rust/observability) | What exports that telemetry, and the process's readings of itself |
@@ -29,8 +30,9 @@ The spec is compiled into the binary. The SDK, at the commit
 document, the Archivist's, and the component schemas as JSON Schema draft 7
 (OpenAPI 3.0's `nullable` made a type). Every schema's Rust type, the
 configuration documents among them, is the SDK's (`xynolog::types`). The
-binary embeds those three documents, and takes each bus channel's schema and
-attributes from the SDK (`xynolog::channels::{CHANNEL_SCHEMAS, CHANNEL_ATTRIBUTES}`).
+binary embeds those three documents, and takes each bus channel's facts, the
+schema its payload is validated against among them, from the SDK
+(`xynolog::channels::CHANNEL_FACTS`).
 `xynolog_core::spec` reads them: validators by schema name, each channel's
 schema, and which channels are replies and which write; the registry's
 operations are the SDK's (`xynolog::bus::operation`). Its tests compile every
@@ -69,7 +71,8 @@ step — the process exits non-zero, saying what is missing and never a secret:
 
 `SIGTERM` and `SIGINT` stop accepting connections, flush the plane under the
 same bound — frames already written reach the broker — export what telemetry is
-buffered, and exit 0.
+buffered, and exit 0. Before the gateway listens they end its wait for the
+broker, and it exits 0 having served nothing.
 
 ## Serving
 
@@ -81,7 +84,7 @@ each way. Every error is an `ErrorResponse`. Handlers:
 |---|---|
 | [routes/meta.rs](../src/routes/meta.rs) | `GET /api/health`, `GET /`, `GET /api/openapi.json`, `GET /.well-known/oauth-protected-resource`, `GET /api/status`, `GET /api/users/me` |
 | [routes/tokens.rs](../src/routes/tokens.rs) | `POST /api/tokens/media` |
-| [routes/content.rs](../src/routes/content.rs) | `POST /resources`, `POST /resources/{id}/representations`, `GET /resources/{id}`, `GET /api/resources/{id}`, `GET /resources/{id}/jsonld`, `GET /resources/{id}/annotations`, `GET /resources/{id}/anchored-text` |
+| [routes/content.rs](../src/routes/content.rs) | `POST /resources`, `POST /resources/{id}/representations`, `GET /resources/{id}`, `GET /api/resources/{id}`, `GET /resources/{id}/jsonld`, `GET /resources/{id}/annotations`, `GET /resources/{id}/anchored-text`, `PUT /conversations/{conversationId}/turns/{turnId}`, `POST /given-texts`, `GET /conversations/{conversationId}`, `GET /conversations/{conversationId}/runs/{runId}` |
 | [routes/bus.rs](../src/routes/bus.rs) | `POST /bus/emit` |
 | [routes/stream.rs](../src/routes/stream.rs) | `POST /bus/subscribe` |
 
@@ -137,8 +140,8 @@ plane. No second broker is planned; the in-process plane is the interface's
 second implementation.
 
 Who may emit a channel is Protocol's: the bus registry's `mayEmit`, which the
-Rust SDK states on each channel's attributes (`CHANNEL_ATTRIBUTES`'s
-`may_emit`). Before an emit's payload is read,
+Rust SDK states among each channel's facts (`CHANNEL_FACTS`'s `may_emit`).
+Before an emit's payload is read,
 [routes/bus.rs](../src/routes/bus.rs) refuses it 403 by a principal whose token
 does not carry the channel's role, and 400 on a channel no principal emits
 through the gateway. The gateway's own publishes go to the plane directly and
@@ -220,13 +223,15 @@ client-credentials grant, kept until shortly before it expires:
 
 | Client calls the gateway | The gateway calls the Archivist |
 |---|---|
-| `POST /resources` | `POST /resources`, the multipart body streamed unchanged, naming the caller in `Xynolog-Principal` and `Xynolog-Roles`, with the upload's `Idempotency-Key`; the Archivist's 422 comes back as `unprocessable`, and its 409, for a further file whose place is taken, as a 409 with the Archivist's message and no `code` |
+| `POST /resources` | `POST /resources`, the multipart body streamed unchanged, naming the caller in `Xynolog-Principal` and `Xynolog-Roles`, with the upload's `Idempotency-Key`; the Archivist's 422 comes back as `unprocessable`, and its 409, for a file whose place is taken, as a 409 with the Archivist's message and no `code` |
 | `POST /resources/{id}/representations` | the same path, in the same way |
-| `GET /resources/{id}`, `GET /api/resources/{id}` | `GET /resources/{id}/content`, with the client's `checksum` when it names one, streamed back unchanged |
+| `GET /resources/{id}`, `GET /api/resources/{id}` | `GET /resources/{id}/content`, with the client's `checksum`, `Range` and `If-Range` when it sends them; the 200, 206 or 416 is streamed back unchanged |
 | `GET /resources/{id}/jsonld` | `GET /resources/{id}/jsonld` |
 | `GET /resources/{id}/annotations` | `GET /resources/{id}/annotations`, streamed back unread |
 | `GET /resources/{id}/anchored-text` | `GET /resources/{id}/anchored-text`, streamed back unread |
-| `POST /bus/subscribe` with a watermark | `GET /events/{resourceId}?fromSequence=N`, held to `ArchivistEventsResponse`, an answer at a time until the stream's `lastSequence` |
+| `PUT /conversations/{conversationId}/turns/{turnId}`, `POST /given-texts` | the same path, the multipart body streamed unchanged, naming the caller in `Xynolog-Principal`; neither takes an `Idempotency-Key`, and the Archivist's 409, for a turn the conversation cannot take, comes back with its message |
+| `GET /conversations/{conversationId}`, `GET /conversations/{conversationId}/runs/{runId}` | the same path, streamed back unread; the Archivist's 404 says whether it is the conversation or the run that is not there |
+| `POST /bus/subscribe` with a watermark | `GET /events/resources/{resourceId}?fromSequence=N`, held to `ArchivistEventsResponse`, an answer at a time until the stream's `lastSequence` |
 
 The gateway waits for the Archivist as the Archivist's document states (its
 `x-xynolog-limits`): `connectSeconds` for a connection, and `readSeconds` for

@@ -35,18 +35,15 @@ use std::io;
 use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::Arc;
-use std::time::Duration;
 
 use futures::future::join_all;
 use serde_json::{Value, json};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 use tokio_util::sync::CancellationToken;
-use xynolog::bus::Bus;
 use xynolog::client::{ClientOptions, XynologClient};
 use xynolog::identity::kb_did;
 use xynolog::service_texts::{
-    service_environment_boot_refusals_line, worker_messages_boot_cannot_listen,
-    worker_messages_boot_none_admits,
+    worker_messages_boot_cannot_listen, worker_messages_boot_none_admits,
 };
 use xynolog::timing::{ClientTiming, TransportTiming};
 use xynolog::transport::Transport;
@@ -56,12 +53,12 @@ use xynolog_http_transport::agent::AgentToken;
 use xynolog_http_transport::content::HttpContentTransport;
 use xynolog_http_transport::service_account::ServiceToken;
 use xynolog_inference_drivers::factory::InferenceDriver;
-use xynolog_observability::telemetry as process_telemetry;
 use xynolog_service::health::bind_health;
-use xynolog_service::knowledge_base::{Unconfirmed, confirmed, confirming_channels};
+use xynolog_service::knowledge_base::{Unconfirmed, confirmed_at_the_gateway};
+use xynolog_service::program;
 use xynolog_service::stopping::told_to_stop;
 use xynolog_service::stream;
-use xynolog_worker_typst::TypstCompiler;
+use xynolog_typst::TypstCompiler;
 
 use crate::config::SigningKey;
 use crate::engine::{EngineAtWork, There};
@@ -80,6 +77,11 @@ const DOCUMENT: Document = Document {
 /// Where the image has the compiler a generation's PDF is made with.
 const TYPST: &str = "/usr/local/bin/typst";
 
+/// How many compiles are under way at once, whichever engine or knowledge base
+/// each is for. One may use half of the memory a Worker is given, and the
+/// other half is the Worker's own.
+const COMPILES_AT_ONCE: usize = 1;
+
 /// A knowledge base of the document, as the service is started for it.
 struct Entry {
     stated: WorkerKnowledgeBaseConfig,
@@ -97,14 +99,8 @@ struct Started {
 }
 
 fn main() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    std::process::exit(match boot() {
-        Ok(status) => status,
-        Err(refusal) => {
-            eprintln!("{}", service_environment_boot_refusals_line(&refusal));
-            1
-        }
-    });
+    xynolog_bounded_program::hide_from_its_user().expect("a process may hide itself");
+    program::exit_with(boot);
 }
 
 /// What a variable was set to: nothing is not a value.
@@ -140,15 +136,7 @@ fn boot() -> Result<i32, String> {
     let started = started()?;
     xynolog_logging::initialize(started.document.log_level, started.document.log_format);
     // It serves several knowledge bases, so what it exports is under none: each signal of a job names that job's.
-    process_telemetry::initialize(DOCUMENT.service, xynolog_core::spec::version(), None)?;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("cannot start the runtime: {e}"))?;
-    let outcome = runtime.block_on(serve(started));
-    runtime.shutdown_timeout(Duration::from_secs(1));
-    process_telemetry::shutdown(Duration::from_secs(2));
-    outcome
+    program::run(DOCUMENT.service, None, serve(started))
 }
 
 /// What each life of the agent, at any knowledge base, is lived with.
@@ -169,8 +157,6 @@ async fn serve(started: Started) -> Result<i32, String> {
         entries,
     } = started;
     let stopping = told_to_stop().map_err(|e| e.to_string())?;
-    process_telemetry::register_supervisor_restarts();
-    process_telemetry::sample_lag();
 
     let (confirming, mut first_confirmed) = watch::channel(false);
     let served: Arc<[KnowledgeBase<InferenceDriver>]> = entries
@@ -189,12 +175,13 @@ async fn serve(started: Started) -> Result<i32, String> {
 
     let means = Means {
         key,
-        http: reqwest::Client::builder()
-            .build()
-            .map_err(|e| format!("cannot build the HTTP client: {e}"))?,
+        http: program::http_client()?,
         timing: TransportTiming::default(),
         client_timing: ClientTiming::default(),
-        compiler: Arc::new(TypstCompiler::running(PathBuf::from(TYPST))),
+        compiler: Arc::new(TypstCompiler::running(
+            PathBuf::from(TYPST),
+            Arc::new(Semaphore::new(COMPILES_AT_ONCE)),
+        )),
     };
     let working = join_all(entries.iter().zip(&*served).map(|(entry, knowledge_base)| {
         knowledge_base.served(means.timing.reconnect, &stopping, || {
@@ -298,17 +285,19 @@ async fn life(
     let agent = signed_in.map_err(|failure| agent::unsigned(&failure))?;
 
     // Asked on a stream that names no request: nothing is claimed of a knowledge base that is another.
-    let asking = stream::naming(confirming_channels(), &agent, &means.http, &means.timing);
-    let bus = Bus::new(asking.clone() as Arc<dyn Transport>, means.client_timing);
-    let answered = stopping
-        .run_until_cancelled(confirmed(&bus, &stated.domain, stopping))
-        .await;
-    asking.close().await;
-    match answered {
-        None | Some(Ok(false)) => return Ok(()),
-        Some(Ok(true)) => {}
-        Some(Err(Unconfirmed::Refused(said))) => return Err(Unserved::Refused(said)),
-        Some(Err(Unconfirmed::Unanswered(said))) => return Err(Unserved::Trouble(said)),
+    let answered = confirmed_at_the_gateway(
+        &agent,
+        &means.http,
+        &means.timing,
+        means.client_timing,
+        &stated.domain,
+        stopping,
+    );
+    match answered.await {
+        Ok(true) => {}
+        Ok(false) => return Ok(()),
+        Err(Unconfirmed::Refused(said)) => return Err(Unserved::Refused(said)),
+        Err(Unconfirmed::Unanswered(said)) => return Err(Unserved::Trouble(said)),
     }
 
     let transport = stream::naming(agent::channels(), &agent, &means.http, &means.timing);
@@ -324,7 +313,6 @@ async fn life(
         )),
         kb: kb.clone(),
         domain: stated.domain.clone(),
-        agent: agent.did().clone(),
         compiler: means.compiler.clone(),
     });
     let engines: Vec<_> = stated
@@ -334,7 +322,7 @@ async fn life(
         .map(|(stated, model)| Arc::new(EngineAtWork::new(stated, model.clone(), &there.client)))
         .collect();
     knowledge_base.confirmed(agent.did(), engines.clone());
-    let ended = agent::work(&there, &stated.identity.client_id, &engines, stopping).await;
+    let ended = agent::work(&there, &engines, stopping).await;
     there.client.close().await;
     transport.close().await;
     ended

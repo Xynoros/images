@@ -3,11 +3,11 @@
 #
 #   tests/stack/smoke-stack.sh up local          # boot and check a stack of :local images; leave it up
 #   tests/stack/smoke-stack.sh e2e               # run e2e's default tier beside it
-#   tests/stack/smoke-stack.sh e2e --script test:slow --model gemma4:26b -- specs/01-sign-in.spec.ts
+#   tests/stack/smoke-stack.sh e2e --script test:slow --model gemma4:26b -- specs/21-large-doc-assisted-linking.spec.ts
 #                                                       # another npm script, a knowledge base bound to another
 #                                                       # model, Playwright's arguments after --
 #   tests/stack/smoke-stack.sh down              # stop it, and check every port is released
-#   tests/stack/smoke-stack.sh run 0.6.5 --e2e   # all three in one run, as Stack Smoke does
+#   tests/stack/smoke-stack.sh run 0.6.5 --e2e   # all three in one run
 #
 # The launcher CLI is installed separately as `xynolog`; set XYNOLOG to use a
 # specific executable. This repository owns only the images and their build.
@@ -15,14 +15,13 @@
 # creates. For `local`, build the images first with `make build`.
 #
 # UP asserts, and nothing more: that every health gate opens against a real
-# service at a real route, that the realm the start CREATES through Keycloak's
-# admin API answers, and that the realm allows the Browser's origin. Its
-# knowledge base is exactly what a new user makes: `init` with only the did:web
-# domain, then `start` with no --config, so the documents init writes and the
-# Inference document it records are what boot. A new KB that could not start
-# is the defect this check found on its first run. A failed `up` stops what it
-# started; the launcher has already printed the last lines of the container
-# whose health gate failed.
+# service at a real route, and that the realm the start CREATES through
+# Keycloak's admin API answers. Its knowledge base is exactly what a new user
+# makes: `init` with only the did:web domain, then `start` with no --config, so
+# the documents init writes and the Inference document it records are what boot.
+# A new KB that could not start is the defect this check found on its first run.
+# A failed `up` stops what it started; the launcher has already printed the last
+# lines of the container whose health gate failed.
 #
 # E2E asks what a model does, which UP does not. Each run makes a knowledge
 # base of its own beside UP's, as `init` makes one, with a domain no other run
@@ -44,23 +43,27 @@
 # made against a knowledge base no earlier run touched: some of them hold only
 # on a fresh one. The image reaches the stack at localhost
 # through `--network host` on Docker and Podman, or the existing localhost
-# bridge on Apple container. The suite's packages, @xynolog/core and
-# @xynolog/sdk, link to this checkout's packages/, which must be built:
-# scripts/build-session.sh builds them, as `npm run build:packages` does.
+# bridge on Apple container. The suite's SDK packages are those of the SDK
+# artifact bundle `make build` builds the images with: the one SDK_ARTIFACTS
+# names, or the one the checkout SDK_REPO names resolves. They are laid in
+# e2e/.sdk, which e2e/package.json takes them from. XYNOLOG_BUS_LOG reaches the
+# suite as it is set here: with it, each test's report holds the bus log of its
+# clients.
 #
 # DOWN stops, cleans, forgets and removes each knowledge base a failed E2E
-# left, then stops UP's stack, puts back the Browser's and Worker's documents as UP
-# found them (the launcher's own, if there were none), cleans the state,
-# forgets the knowledge base in the launcher's registry, removes its directory
-# (never one SMOKE_KB names), and asserts that every claimed port is released.
+# left, then stops UP's stack, puts back the Worker's document as UP found it
+# (the launcher's own, if there was none), cleans the state, forgets the
+# knowledge base in the launcher's registry, removes its directory (never one
+# SMOKE_KB names), and asserts that every claimed port is released.
 #
 # THE STATE between them is UP's knowledge base, at SMOKE_KB or under the
-# user's cache directory, with the machine's documents as UP found them beside
-# it. The launcher keeps a KB's daemon state and secrets under a key derived
-# from its domain, and UP's domain is the same on every run, so UP cleans that
-# state before it boots (whatever an interrupted run left).
+# user's cache directory, with the machine's Worker document as UP found it
+# beside it. The launcher keeps a KB's daemon state and secrets under a key
+# derived from its domain, and UP's domain is the same on every run, so UP
+# cleans that state before it boots (whatever an interrupted run left).
 #
-# Requires: a responding container runtime (CONTAINER_RUNTIME selects one), git, curl, nc.
+# Requires: a responding container runtime (CONTAINER_RUNTIME selects one), git, curl, nc; for E2E,
+# python3 and SDK_ARTIFACTS or SDK_REPO.
 
 set -uo pipefail
 
@@ -159,7 +162,7 @@ xynolog() {
 }
 
 KB="${SMOKE_KB:-${XDG_CACHE_HOME:-$HOME/.cache}/xynolog/stack-smoke/kb}"
-# The machine's documents as UP found them: <service>.yaml, and <service>.path naming where it goes back.
+# The machine's Worker document as UP found it, worker.yaml, and worker.path naming where it goes back.
 KEPT="$KB/.smoke-kept"
 
 PASS=0; FAIL=0
@@ -229,20 +232,16 @@ forget_kb() {
   [ "$removable" = true ] && rm -rf "$(dirname "$dir")"
 }
 
-# restore_documents: put the machine's documents back as UP found them.
-restore_documents() {
-  local service
-  for service in browser worker; do
-    [ -f "$KEPT/$service.path" ] || continue
-    mv "$KEPT/$service.yaml" "$(cat "$KEPT/$service.path")" && rm -f "$KEPT/$service.path"
-  done
+# restore_document: put the machine's Worker document back as UP found it.
+restore_document() {
+  if [ -f "$KEPT/worker.path" ]; then mv "$KEPT/worker.yaml" "$(cat "$KEPT/worker.path")"; fi
   rm -rf "$KEPT"
 }
 
 # down_kb: each knowledge base a failed E2E left, then UP's stack, stopped and
-# gone, the machine's documents back. UP's stops last, since the shared
+# gone, the machine's Worker document back. UP's stops last, since the shared
 # containers stop with the last knowledge base recorded, and before the
-# restore, so no Browser or Worker reads a document mid-restore.
+# restore, so no Worker reads its document mid-restore.
 down_kb() {
   local removable=true left
   [ -n "${SMOKE_KB:-}" ] && removable=false
@@ -255,7 +254,7 @@ down_kb() {
     done < "$KEPT/e2e"
   fi
   stop_kb "$KB"
-  restore_documents
+  restore_document
   forget_kb "$KB" "$removable"
 }
 
@@ -272,25 +271,23 @@ if [ "$COMMAND" = up ]; then
   else
     bad "clean refused the state an earlier run left"; exit 1
   fi
-  # The Browser and Worker are shared by the machine, so their images are
-  # named in their own documents (`settings browser|worker --path`, which
-  # writes one where there is none). DOWN restores both.
+  # The Worker is shared by the machine, so its image is named in its own
+  # document (`settings worker --path`, which writes one where there is none).
+  # DOWN restores it.
   mkdir -p "$KEPT" || exit 1
-  for SERVICE in browser worker; do
-    if ! SHARED_DOC=$(xynolog settings "$SERVICE" --path); then
-      bad "the launcher named no $SERVICE document"; exit 1
-    fi
-    if ! cp "$SHARED_DOC" "$KEPT/$SERVICE.yaml"; then
-      bad "could not keep a copy of $SHARED_DOC to put back"; exit 1
-    fi
-    printf '%s' "$SHARED_DOC" > "$KEPT/$SERVICE.path"
-    sed "s#\(ghcr.io/xynolog/xynolog-$SERVICE\):[^[:space:]]*#\1:$IMAGES#" "$SHARED_DOC" > "$SHARED_DOC.next" && mv "$SHARED_DOC.next" "$SHARED_DOC"
-    if grep -q "image: ghcr.io/xynolog/xynolog-$SERVICE:$IMAGES\$" "$SHARED_DOC"; then
-      ok "$SERVICE's document names :$IMAGES"
-    else
-      bad "$SERVICE's document ($SHARED_DOC) does not name :$IMAGES"; exit 1
-    fi
-  done
+  if ! WORKER_DOC=$(xynolog settings worker --path); then
+    bad "the launcher named no worker document"; exit 1
+  fi
+  if ! cp "$WORKER_DOC" "$KEPT/worker.yaml"; then
+    bad "could not keep a copy of $WORKER_DOC to put back"; exit 1
+  fi
+  printf '%s' "$WORKER_DOC" > "$KEPT/worker.path"
+  sed "s#\(ghcr.io/xynolog/xynolog-worker\):[^[:space:]]*#\1:$IMAGES#" "$WORKER_DOC" > "$WORKER_DOC.next" && mv "$WORKER_DOC.next" "$WORKER_DOC"
+  if grep -q "image: ghcr.io/xynolog/xynolog-worker:$IMAGES\$" "$WORKER_DOC"; then
+    ok "the worker's document names :$IMAGES"
+  else
+    bad "the worker's document ($WORKER_DOC) does not name :$IMAGES"; exit 1
+  fi
   start_kb "$IMAGES" || exit 1
 
   head_ "Status"
@@ -302,8 +299,8 @@ if [ "$COMMAND" = up ]; then
   # The knowledge base's realm is its key, made from the domain init was given.
   # A new KB's Keycloak holds no realm until the start creates it. The issuer is
   # where the gateway's protected-resource metadata (RFC 9728) sends a client to
-  # sign in, as the Browser and the CLI learn it: the runtime decides the host
-  # it is published on, so it is read, never assumed.
+  # sign in: the runtime decides the host it is published on, so it is read,
+  # never assumed.
   REALM=example.github.io-stack-smoke
   ISSUER=$(curl -fs "$(gateway_of "$KB")/.well-known/oauth-protected-resource" \
     | grep -o '"authorization_servers"[^]]*' | grep -o 'https\{0,1\}://[^"]*' | head -1)
@@ -311,29 +308,11 @@ if [ "$COMMAND" = up ]; then
     */realms/"$REALM") ok "the gateway names realm '$REALM' at $ISSUER" ;;
     *) bad "the gateway names no issuer of realm '$REALM' (read '$ISSUER')" ;;
   esac
-  if DISCOVERY=$(curl -fs "$ISSUER/.well-known/openid-configuration"); then
+  if curl -fs "$ISSUER/.well-known/openid-configuration" >/dev/null; then
     ok "the issuer's discovery answers"
   else
     bad "the issuer's discovery does not answer at $ISSUER"
   fi
-  # Keycloak names it again under mtls_endpoint_aliases, after the top-level one.
-  TOKEN_ENDPOINT=$(printf '%s' "$DISCOVERY" | grep -o '"token_endpoint" *: *"[^"]*"' | head -1 | grep -o 'https\{0,1\}://[^"]*')
-
-  head_ "The realm allows the Browser's origin"
-  # BROWSER-SIGNIN-ORIGIN, live. The Browser exchanges its code from
-  # http://localhost:3000, so Keycloak must echo that origin back. A bogus code
-  # is fine — the CORS header is decided before the code is, which is what makes
-  # this a one-variable test.
-  HDR=$(curl -s -D- -o /dev/null -X POST \
-    -H "Origin: http://localhost:3000" \
-    -H "Content-Type: application/x-www-form-urlencoded" \
-    --data "grant_type=authorization_code&client_id=xynolog-browser&code=bogus&redirect_uri=http://localhost:3000/en/auth/callback" \
-    "$TOKEN_ENDPOINT" \
-    | tr -d '\r' | grep -i '^access-control-allow-origin:')
-  case "$HDR" in
-    *"http://localhost:3000"*) ok "origin echoed: $HDR" ;;
-    *) bad "the realm did not allow http://localhost:3000 — a freshly created realm cannot complete sign-in" ;;
-  esac
   summary || exit 1
   SUCCEEDED=true
   echo "The stack is up from $KB. Run the e2e tier beside it with the e2e command; stop it with tests/stack/smoke-stack.sh down."
@@ -365,6 +344,13 @@ IMAGES=$(grep -ho -m1 'ghcr.io/xynolog/xynolog-gateway:[^[:space:]]*' "$KB/.xyno
 if [ -z "$IMAGES" ]; then
   echo "$KB/.xynolog/stack/knowledge-base.yaml names no gateway image, so the images up ran cannot be read." >&2
   exit 1
+fi
+head_ "The suite's SDK packages"
+if BUNDLE=$(bash "$REPO_ROOT/build-tools/prepare-sdk-artifacts.sh" typescript) \
+  && python3 "$REPO_ROOT/e2e/scripts/stage-sdk.py" "$BUNDLE" "$REPO_ROOT/e2e"; then
+  ok "e2e/.sdk holds those of $BUNDLE"
+else
+  bad "no SDK artifact bundle to install them from: the reason is above"; exit 1
 fi
 RUN=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
 E2E_KB="$(mktemp -d)/kb"
@@ -410,8 +396,8 @@ STARTED=$SECONDS
 if "$RUNTIME" run --rm -m 8g ${E2E_NETWORK[@]+"${E2E_NETWORK[@]}"} \
   -v "$REPO_ROOT":/workspace -w /workspace/e2e \
   -e E2E_EMAIL -e E2E_PASSWORD \
-  -e E2E_BROWSER_URL=http://localhost:3000 \
   -e "E2E_GATEWAY_URL=$GATEWAY" \
+  -e XYNOLOG_BUS_LOG \
   -e PLAYWRIGHT_JSON_OUTPUT_NAME=test-results/report.json \
   -e CI=1 \
   "mcr.microsoft.com/playwright:v$PLAYWRIGHT-noble" \

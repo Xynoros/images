@@ -6,14 +6,14 @@ use std::collections::BTreeMap;
 use std::error::Error;
 
 use serde_json::{Value, json};
-use xynolog::protocol_data::{
-    WorkerPromptCasesCasesItem, WorkerPromptCasesOptions, WorkerPromptCasesRequestsItem,
-    worker_answer_formats, worker_prompt_cases,
-};
 use xynolog::service_texts::worker_messages_errors_over_window;
 use xynolog_inference::client::{InferenceClient, InferenceResponse, StructuredResponse};
 use xynolog_inference::error::InferenceError;
 use xynolog_inference_drivers::ollama::OllamaInferenceClient;
+use xynolog_protocol_data::{
+    WorkerPromptCasesCasesItem, WorkerPromptCasesOptions, WorkerPromptCasesRequestsItem,
+    worker_answer_formats, worker_prompt_cases,
+};
 
 use crate::played::{GENERATE, Ollama, SHOW, generated, refused, window};
 use crate::{element, llama3, protocol, settle};
@@ -212,6 +212,7 @@ async fn the_temperature_is_always_sent() {
     let client = llama3(&ollama);
     let limits = client.limits().await.expect("its limits");
     assert_eq!(limits.wire.accepts_temperature, Some(true));
+    assert!(client.sends_temperature());
     client.generate_text("p", 100, 0.3).await.expect("a text");
     client
         .generate_structured("p", 100, 0.9, &element())

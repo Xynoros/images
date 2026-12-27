@@ -36,3 +36,4 @@ rustls = { workspace = true, features = ["ring", "std"] }
 serde.workspace = true
 # A clock moved by hand, under the providers' deadlines and waits.
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "test-util"] }
+xynolog-protocol-data.workspace = true

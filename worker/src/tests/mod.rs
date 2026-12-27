@@ -17,15 +17,14 @@ use std::sync::{Arc, Once};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 use xynolog::service_tables::worker_messages;
-use xynolog::testing::as_id;
 use xynolog::types::{InferenceProvider, WorkerEngineConfig};
 use xynolog_inference::client::{InferenceClient, InferenceResponse, Limits, StructuredResponse};
 use xynolog_inference::error::InferenceError;
 use xynolog_logging::testing::logged_by;
+use xynolog_typst::TypstCompiler;
 use xynolog_worker_jobs::testing::{Rig, SOURCE, job, window};
-use xynolog_worker_typst::TypstCompiler;
 
 use crate::agent::channels;
 use crate::engine::{EngineAtWork, There};
@@ -130,6 +129,10 @@ impl InferenceClient for Model {
         false
     }
 
+    fn sends_temperature(&self) -> bool {
+        true
+    }
+
     async fn limits(&self) -> Result<Limits, InferenceError> {
         Ok(window(8192))
     }
@@ -225,7 +228,7 @@ pub(super) fn generating(id: &str) -> Value {
     });
     let params = json!({
         "title": "Generated",
-        "storageUri": "file://generated/out.md",
+        "storageUri": format!("file://generated/{id}.md"),
         "context": {
             "focus": { "kind": "resource", "resource": source },
             "graph": { "nodes": [], "edges": [] },
@@ -237,7 +240,10 @@ pub(super) fn generating(id: &str) -> Value {
 
 /// The compiler of a job that makes no PDF.
 pub(super) fn no_compiler() -> TypstCompiler {
-    TypstCompiler::running(PathBuf::from("/no/compiler/is/here"))
+    TypstCompiler::running(
+        PathBuf::from("/no/compiler/is/here"),
+        Arc::new(Semaphore::new(1)),
+    )
 }
 
 /// Where the engines of the agent work, at the knowledge base of `rig`.
@@ -246,7 +252,6 @@ pub(super) fn at(rig: &Rig) -> Arc<There> {
         client: rig.client.clone(),
         kb: rig.kb.clone(),
         domain: "test.local".to_owned(),
-        agent: as_id(AGENT),
         compiler: Arc::new(no_compiler()),
     })
 }

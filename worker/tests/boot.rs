@@ -9,7 +9,7 @@
 //! What its parts do around a job is held by the tests beside them
 //! (`src/tests`), and a job's work by `xynolog-worker-jobs`'.
 
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Command as Program, Output};
 use std::sync::LazyLock;
@@ -31,7 +31,10 @@ use xynolog::service_texts::{
 };
 use xynolog::types::{CommandErrorCode, Fault, FrameRefusalReason};
 use xynolog_service::knowledge_base::confirming_channels;
-use xynolog_service::testing::process::{self, exited, said, service, tell_to_stop};
+use xynolog_service::testing::process::{
+    self, NO_THREADS, exited, healthy, held_port, said, service, tell_to_stop, while_it_runs,
+};
+use xynolog_service::testing::silent::Silent;
 use xynolog_service::testing::stand_in::{KnowledgeBase, StoodIn, Store};
 
 const KEY: &str = "XYNOLOG_OIDC_CLIENT_KEY";
@@ -51,47 +54,6 @@ fn made(algorithm: &[&str]) -> String {
         .expect("openssl runs");
     assert!(made.status.success(), "{made:?}");
     String::from_utf8(made.stdout).expect("a PEM is ASCII")
-}
-
-/// A port that is listened on and never answers: whatever dials it is seen
-/// to have, and waits.
-struct Silent(TcpListener);
-
-impl Silent {
-    fn new() -> Silent {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port is taken");
-        listener
-            .set_nonblocking(true)
-            .expect("it is asked without waiting");
-        Silent(listener)
-    }
-
-    fn port(&self) -> u16 {
-        self.0.local_addr().expect("the port taken").port()
-    }
-
-    /// Whoever dialled it and is not taken yet.
-    fn dialled(&self) -> Option<TcpStream> {
-        match self.0.accept() {
-            Ok((connection, _)) => Some(connection),
-            Err(nobody) if nobody.kind() == std::io::ErrorKind::WouldBlock => None,
-            Err(failure) => panic!("whether it was dialled is not known: {failure}"),
-        }
-    }
-
-    /// The first connection to it, once there is one.
-    async fn once_dialled(&self) -> TcpStream {
-        tokio::time::timeout(GETS_THERE_WITHIN, async {
-            loop {
-                if let Some(connection) = self.dialled() {
-                    return connection;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("it is dialled within the time given")
-    }
 }
 
 /// An engine that takes no key, for highlighting.
@@ -424,12 +386,6 @@ fn started_on(name: &str, document: &Value) -> Command {
     )
 }
 
-/// A port nothing holds.
-fn free_port() -> u16 {
-    let free = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).expect("a port is taken");
-    free.local_addr().expect("the port taken").port()
-}
-
 /// What a Worker that ended wrote: its log, each line without when it was
 /// written, and its stderr.
 fn wrote(ended: Output) -> (Vec<Map<String, Value>>, String) {
@@ -470,26 +426,10 @@ async fn stops(running: Child) -> Vec<Map<String, Value>> {
     log
 }
 
-/// What a Worker answers at `port` for its health, once it answers what
-/// `until` holds of.
-async fn health_once(port: u16, until: impl Fn(&Value) -> bool) -> Value {
-    // The client takes the process's provider, though nothing here is asked over TLS.
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    tokio::time::timeout(GETS_THERE_WITHIN, async {
-        loop {
-            if let Ok(answer) = reqwest::get(format!("http://127.0.0.1:{port}/health")).await {
-                assert_eq!(answer.status(), 200);
-                let answered = answer.bytes().await.expect("a body");
-                let health = serde_json::from_slice(&answered).expect("a body of JSON");
-                if until(&health) {
-                    return health;
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("it answers so within the time given")
+/// What the Worker `running` answers at `port` for its health, once it
+/// answers what `until` holds of.
+async fn health_once(running: &mut Child, port: u16, until: impl Fn(&Value) -> bool) -> Value {
+    while_it_runs(running, GETS_THERE_WITHIN, healthy(port, "/health", until)).await
 }
 
 /// The state of each knowledge base `health` says.
@@ -548,32 +488,26 @@ fn done_at(done: Vec<String>) -> Vec<String> {
 }
 
 /// Hold a Worker to what it does at a knowledge base it works at: it asks
-/// which that is on a stream it closes, and only then opens the agent's, says
-/// what the agent is called, and claims. The stream and the saying are side by
-/// side, so which of the two is first is not held.
+/// which that is on a stream it closes, and only then opens the agent's and
+/// claims.
 fn assert_worked(done: Vec<String>) {
     let done = done_at(done);
     let (asking, working) = done.split_at(having_asked().len().min(done.len()));
     assert_eq!(asking, having_asked());
-    let called = "called itself xynolog-worker";
-    let opened = "opened the agent's stream";
-    let claimed = "asked job:claim";
-    assert!(
-        working == [called, opened, claimed, "closed"]
-            || working == [opened, called, claimed, "closed"],
-        "{working:?}"
+    assert_eq!(
+        working,
+        ["opened the agent's stream", "asked job:claim", "closed"]
     );
 }
 
 #[tokio::test]
-async fn it_confirms_the_knowledge_base_then_answers_for_its_health_says_what_it_is_called_and_claims()
- {
+async fn it_confirms_the_knowledge_base_then_answers_for_its_health_and_claims() {
     let there = stood_in(KnowledgeBase::as_domain("a.example")).await;
-    let port = free_port();
+    let port = held_port();
     let document = document(&[served_at("a.example", &there)], port);
-    let running = there.start(started_on("works", &document));
+    let mut running = there.start(started_on("works", &document));
 
-    let health = health_once(port, |_| true).await;
+    let health = health_once(&mut running, port, |_| true).await;
     assert_eq!(
         health,
         json!({ "status": "ok", "knowledgeBases": [working("a.example")] })
@@ -616,6 +550,36 @@ async fn it_confirms_the_knowledge_base_then_answers_for_its_health_says_what_it
 }
 
 #[tokio::test]
+async fn how_many_threads_it_runs_is_no_variable_s_to_say() {
+    let issuer = Silent::new();
+    let address = format!("http://127.0.0.1:{}", issuer.port());
+    let signing_in = entry("a.example", &address, &address, &[gemma()]);
+    let mut running = started_on("threads", &document(&[signing_in], held_port()))
+        .env(NO_THREADS.0, NO_THREADS.1)
+        .spawn()
+        .expect("it is started");
+
+    while_it_runs(&mut running, GETS_THERE_WITHIN, issuer.once_dialled()).await;
+}
+
+/// It is started with its key and each engine's, and it runs programs that open
+/// what somebody else made, as its own user.
+#[tokio::test]
+async fn it_is_hidden_from_its_own_user() {
+    let issuer = Silent::new();
+    let address = format!("http://127.0.0.1:{}", issuer.port());
+    let signing_in = entry("a.example", &address, &address, &[gemma()]);
+    let running = started_on("hidden", &document(&[signing_in], held_port()))
+        .spawn()
+        .expect("it is started");
+    let _unanswered = issuer.once_dialled().await;
+    let pid = running.id().expect("it is running");
+    let refused = std::fs::read(format!("/proc/{pid}/environ")).expect_err("it is hidden");
+    assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
+    stops(running).await;
+}
+
+#[tokio::test]
 async fn told_to_stop_before_a_knowledge_base_is_confirmed_it_exits_0() {
     // While it signs in.
     let issuer = Silent::new();
@@ -627,7 +591,7 @@ async fn told_to_stop_before_a_knowledge_base_is_confirmed_it_exits_0() {
         &address(&issuer),
         &[gemma()],
     );
-    let running = started_on("signs-in", &document(&[signing_in], free_port()))
+    let running = started_on("signs-in", &document(&[signing_in], held_port()))
         .spawn()
         .expect("it is started");
     let _unanswered = issuer.once_dialled().await;
@@ -640,7 +604,7 @@ async fn told_to_stop_before_a_knowledge_base_is_confirmed_it_exits_0() {
         ("silent", KnowledgeBase::silent("a.example")),
     ] {
         let there = stood_in(knowledge_base).await;
-        let document = document(&[served_at("a.example", &there)], free_port());
+        let document = document(&[served_at("a.example", &there)], held_port());
         let ended = there.ended(started_on(name, &document)).await;
         assert_eq!(ended.status.code(), Some(0), "{name}");
         assert_eq!(wrote(ended).1, "", "{name}");
@@ -654,8 +618,8 @@ async fn each_knowledge_base_stands_apart_and_the_health_says_how_each_does_in_t
     // The first is another than its entry names, and the third's issuer is not there.
     let refusing = stood_in(KnowledgeBase::as_domain("elsewhere.example")).await;
     let works = stood_in(KnowledgeBase::as_domain("b.example")).await;
-    let nobody = format!("http://127.0.0.1:{}", free_port());
-    let port = free_port();
+    let nobody = format!("http://127.0.0.1:{}", held_port());
+    let port = held_port();
     let document = document(
         &[
             served_at("a.example", &refusing),
@@ -664,12 +628,12 @@ async fn each_knowledge_base_stands_apart_and_the_health_says_how_each_does_in_t
         ],
         port,
     );
-    let running = started_on("apart", &document)
+    let mut running = started_on("apart", &document)
         .spawn()
         .expect("it is started");
 
     let each = ["refused", "working", "starting"];
-    let health = health_once(port, |health| states(health) == each).await;
+    let health = health_once(&mut running, port, |health| states(health) == each).await;
     assert_eq!(
         health["knowledgeBases"],
         json!([
@@ -703,11 +667,11 @@ async fn each_knowledge_base_stands_apart_and_the_health_says_how_each_does_in_t
 async fn a_knowledge_base_whose_issuer_was_down_is_signed_in_at_again_and_works() {
     let there = stood_in(KnowledgeBase::as_domain("a.example")).await;
     there.have_the_issuer_down(1);
-    let port = free_port();
+    let port = held_port();
     let document = document(&[served_at("a.example", &there)], port);
-    let running = there.start(started_on("again", &document));
+    let mut running = there.start(started_on("again", &document));
 
-    let health = health_once(port, |health| states(health) == ["working"]).await;
+    let health = health_once(&mut running, port, |health| states(health) == ["working"]).await;
     assert_eq!(health["knowledgeBases"], json!([working("a.example")]));
     there.asked_for("job:claim").await;
     let log = stops(running).await;
@@ -723,7 +687,7 @@ async fn refused_everywhere_with_none_confirmed_it_refuses_to_start_after_each_r
     let one = stood_in(KnowledgeBase::as_domain("elsewhere.example")).await;
     let other = stood_in(KnowledgeBase::as_domain("nowhere.example")).await;
     let entries = [served_at("a.example", &one), served_at("b.example", &other)];
-    let document = document(&entries, free_port());
+    let document = document(&entries, held_port());
 
     let ended = one.ended(started_on("none-admits", &document)).await;
 
@@ -742,7 +706,7 @@ async fn refused_everywhere_with_none_confirmed_it_refuses_to_start_after_each_r
 #[tokio::test]
 async fn its_log_is_written_from_the_level_and_in_the_format_its_document_names() {
     let there = stood_in(KnowledgeBase::as_domain("elsewhere.example")).await;
-    let mut document = document(&[served_at("a.example", &there)], free_port());
+    let mut document = document(&[served_at("a.example", &there)], held_port());
     document["logLevel"] = json!("warn");
     document["logFormat"] = json!("simple");
 
@@ -783,7 +747,7 @@ async fn refused_everywhere_with_one_confirmed_it_exits_1_and_says_nothing_on_st
         served_at("a.example", &confirmed),
         served_at("b.example", &other),
     ];
-    let document = document(&entries, free_port());
+    let document = document(&entries, held_port());
 
     let ended = confirmed.ended(started_on("grant-gone", &document)).await;
 

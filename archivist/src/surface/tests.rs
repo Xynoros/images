@@ -3,10 +3,16 @@
 //! place, or one for a place a resource holds. A linked directory gives a file a
 //! second name on every disk; one that ignores case gives it more.
 
+mod conversations;
 mod fields;
+mod held_once;
+mod instrument;
+mod listed;
+mod media_type;
+mod unread;
 
 use super::{Sent, added, recorded};
-use crate::archivist::{Archivist, representations, text};
+use crate::archivist::{Archivist, locked, representations, text};
 use crate::content::tests::a_directory_none_is_written_in;
 use crate::{bus, content};
 use axum::body::Body;
@@ -16,7 +22,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::io::ErrorKind;
 use std::os::unix::fs::symlink;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,13 +36,14 @@ use xynolog::channels::{
     YieldCloneTokenRequested, YieldCreate, YieldUpdate,
 };
 use xynolog::service_texts::archivist_layout_storage_uri_index_path;
+use xynolog_archivist_record::Object;
 use xynolog_archivist_record::index::UriIndex;
 use xynolog_archivist_record::kb::Committed;
 use xynolog_archivist_record::names::Ways;
 use xynolog_archivist_record::record::Record;
 use xynolog_archivist_record::shard::shard_path;
-use xynolog_archivist_record::{Object, SYSTEM};
 use xynolog_archivist_staging::{Bounds, staging_for};
+use xynolog_core::streams::StreamName;
 
 const PERSON: &str = "did:web:kb.example:users:alice%40kb.example";
 const DRAWING: &str = "application/vnd.apple.drawing";
@@ -61,6 +68,39 @@ struct Kb {
     _facts: UnboundedReceiver<Object>,
 }
 
+/// An Archivist on the working tree in `base`, and the facts it publishes.
+fn started(base: &Path) -> (Archivist, UnboundedReceiver<Object>) {
+    let (root, state) = (base.join("kb"), base.join("state"));
+    let config = serde_json::from_value(json!({
+        "gatewayUrl": "http://gateway.test",
+        "identity": { "issuer": "http://issuer.test" },
+        "root": root,
+        "stateHome": state,
+        "anchoredTextDir": base.join("anchored-text"),
+        "engines": { "jobs": {}, "actors": {} },
+        "port": 1,
+        "skipRebuild": false,
+        "staging": { "flushMs": 1, "maxWaitMs": 1 },
+        "logLevel": "error",
+        "logFormat": "json",
+    }))
+    .expect("the document is an ArchivistConfig");
+    let committed = Committed {
+        name: "kb".to_owned(),
+        domain: Some("kb.example".to_owned()),
+        git_sync: false,
+    };
+    let bounds = Bounds {
+        flush: Duration::ZERO,
+        max_wait: Duration::ZERO,
+    };
+    let staging = staging_for(&root, false, bounds);
+    let record = Record::new(&root, &state);
+    let (facts, published) = tokio::sync::mpsc::unbounded_channel();
+    let archivist = Archivist::new(config, root, committed, record, staging, facts, usize::MAX);
+    (archivist, published)
+}
+
 impl Kb {
     fn new() -> Kb {
         let base = std::env::temp_dir().join(format!("xynolog-surface-{}", uuid::Uuid::new_v4()));
@@ -81,37 +121,26 @@ impl Kb {
                 Err(error) => panic!("{link}: {error}"),
             }
         }
-        let config = serde_json::from_value(json!({
-            "gatewayUrl": "http://gateway.test",
-            "identity": { "issuer": "http://issuer.test" },
-            "root": root,
-            "stateHome": state,
-            "anchoredTextDir": base.join("anchored-text"),
-            "engines": { "jobs": {}, "actors": {} },
-            "port": 1,
-            "skipRebuild": false,
-            "staging": { "flushMs": 1, "maxWaitMs": 1 },
-            "logLevel": "error",
-            "logFormat": "json",
-        }))
-        .expect("the document is an ArchivistConfig");
-        let committed = Committed {
-            name: "kb".to_owned(),
-            domain: Some("kb.example".to_owned()),
-            git_sync: false,
-        };
-        let bounds = Bounds {
-            flush: Duration::ZERO,
-            max_wait: Duration::ZERO,
-        };
-        let staging = staging_for(&root, false, bounds);
-        let record = Record::new(&root, &state);
-        let (facts, published) = tokio::sync::mpsc::unbounded_channel();
+        let (archivist, facts) = started(&base);
         Kb {
-            archivist: Archivist::new(config, root, committed, record, staging, facts, usize::MAX),
             base,
-            _facts: published,
+            archivist,
+            _facts: facts,
         }
+    }
+
+    /// Another Archivist on the same working tree, which has read its
+    /// conversations.
+    fn restart(&mut self) {
+        (self.archivist, self._facts) = started(&self.base);
+        let unread = self.archivist.record().read_conversations();
+        assert!(unread.expect("they are read").failed.is_empty());
+    }
+
+    /// Every event of a resource, oldest first.
+    fn events_of(&self, resource: &str) -> Vec<Object> {
+        let events = self.archivist.events(resource, |events| events.collect());
+        events.expect("its events are read")
     }
 
     fn path(&self, uri: &str) -> PathBuf {
@@ -152,10 +181,13 @@ impl Kb {
     fn lost(&self) -> Vec<String> {
         let streams = self.archivist.streams().expect("the streams are listed");
         let mut lost = Vec::new();
-        for (stream, _) in streams.iter().filter(|(stream, _)| stream != SYSTEM) {
+        for (stream, _) in streams {
+            let StreamName::Resource(id) = stream else {
+                continue;
+            };
             let view = self
                 .archivist
-                .held_view(stream)
+                .held_view(&id)
                 .expect("the view is read")
                 .expect("a resource has a view");
             if view["resource"]["archived"] == json!(true) {
@@ -192,8 +224,18 @@ impl Drop for Kb {
     }
 }
 
-/// A multipart body of `fields` and `files`, sent under `key`.
+/// An upload whose body is `fields` and `files`, sent under `key`.
 fn sent(key: &str, fields: &[(&str, &str)], files: &[(&str, &[u8])]) -> Sent {
+    Sent {
+        principal: PERSON.to_owned(),
+        roles: Vec::new(),
+        key: key.to_owned(),
+        request: multipart(fields, files),
+    }
+}
+
+/// A request whose multipart body is `fields` and `files`.
+fn multipart(fields: &[(&str, &str)], files: &[(&str, &[u8])]) -> Request {
     let mut body = Vec::new();
     let mut part = |disposition: String, bytes: &[u8]| {
         body.extend_from_slice(
@@ -209,15 +251,10 @@ fn sent(key: &str, fields: &[(&str, &str)], files: &[(&str, &[u8])]) -> Sent {
         part(format!("name=\"{name}\"; filename=\"sent\""), bytes);
     }
     body.extend_from_slice(b"--parts--\r\n");
-    Sent {
-        principal: PERSON.to_owned(),
-        roles: Vec::new(),
-        key: key.to_owned(),
-        request: Request::builder()
-            .header(header::CONTENT_TYPE, "multipart/form-data; boundary=parts")
-            .body(Body::from(body))
-            .expect("the request is made"),
-    }
+    Request::builder()
+        .header(header::CONTENT_TYPE, "multipart/form-data; boundary=parts")
+        .body(Body::from(body))
+        .expect("the request is made")
 }
 
 /// An upload of a resource whose display holds `bytes`, and which brings
@@ -318,12 +355,13 @@ async fn until<T>(mut work: Pin<&mut impl Future<Output = T>>, there: impl Fn() 
 /// the upload has put a file at `PLACE`, gone on with as far as it goes before
 /// the upload is refused, and to its end after. And whether it waited.
 async fn crossed<T>(kb: &Kb, other: impl Future<Output = T>) -> (T, bool) {
-    let fields = [
-        ("storageUri", "file://refused.png"),
-        ("format", "image/png"),
-        ("cloneToken", "nobody was given this one"),
-    ];
-    let upload = upload("refused", &fields, PICTURE, &[PLACE]);
+    let shown = "file://refused.png";
+    let fields = [("storageUri", shown), ("format", "image/png")];
+    // Its directory is not there, so only storing a file there shows that its
+    // name is too long.
+    let unstorable = format!("file://not-there/{}", "x".repeat(300));
+    let further = [(PLACE, STROKES), (&unstorable, b"others")];
+    let upload = upload_of("refused", &fields, PICTURE, &further);
     let mut upload = pin!(recorded(&kb.archivist, upload));
     until(upload.as_mut(), || kb.path(PLACE).exists()).await;
     let mut other = pin!(other);
@@ -332,6 +370,7 @@ async fn crossed<T>(kb: &Kb, other: impl Future<Output = T>) -> (T, bool) {
         .await
         .expect("the upload waits for nobody");
     assert_eq!(refused.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!kb.path(shown).exists(), "its display is taken out too");
     match answer {
         Some(answer) => (answer, false),
         None => {
@@ -373,6 +412,54 @@ fn a_refused_upload_takes_out_no_file_another_upload_brought_by_its_other_name()
     }
 }
 
+/// An upload that makes a copy with `token`, at `uri`.
+fn copy(token: &str, uri: &str) -> Sent {
+    let fields = [
+        ("storageUri", uri),
+        ("format", "image/png"),
+        ("cloneToken", token),
+    ];
+    upload(uri, &fields, PICTURE, &[])
+}
+
+#[test]
+fn a_copy_whose_token_another_spends_meanwhile_leaves_no_file() {
+    by_hand(async {
+        let kb = Kb::new();
+        let source = kb.resource("file://a.png", PICTURE).await;
+        let token = kb.token(&source).await;
+        let (one, other) = ("file://one.png", "file://other.png");
+        let mut first = pin!(recorded(&kb.archivist, copy(&token, one)));
+        until(first.as_mut(), || kb.path(one).exists()).await;
+        let mut second = pin!(recorded(&kb.archivist, copy(&token, other)));
+        assert!(as_far_as_it_goes(second.as_mut()).await.is_none());
+        let first = as_far_as_it_goes(first).await.expect("it is answered");
+        assert_eq!(first.status(), StatusCode::OK);
+        let second = as_far_as_it_goes(second).await.expect("it is answered");
+        assert_eq!(second.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(!kb.path(other).exists());
+    });
+}
+
+#[test]
+fn a_copy_whose_token_runs_out_as_its_file_is_stored_leaves_no_file() {
+    by_hand(async {
+        let kb = Kb::new();
+        let source = kb.resource("file://a.png", PICTURE).await;
+        let token = kb.token(&source).await;
+        let place = "file://one.png";
+        let mut upload = pin!(recorded(&kb.archivist, copy(&token, place)));
+        until(upload.as_mut(), || kb.path(place).exists()).await;
+        locked(&kb.archivist.tokens)
+            .get_mut(&token)
+            .expect("it is not spent yet")
+            .expires_at = jiff::Timestamp::UNIX_EPOCH;
+        let refused = as_far_as_it_goes(upload).await.expect("it is answered");
+        assert_eq!(refused.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(!kb.path(place).exists());
+    });
+}
+
 /// What follows the event that records it fails. Sent again, it records the
 /// file it left.
 #[test]
@@ -384,8 +471,12 @@ fn an_upload_takes_nothing_out_once_the_log_has_its_resource() {
             &shard_path(shown),
             &content::checksum(shown.as_bytes()),
         );
-        std::fs::create_dir_all(kb.base.join("state").join(entry))
-            .expect("a directory is where the display's index entry would be");
+        // Nothing is read there, and nothing can be written.
+        let entries = kb.base.join("state").join(entry);
+        let entries = entries.parent().expect("an entry is in a directory");
+        let index = entries.parent().expect("that is in another");
+        std::fs::create_dir_all(index).expect("the index's directory is made");
+        symlink("nothing-is-here", entries).expect("the link is made");
         let fields = [("storageUri", shown), ("format", "image/png")];
         let made = super::keyed_id(PERSON, "half recorded").to_string();
         for (answer, held) in [
@@ -454,23 +545,14 @@ fn files_that_are_not_taken_out_again_are_stored_beside_each_other() {
 
 #[test]
 fn a_command_that_takes_no_file_into_the_record_does_not_wait_for_an_upload() {
-    let file = "file://a.png";
-    for (channel, uri) in [
-        (MarkArchive::NAME, Some(file)),
-        (MarkArchive::NAME, None),
-        (MarkUnarchive::NAME, Some(file)),
-        (MarkUnarchive::NAME, None),
-    ] {
+    for channel in [MarkArchive::NAME, MarkUnarchive::NAME] {
         by_hand(async {
             let kb = Kb::new();
-            let resource = kb.resource(file, PICTURE).await;
-            let mut command = json!({ "_userId": PERSON, "resourceId": resource });
-            if let Some(uri) = uri {
-                command["storageUri"] = json!(uri);
-            }
+            let resource = kb.resource("file://a.png", PICTURE).await;
+            let command = json!({ "_userId": PERSON, "resourceId": resource });
             let (done, waited) = crossed(&kb, kb.done(channel, command)).await;
-            assert!(done, "{channel} {uri:?}");
-            assert!(!waited, "{channel} {uri:?}");
+            assert!(done, "{channel}");
+            assert!(!waited, "{channel}");
         });
     }
 }
@@ -555,6 +637,12 @@ fn an_upload_with_further_files_waits_for_what_is_taking_a_file_into_the_record(
         by_hand(async {
             let kb = Kb::new();
             let resource = kb.resource(shown, PICTURE).await;
+            std::fs::write(kb.path(elsewhere), PICTURE).expect("a file is there");
+            let named = if channel == YieldUpdate::NAME {
+                shown
+            } else {
+                elsewhere
+            };
             let command = json!({
                 "_userId": PERSON,
                 "resourceId": resource,
@@ -562,7 +650,7 @@ fn an_upload_with_further_files_waits_for_what_is_taking_a_file_into_the_record(
                 "token": kb.token(&resource).await,
                 "name": "A picture",
                 "format": "image/png",
-                "storageUri": shown,
+                "storageUri": named,
                 "contentChecksum": content::checksum(PICTURE),
                 "byteSize": PICTURE.len(),
             });
@@ -630,7 +718,7 @@ fn an_upload_sent_again_finds_its_files_though_its_view_is_gone() {
         let answer = recorded(&kb.archivist, sent()).await;
         assert_eq!(answer.status(), StatusCode::OK);
         let resource = super::keyed_id(PERSON, "b");
-        let events = || kb.archivist.events(&resource).expect("its events are read");
+        let events = || kb.events_of(&resource);
         let before = events();
 
         let view = kb.archivist.record().views.path(&resource);
@@ -660,7 +748,7 @@ fn an_upload_that_brings_a_further_file_is_held_to_the_origin_it_was_first_sent_
         };
         assert_eq!(send(&first, (PLACE, STROKES)).await, StatusCode::OK);
         let resource = super::keyed_id(PERSON, "b");
-        let events = || kb.archivist.events(&resource).expect("its events are read");
+        let events = || kb.events_of(&resource);
         let before = events();
         assert_eq!(before[0]["payload"]["originatedFrom"], first);
         let view = kb.archivist.held_view(&resource).expect("the view is read");
@@ -918,8 +1006,11 @@ fn another_file_seen_at_its_place_refuses_one_where_the_disk_cannot_be_asked() {
         });
         assert!(kb.done(YieldCreate::NAME, command).await);
         let resource = kb.resource("file://b.png", b"another").await;
-        let answer = added(&kb.archivist, &resource, addition(&asked)).await;
-        assert_eq!(answer.status(), StatusCode::CONFLICT);
+        for there in [PICTURE, b""] {
+            std::fs::write(deep.join("a"), there).expect("the file is written");
+            let answer = added(&kb.archivist, &resource, addition(&asked)).await;
+            assert_eq!(answer.status(), StatusCode::CONFLICT, "{there:?}");
+        }
     });
 }
 
@@ -1107,10 +1198,10 @@ fn an_uploads_file_keeps_its_place_until_it_is_recorded() {
     }
 }
 
-/// A link to a file is no other name of the file's place: a file that is stored
-/// there replaces the link. Nor is a hard link, which leaves the file when it
-/// goes.
+/// A link to a file is no other name of the file's place, nor is a hard link:
+/// each is there still when the other goes.
 #[test]
+#[expect(clippy::disallowed_methods, reason = "somebody made the link")]
 fn a_link_to_a_file_is_a_place_of_its_own() {
     by_hand(async {
         let kb = Kb::new();
@@ -1122,9 +1213,12 @@ fn a_link_to_a_file_is_a_place_of_its_own() {
         let answer = added(&kb.archivist, &other, addition("file://hard.drawing")).await;
         assert_eq!(answer.status(), StatusCode::OK);
 
-        symlink("beside.drawing", kb.path("file://shown.png")).expect("the link is made");
-        let fields = [("storageUri", "file://shown.png"), ("format", "image/png")];
-        let sent = upload("links", &fields, PICTURE, &["file://beside.drawing"]);
+        symlink("a.drawing", kb.path("file://sketches/shown.drawing")).expect("the link is made");
+        let fields = [
+            ("storageUri", "file://sketches/shown.drawing"),
+            ("format", DRAWING),
+        ];
+        let sent = upload("links", &fields, STROKES, &[]);
         assert_eq!(recorded(&kb.archivist, sent).await.status(), StatusCode::OK);
         assert_eq!(kb.lost(), [""; 0]);
     });
@@ -1138,14 +1232,13 @@ fn an_upload_whose_display_names_a_hidden_place_stores_and_records_nothing() {
         for further in [&[][..], &[good][..]] {
             let fields = [("storageUri", uri), ("format", "image/png")];
             let answer = recorded(&kb.archivist, upload("hidden", &fields, PICTURE, further)).await;
-            assert_eq!(answer.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(answer.status(), StatusCode::BAD_REQUEST);
         }
         for left in [".hidden", "sketches/good.drawing"] {
             assert!(!kb.base.join("kb").join(left).exists(), "{left}");
         }
         let resource_id = super::keyed_id(PERSON, "hidden");
-        let events = kb.archivist.events(&resource_id);
-        assert!(events.expect("the log is read").is_empty());
+        assert!(kb.events_of(&resource_id).is_empty());
     });
 }
 
@@ -1156,9 +1249,9 @@ fn an_upload_under_a_used_key_whose_display_names_no_place_is_refused_for_the_pl
         let kb = Kb::new();
         let key = "file://a.png";
         let resource = kb.resource(key, PICTURE).await;
-        let events = || kb.archivist.events(&resource).expect("its events are read");
+        let events = || kb.events_of(&resource);
         let before = events();
-        let refused = StatusCode::INTERNAL_SERVER_ERROR;
+        let refused = StatusCode::BAD_REQUEST;
         for (uri, status) in [
             ("file://b.png", StatusCode::UNPROCESSABLE_ENTITY),
             ("file://../a.png", refused),
@@ -1175,13 +1268,13 @@ fn an_upload_under_a_used_key_whose_display_names_no_place_is_refused_for_the_pl
 }
 
 #[test]
-fn a_key_used_for_another_kind_of_upload_is_refused_for_the_key_and_not_the_place() {
+fn a_key_used_for_another_kind_of_upload_is_refused() {
     by_hand(async {
         let kb = Kb::new();
         let key = "file://a.png";
         kb.resource(key, PICTURE).await;
         let fields = [
-            ("storageUri", "file://../a.png"),
+            ("storageUri", key),
             ("format", "image/png"),
             ("cloneToken", "nobody was given this one"),
         ];

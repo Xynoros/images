@@ -13,7 +13,7 @@ serves every knowledge base on its list at once, each apart from the others.
 | Image | `ghcr.io/xynolog/xynolog-worker` |
 | Port | 24100 (`/health`, and nothing else) |
 | Command | `/usr/local/bin/xynolog-worker --config /etc/xynolog/worker.json` |
-| Code | Rust, in this directory: [src](src), and its crates [jobs](jobs) and [typst](typst) |
+| Code | Rust: [src](src) in this directory, and its crates [worker-jobs](../packages/rust/worker-jobs/README.md) and [typst](../packages/rust/typst/README.md) |
 | Specification | [protocol/contract/WORKER-SERVICE.md](https://github.com/xynolog/protocol/blob/main/contract/WORKER-SERVICE.md) |
 | Judged by | [protocol/conformance/ocaml/worker_service](https://github.com/xynolog/protocol/blob/main/conformance/ocaml/worker_service/README.md) |
 | Published | to no package index: the image only |
@@ -62,23 +62,31 @@ The worker is **an agent at each knowledge base** of its document: there, the ac
 entry's `identity` names at that knowledge base's issuer, signed in once. The token the issuer
 grants is its bearer at that gateway, and the DID the gateway names it by
 (`GET /api/users/me`) is what that bus stamps on every event it emits. Each knowledge base has
-its own sign-in, stream, claims, profile and limits, and none waits on another.
+its own sign-in, stream, claims and limits, and none waits on another.
 
 At each it runs **one engine for each entry of that knowledge base's `engines`**: a provider
 and a model, and the jobs it does with that engine there. The engines of one knowledge base
 work at once, over the agent's one stream there, and each holds one job at a time. Two
-knowledge bases that name one engine share its provider's client. An engine is no part of who
-the agent is: the `generator` on everything a job makes names the agent by its DID at the
-knowledge base the job came from and the engine that made it, so `_userId` on the bus and the
-`generator` on every annotation refer to the same agent.
+knowledge bases that name one engine share its provider's client.
 
-What the agent is called is its profile. At each knowledge base, once it has signed in, it
-first asks which knowledge base it is (`browse:kb-requested`), as every Xynolog service does:
-on a stream that names nothing the agent answers, and again while the Archivist is not there to
-answer. It goes on only at the domain its entry names. Then it opens its own stream there, and,
-before any engine claims, says it is called by that knowledge base's `identity.clientId`, on
-`principal:profile`, and readers name it from that, as they name a person. The `generator`
-carries no name.
+An engine is no part of who the agent is. It is what the agent does a job with, which the
+worker states as the job's `instrument`: the engine's model and provider, the temperature where
+the requests to the model carry one, and, of a generation, the length asked for in tokens. It
+is stated as the job starts, with each batch of annotations, with the document uploaded, and as
+its work is completed or fails. A job failed because the worker stops, because its work at the
+knowledge base ends, or because its params are not its type's states none. Who did the job is
+the agent whose token each of those is sent under. An annotation the worker sends names neither
+the agent nor the engine: the knowledge base sets its `generator` as it records it, and shows
+on it the `instrument` its commit stated.
+
+What the agent is called at a knowledge base is that issuer's to say: it is the `name` in the
+agent's token, which the gateway passes on to the record when the agent first claims, and
+readers name the agent from it, as they name a person. The worker says no name.
+
+At each knowledge base, once it has signed in, it first asks which knowledge base it is
+(`browse:kb-requested`), as every Xynolog service does: on a stream that names nothing the agent
+answers, and again while the Archivist is not there to answer. It goes on only at the domain its
+entry names. Then it opens its own stream there, and its engines claim.
 
 ## One knowledge base's trouble is its own
 
@@ -104,10 +112,11 @@ said each refusal already.
 
 ## Nothing wedges, nothing restarts from zero
 
-Each call to the model is given **ten minutes**, and while one is under way the job reports
-where it stands every fifteen seconds. A held job that stalls starts its knowledge base again,
-loudly; and a running job nothing has touched for long enough is recovered by the dispatcher's
-sweep ([JOBS.md](https://github.com/xynolog/protocol/blob/main/contract/JOBS.md#periodic-work)).
+Each call to the model is given **ten minutes**. A `mark` job reports where it stands every
+fifteen seconds while the model finds passages in its text, and any job does while a commit waits
+for the record. A held job that stalls starts its knowledge base again, loudly; and a running job
+nothing has touched for long enough is recovered by the dispatcher's sweep
+([JOBS.md](https://github.com/xynolog/protocol/blob/main/contract/JOBS.md#periodic-work)).
 
 A text is asked about in pieces sized from the model's limits. A piece whose answer cannot
 be used for its size is **asked again in halves** before it is allowed to fail the job.
@@ -194,7 +203,8 @@ what the model catalogue says of it.
 
 **Typst ships in the image** (pinned), at `/usr/local/bin/typst`, so generation can produce
 PDFs with real page geometry rather than recovered coordinates. The worker runs it as a
-program, and links no library of Typst's.
+program, and links no library of Typst's. One source is compiled at a time, whichever engine
+or knowledge base it is for: a compile may use half of the memory a Worker is given.
 
 ## Working on it
 
@@ -204,8 +214,8 @@ Its three crates are members of the Rust workspace in
 | Crate | What it is |
 | --- | --- |
 | `xynolog-worker`, [src](src) | The process: what it is started with, what it refuses to start on, the clients it makes, its agent at each knowledge base, its health |
-| `xynolog-worker-jobs`, [jobs](jobs) | What it does of a job: what it asks a model for, the pieces it asks about a text in, what it reads a reply as, and the citations of what it generates |
-| `xynolog-worker-typst`, [typst](typst) | Its PDFs: the `typst` program, run to compile a source, and to say where each cited claim of it ended |
+| `xynolog-worker-jobs`, [packages/rust/worker-jobs](../packages/rust/worker-jobs/README.md) | What it does of a job: what it asks a model for, the pieces it asks about a text in, what it reads a reply as, and the citations of what it generates |
+| `xynolog-typst`, [packages/rust/typst](../packages/rust/typst/README.md) | Its PDFs: the `typst` program, run within the bounds of [`xynolog-bounded-program`](../packages/rust/bounded-program/README.md) to compile a source, and to say where each cited claim of it ended |
 
 [`make test-rust`](../Makefile) runs every crate's tests. They ask no model: a job's work, and
 what the binary's parts do around it, run over the SDK's doubles, with the dispatcher, the

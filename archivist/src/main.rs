@@ -13,29 +13,31 @@ mod browse;
 mod bus;
 mod commands;
 mod content;
+mod conversations;
 mod locks;
 mod representations;
 mod serve;
 mod surface;
 
 use archivist::Archivist;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::sync::watch;
 use xynolog::bus::reply_channels_for;
-use xynolog::channels::{Channel, FrameEntityTypeAdded};
 use xynolog::identity::{kb_did, kb_resource};
+use xynolog::service_tables::{archivist_default_entity_types, archivist_messages};
 use xynolog::service_texts::{
     archivist_messages_boot_gateway_elsewhere, archivist_messages_boot_gateway_silent,
-    archivist_messages_boot_no_project_file, service_environment_boot_refusals_line,
+    archivist_messages_boot_misplaced_events, archivist_messages_boot_no_project_file,
 };
 use xynolog::timing::TransportTiming;
 use xynolog::transport::{GatewayOperations, Transport};
 use xynolog::types::{ArchivistConfig, KbDid};
-use xynolog_archivist_record::record::Record;
+use xynolog_archivist_record::log::Log;
+use xynolog_archivist_record::record::{Record, Unread};
 use xynolog_archivist_record::{Object, kb};
 use xynolog_archivist_staging::{Bounds, staging_for};
 use xynolog_core::config::{self, Document};
@@ -43,29 +45,23 @@ use xynolog_http_service::{IssuerVerifier, KeyTimings};
 use xynolog_http_transport::agent::AgentToken;
 use xynolog_http_transport::service_account::{Credential, SecretCredential, ServiceToken};
 use xynolog_http_transport::transport::{HttpTransport, HttpTransportConfig};
-use xynolog_observability::telemetry;
+use xynolog_observability::{alloc, telemetry};
+use xynolog_service::program;
 use xynolog_service_account::service_account;
 
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
+/// How long memory that was let go is kept, in case as much is needed again soon.
+/// A request about a resource with a long history lets go of hundreds of MB. Kept
+/// for seconds, what a few such requests let go adds up to more than there may be.
+/// Kept for no time at all, every read is slower.
+const MEMORY_KEPT_FOR: Duration = Duration::from_millis(100);
+
 const DOCUMENT: Document = Document {
     service: "archivist",
     schema: "ArchivistConfig",
 };
-
-/// The entity types every knowledge base begins with.
-const DEFAULT_ENTITY_TYPES: [&str; 9] = [
-    "Person",
-    "Organization",
-    "Location",
-    "Event",
-    "Concept",
-    "Product",
-    "Technology",
-    "Date",
-    "Author",
-];
 
 /// When the issuer's keys are fetched to verify a caller's token.
 const KEY_TIMINGS: KeyTimings = KeyTimings {
@@ -75,17 +71,12 @@ const KEY_TIMINGS: KeyTimings = KeyTimings {
 };
 
 fn main() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    std::process::exit(match boot() {
-        Ok(()) => 0,
-        Err(refusal) => {
-            eprintln!("{}", service_environment_boot_refusals_line(&refusal));
-            1
-        }
-    });
+    program::exit_with(boot);
 }
 
-fn boot() -> Result<(), String> {
+fn boot() -> Result<i32, String> {
+    alloc::give_back_after(MEMORY_KEPT_FOR)
+        .map_err(|e| format!("cannot say how long memory is kept: {e}"))?;
     let path =
         config::path_from_args(std::env::args().skip(1), &DOCUMENT).map_err(|e| e.to_string())?;
     let document: ArchivistConfig = config::read(&path, &DOCUMENT).map_err(|e| e.to_string())?;
@@ -98,25 +89,21 @@ fn boot() -> Result<(), String> {
     let Some(domain) = committed.domain.clone() else {
         return Err(archivist_messages_boot_no_project_file());
     };
+    // Events where no stream is would be in no view and in no read, and nothing else would say so.
+    if let Some(file) = Log::new(&root).misplaced().map_err(|e| e.to_string())? {
+        return Err(archivist_messages_boot_misplaced_events(
+            &document.root,
+            &file,
+        ));
+    }
     let kb = kb_did(&domain).map_err(|e| e.to_string())?;
-    telemetry::initialize(
-        DOCUMENT.service,
-        xynolog_core::spec::version(),
-        Some(kb.as_str()),
-    )?;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("cannot start the runtime: {e}"))?;
     let credential = SecretCredential {
         issuer: document.identity.issuer.clone(),
         client_id,
         client_secret,
     };
-    let outcome = runtime.block_on(serve(document, credential, root, committed, domain, kb));
-    runtime.shutdown_timeout(Duration::from_secs(1));
-    telemetry::shutdown(Duration::from_secs(2));
-    outcome
+    let serving = serve(document, credential, root, committed, domain, kb.clone());
+    program::run(DOCUMENT.service, Some(&kb), serving).map(|()| 0)
 }
 
 async fn serve(
@@ -127,11 +114,7 @@ async fn serve(
     domain: String,
     kb: KbDid,
 ) -> Result<(), String> {
-    telemetry::register_supervisor_restarts();
-    telemetry::sample_lag();
-    let http = reqwest::Client::builder()
-        .build()
-        .map_err(|e| format!("cannot build the HTTP client: {e}"))?;
+    let http = program::http_client()?;
     let timing = TransportTiming::default();
     let agent = AgentToken::sign_in(
         &document.gateway_url,
@@ -162,34 +145,38 @@ async fn serve(
 
     // The state volume is this knowledge base's alone: an Archivist serves one.
     let mut record = Record::new(&root, Path::new(&document.state_home));
+    // The process before this one may have ended between a write and its flush.
+    tokio::task::block_in_place(|| record.log.flush()).map_err(|e| e.to_string())?;
+    // Nothing but its stream holds a conversation, so none is there until it is read.
+    let unread =
+        tokio::task::block_in_place(|| record.read_conversations()).map_err(|e| e.to_string())?;
+    log_unreplayed(&unread);
     if !document.skip_rebuild {
+        log_passed_over(&unread);
         xynolog_logging::info(
             "Rebuilding materialized views from the event log",
             json!({ "component": "archivist" }),
         );
         let rebuilt =
             tokio::task::block_in_place(|| record.rebuild()).map_err(|e| e.to_string())?;
-        for (stream, why) in &rebuilt.failed {
-            xynolog_logging::error(
-                "A resource's view was not rebuilt",
-                json!({ "component": "archivist", "resourceId": stream, "error": why }),
-            );
-        }
-        for note in &rebuilt.notes {
-            xynolog_logging::warn(
-                "The event log holds something that is not an event",
-                json!({ "component": "archivist", "what": note }),
-            );
-        }
+        log_unreplayed(&rebuilt.unread);
+        log_passed_over(&rebuilt.unread);
         xynolog_logging::info(
             "Views rebuilt",
-            json!({ "component": "archivist", "views": rebuilt.views, "reaped": rebuilt.reaped.len(), "failed": rebuilt.failed.len() }),
+            json!({ "component": "archivist", "views": rebuilt.views, "reaped": rebuilt.reaped.len(), "failed": rebuilt.unread.failed.len() }),
         );
     } else {
         for entry in tokio::task::block_in_place(|| record.index.load()) {
             xynolog_logging::warn(
                 "Part of the storage-uri index cannot be read",
                 json!({ "component": "archivist", "what": entry }),
+            );
+        }
+        // Each list tries again, and is refused until they can be read.
+        if let Err(error) = tokio::task::block_in_place(|| record.catalog().map(drop)) {
+            xynolog_logging::error(
+                "The views cannot be read",
+                json!({ "component": "archivist", "error": error.to_string() }),
             );
         }
     }
@@ -208,29 +195,22 @@ async fn serve(
     ));
 
     // The vocabulary a knowledge base begins with, added as itself.
-    let recorded: Vec<Value> = archivist
-        .system_events()
-        .map_err(|e| e.message)?
-        .iter()
-        .filter(|e| e.get("type") == Some(&json!(FrameEntityTypeAdded::NAME)))
-        .filter_map(|e| e["payload"].get("entityType").cloned())
-        .collect();
+    let defaults = archivist_default_entity_types()
+        .map_err(|e| format!("archivist/default-entity-types.json cannot be read: {e}"))?
+        .entity_types;
     let mut seeded = 0;
-    for entity_type in DEFAULT_ENTITY_TYPES {
-        if recorded.contains(&json!(entity_type)) {
-            continue;
-        }
+    for entity_type in &defaults {
         let mut command = Object::new();
         command.insert("tag".into(), json!(entity_type));
         command.insert("_userId".into(), json!(kb));
-        commands::frame_add_entity_type(&archivist, &command)
+        let added = commands::frame_add_entity_type(&archivist, &command)
             .await
             .map_err(|e| format!("cannot seed the vocabulary: {}", e.message))?;
-        seeded += 1;
+        seeded += usize::from(added.response.changed);
     }
     xynolog_logging::info(
         "Entity types bootstrap completed",
-        json!({ "component": "archivist", "added": seeded, "total": DEFAULT_ENTITY_TYPES.len() }),
+        json!({ "component": "archivist", "added": seeded, "total": defaults.len() }),
     );
 
     // The stream names what this service answers, and nothing else.
@@ -282,7 +262,7 @@ async fn serve(
         verifier: IssuerVerifier::new(issuer, kb_resource(&domain), KEY_TIMINGS, http),
         limits: surface::Limits::of(&xynolog_core::spec::spec().archivist)?,
         unauthorized: surface::Unauthorized::of(
-            xynolog::service_tables::archivist_messages()
+            archivist_messages()
                 .map_err(|e| format!("archivist/messages.json cannot be read: {e}"))?
                 .unauthorized,
         )?,
@@ -304,6 +284,25 @@ async fn serve(
     xynolog_logging::info("Shutting down", json!({ "component": "archivist" }));
     staging.dispose().await;
     Ok(())
+}
+
+fn log_unreplayed(unread: &Unread) {
+    for (stream, why) in &unread.failed {
+        xynolog_logging::error(
+            "A stream of the event log was not replayed",
+            json!({ "component": "archivist", "stream": stream, "error": why }),
+        );
+    }
+}
+
+/// Said only when the views are rebuilt.
+fn log_passed_over(unread: &Unread) {
+    for note in &unread.notes {
+        xynolog_logging::warn(
+            "The event log holds something that is not an event",
+            json!({ "component": "archivist", "what": note }),
+        );
+    }
 }
 
 /// The knowledge base the gateway at `gateway` serves: the `resource` of its

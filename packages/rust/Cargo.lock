@@ -2262,6 +2262,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "seccompiler"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4ae55de56877481d112a559bbc12667635fdaf5e005712fd4e2b2fa50ffc884"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "security-framework"
 version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3236,7 +3245,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xynolog"
-version = "0.8.5-dev.20261225015239.g31a494c"
+version = "0.8.5-dev.20261227005026.gc16347b"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -3275,6 +3284,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "tikv-jemalloc-ctl",
  "tikv-jemallocator",
  "tokio",
  "uuid",
@@ -3286,6 +3296,8 @@ dependencies = [
  "xynolog-http-transport",
  "xynolog-logging",
  "xynolog-observability",
+ "xynolog-protocol-data",
+ "xynolog-service",
  "xynolog-service-account",
  "xynolog-telemetry",
 ]
@@ -3297,12 +3309,16 @@ dependencies = [
  "icu_properties",
  "jiff",
  "jsonschema",
+ "libc",
  "ring",
  "serde-saphyr",
  "serde_json",
  "unicode-normalization",
  "uuid",
  "xynolog",
+ "xynolog-core",
+ "xynolog-logging",
+ "xynolog-protocol-data",
 ]
 
 [[package]]
@@ -3329,6 +3345,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "xynolog-bounded-program"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "seccompiler",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "xynolog-core"
 version = "0.0.0"
 dependencies = [
@@ -3341,16 +3367,14 @@ dependencies = [
  "tokio",
  "xynolog",
  "xynolog-logging",
+ "xynolog-protocol-data",
 ]
 
 [[package]]
 name = "xynolog-dispatcher"
 version = "0.0.0"
 dependencies = [
- "futures",
  "opentelemetry",
- "reqwest",
- "rustls",
  "serde",
  "serde_json",
  "tikv-jemallocator",
@@ -3371,6 +3395,7 @@ dependencies = [
 name = "xynolog-dispatcher-handlers"
 version = "0.0.0"
 dependencies = [
+ "futures",
  "jiff",
  "serde",
  "serde_json",
@@ -3429,6 +3454,8 @@ dependencies = [
  "xynolog-http-transport",
  "xynolog-logging",
  "xynolog-observability",
+ "xynolog-protocol-data",
+ "xynolog-service",
  "xynolog-service-account",
  "xynolog-telemetry",
 ]
@@ -3442,6 +3469,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "xynolog",
+ "xynolog-protocol-data",
 ]
 
 [[package]]
@@ -3457,6 +3485,7 @@ dependencies = [
  "xynolog",
  "xynolog-bolt",
  "xynolog-graph",
+ "xynolog-protocol-data",
 ]
 
 [[package]]
@@ -3476,7 +3505,7 @@ dependencies = [
 
 [[package]]
 name = "xynolog-http-transport"
-version = "0.8.5-dev.20261225015239.g31a494c"
+version = "0.8.5-dev.20261227005026.gc16347b"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -3504,6 +3533,7 @@ dependencies = [
  "tokio",
  "xynolog",
  "xynolog-logging",
+ "xynolog-protocol-data",
  "xynolog-text",
 ]
 
@@ -3525,14 +3555,13 @@ dependencies = [
  "xynolog",
  "xynolog-inference",
  "xynolog-logging",
+ "xynolog-protocol-data",
 ]
 
 [[package]]
 name = "xynolog-librarian"
 version = "0.0.0"
 dependencies = [
- "reqwest",
- "rustls",
  "serde_json",
  "tikv-jemallocator",
  "tokio",
@@ -3545,7 +3574,6 @@ dependencies = [
  "xynolog-inference-drivers",
  "xynolog-librarian-answers",
  "xynolog-logging",
- "xynolog-observability",
  "xynolog-service",
  "xynolog-vectors-drivers",
 ]
@@ -3567,6 +3595,7 @@ dependencies = [
  "xynolog-graph-drivers",
  "xynolog-inference",
  "xynolog-logging",
+ "xynolog-protocol-data",
  "xynolog-service",
  "xynolog-vectors",
  "xynolog-vectors-drivers",
@@ -3596,6 +3625,51 @@ dependencies = [
  "tokio",
  "xynolog",
  "xynolog-logging",
+ "xynolog-protocol-data",
+]
+
+[[package]]
+name = "xynolog-pdf-text"
+version = "0.0.0"
+dependencies = [
+ "miniz_oxide",
+ "tokio",
+ "xynolog",
+ "xynolog-protocol-data",
+]
+
+[[package]]
+name = "xynolog-pdfium"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "pdfium-render",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "xynolog",
+ "xynolog-pdf-text",
+ "xynolog-pdfium-reader",
+ "xynolog-protocol-data",
+ "xynolog-tesseract",
+]
+
+[[package]]
+name = "xynolog-pdfium-reader"
+version = "0.0.0"
+dependencies = [
+ "tokio",
+ "xynolog-bounded-program",
+ "xynolog-pdf-text",
+]
+
+[[package]]
+name = "xynolog-protocol-data"
+version = "0.8.5-dev.20261227005026.gc16347b"
+dependencies = [
+ "serde",
+ "serde_json",
+ "xynolog",
 ]
 
 [[package]]
@@ -3610,8 +3684,11 @@ dependencies = [
  "tokio",
  "tokio-util",
  "xynolog",
+ "xynolog-core",
  "xynolog-http-transport",
  "xynolog-logging",
+ "xynolog-observability",
+ "xynolog-protocol-data",
 ]
 
 [[package]]
@@ -3627,33 +3704,24 @@ name = "xynolog-smelter"
 version = "0.0.0"
 dependencies = [
  "reqwest",
- "rustls",
  "serde_json",
  "tikv-jemallocator",
  "tokio",
  "xynolog",
+ "xynolog-bounded-program",
  "xynolog-core",
  "xynolog-http-transport",
  "xynolog-logging",
  "xynolog-observability",
+ "xynolog-pdf-text",
+ "xynolog-pdfium-reader",
  "xynolog-service",
  "xynolog-service-account",
- "xynolog-smelter-extraction",
  "xynolog-smelter-follow",
- "xynolog-smelter-pdfium",
- "xynolog-smelter-tesseract",
+ "xynolog-tesseract",
  "xynolog-text",
  "xynolog-vectors",
  "xynolog-vectors-drivers",
-]
-
-[[package]]
-name = "xynolog-smelter-extraction"
-version = "0.0.0"
-dependencies = [
- "miniz_oxide",
- "tokio",
- "xynolog",
 ]
 
 [[package]]
@@ -3671,38 +3739,16 @@ dependencies = [
  "tokio",
  "tokio-util",
  "xynolog",
+ "xynolog-core",
  "xynolog-http-transport",
  "xynolog-logging",
  "xynolog-observability",
+ "xynolog-pdf-text",
+ "xynolog-protocol-data",
  "xynolog-service",
- "xynolog-smelter-extraction",
  "xynolog-text",
  "xynolog-vectors",
  "xynolog-vectors-drivers",
-]
-
-[[package]]
-name = "xynolog-smelter-pdfium"
-version = "0.0.0"
-dependencies = [
- "pdfium-render",
- "serde_json",
- "sha2",
- "tokio",
- "xynolog",
- "xynolog-smelter-extraction",
- "xynolog-smelter-tesseract",
-]
-
-[[package]]
-name = "xynolog-smelter-tesseract"
-version = "0.0.0"
-dependencies = [
- "sha2",
- "tokio",
- "xynolog",
- "xynolog-smelter-extraction",
- "xynolog-smelter-pdfium",
 ]
 
 [[package]]
@@ -3717,10 +3763,23 @@ dependencies = [
 
 [[package]]
 name = "xynolog-telemetry"
-version = "0.8.5-dev.20261225015239.g31a494c"
+version = "0.8.5-dev.20261227005026.gc16347b"
 dependencies = [
  "opentelemetry",
  "xynolog",
+]
+
+[[package]]
+name = "xynolog-tesseract"
+version = "0.0.0"
+dependencies = [
+ "sha2",
+ "tokio",
+ "xynolog",
+ "xynolog-bounded-program",
+ "xynolog-pdf-text",
+ "xynolog-pdfium-reader",
+ "xynolog-protocol-data",
 ]
 
 [[package]]
@@ -3728,6 +3787,20 @@ name = "xynolog-text"
 version = "0.0.0"
 dependencies = [
  "xynolog",
+ "xynolog-protocol-data",
+]
+
+[[package]]
+name = "xynolog-typst"
+version = "0.0.0"
+dependencies = [
+ "jiff",
+ "serde",
+ "serde_json",
+ "tokio",
+ "xynolog",
+ "xynolog-bounded-program",
+ "xynolog-protocol-data",
 ]
 
 [[package]]
@@ -3739,6 +3812,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "xynolog",
+ "xynolog-protocol-data",
 ]
 
 [[package]]
@@ -3756,6 +3830,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "xynolog",
+ "xynolog-protocol-data",
  "xynolog-vectors",
 ]
 
@@ -3763,19 +3838,15 @@ dependencies = [
 name = "xynolog-weaver"
 version = "0.0.0"
 dependencies = [
- "reqwest",
- "rustls",
  "serde_json",
  "tikv-jemallocator",
  "tokio",
- "tokio-util",
  "xynolog",
  "xynolog-core",
  "xynolog-graph",
  "xynolog-graph-drivers",
  "xynolog-http-transport",
  "xynolog-logging",
- "xynolog-observability",
  "xynolog-service",
  "xynolog-service-account",
  "xynolog-weaver-follow",
@@ -3792,9 +3863,11 @@ dependencies = [
  "tokio",
  "tokio-util",
  "xynolog",
+ "xynolog-core",
  "xynolog-graph",
  "xynolog-graph-drivers",
  "xynolog-logging",
+ "xynolog-protocol-data",
  "xynolog-service",
 ]
 
@@ -3811,15 +3884,15 @@ dependencies = [
  "tokio",
  "tokio-util",
  "xynolog",
+ "xynolog-bounded-program",
  "xynolog-core",
  "xynolog-http-transport",
  "xynolog-inference",
  "xynolog-inference-drivers",
  "xynolog-logging",
- "xynolog-observability",
  "xynolog-service",
+ "xynolog-typst",
  "xynolog-worker-jobs",
- "xynolog-worker-typst",
 ]
 
 [[package]]
@@ -3835,21 +3908,10 @@ dependencies = [
  "xynolog-inference",
  "xynolog-inference-drivers",
  "xynolog-logging",
+ "xynolog-protocol-data",
  "xynolog-telemetry",
  "xynolog-text",
- "xynolog-worker-typst",
-]
-
-[[package]]
-name = "xynolog-worker-typst"
-version = "0.0.0"
-dependencies = [
- "jiff",
- "serde",
- "serde_json",
- "tokio",
- "uuid",
- "xynolog",
+ "xynolog-typst",
 ]
 
 [[package]]

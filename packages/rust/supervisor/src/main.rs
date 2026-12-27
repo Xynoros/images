@@ -10,11 +10,15 @@
 //! - `SUPERVISE_PROBE`, the URL of the service's health, which the supervisor
 //!   asks every ten seconds, and heeds once the service has answered it once.
 //!
+//! It holds what the service is started with, keys among it, so before anything
+//! else it hides from every other process of its own user's (`hidden`).
+//!
 //! Each life is told where the events log is (`SUPERVISE_EVENTS`), reads
 //! nothing, and takes every signal at its default.
 #![deny(unsafe_code)]
 
 mod events;
+mod hidden;
 mod policy;
 mod probe;
 mod signals;
@@ -47,6 +51,7 @@ const PROBE_FAILS: u32 = 3;
 const KILL_AFTER: Duration = Duration::from_secs(5);
 
 fn main() -> ExitCode {
+    hidden::from_its_user().expect("a process may hide itself");
     let Some(name) = required(SUPERVISE_NAME) else {
         return ExitCode::from(2);
     };

@@ -3,10 +3,10 @@
  * `creator` / `generator` / `wasAttributedTo` are built in exactly one place.
  *
  * Provenance is DERIVED, never asserted: the one function `attribution()` in
- * the Archivist's record (`archivist/record/src/agents.rs`) takes the
- * requester and the executor — identities the gateway stamped from tokens —
- * and returns the W3C/PROV triple, which every write the Archivist records
- * copies. A second site that assembles `wasAttributedTo` by hand
+ * the Archivist's record (`packages/rust/archivist-record/src/agents.rs`)
+ * takes the requester and the executor — identities the gateway stamped from
+ * tokens — and returns the W3C/PROV triple, which every write the Archivist
+ * records copies. A second site that assembles `wasAttributedTo` by hand
  * is a second place deciding what attribution means, and two places is how
  * the human path and the worker path came to disagree in the first place.
  *
@@ -34,9 +34,10 @@
  * assigned in one place too. The record's `did_to_agent` leaves a person and
  * an agent unnamed — the subject is an opaque identifier, and printing it was
  * how every artifact came to read "By 59523dd4-…" — and the name is filled in
- * when a reply is READ, from the profiles projection: what each principal last
- * said it is called. The Archivist and the Librarian each name what they
- * answer by the one resolver (`packages/rust/core/src/naming.rs`), which
+ * when a reply is READ, from the profiles projection: the name each
+ * principal's token carries, which the gateway publishes. Nobody says their
+ * own. The Archivist and the Librarian each name what they answer by the one
+ * resolver (`packages/rust/core/src/naming.rs`), which
  * `protocol/specs/src/principals/naming-cases.json` holds to the rule. A second
  * place that names a principal is a second answer to "what is this principal
  * called", and the one that wins would be whichever ran last.
@@ -52,7 +53,7 @@ import { fileURLToPath } from 'url';
 import { repositoryFiles } from '../../.github/scripts/checks/repository-files.mjs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
-const ALLOWED = 'archivist/record/src/agents.rs';
+const ALLOWED = 'packages/rust/archivist-record/src/agents.rs';
 /** Where a principal acquires a name: the read-side resolver, and only it. */
 const NAMES_A_PRINCIPAL = 'packages/rust/core/src/naming.rs';
 /**
@@ -67,7 +68,7 @@ const CONSTRUCTION = new RegExp([
   String.raw`\blet\s+(?:mut\s+)?was_attributed_to\b`,  // Rust: a local being built
 ].join('|'));
 
-/** A source directory at the head of a path: an image's `<name>/src`, a crate's inside it, `<name>/<crate>/src`, or a shared crate's, `packages/rust/<crate>/src`. */
+/** A source directory at the head of a path: a service's, `<name>/src`, or a crate's, `packages/rust/<crate>/src`. */
 const SOURCE_ROOT = /^(?:[^/]+\/){1,3}src(?=\/)/;
 const TEST = /(^|\/)__tests__\/|\.test\.ts$/;
 

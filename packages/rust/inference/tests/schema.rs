@@ -14,10 +14,10 @@ use std::path::Path;
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use xynolog::protocol_data::worker_answer_formats;
 use xynolog::service_texts::worker_messages_errors_unreadable;
 use xynolog::types::Motivation;
 use xynolog_inference::schema::{Dialect, WRAPPER, array_schema};
+use xynolog_protocol_data::worker_answer_formats;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

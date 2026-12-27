@@ -1,7 +1,7 @@
 //! How the principals a reply mentions are named, as
 //! protocol/specs/src/principals/naming-cases.json states it. No stored thing carries
 //! a principal's name: a person and an agent are each identified by a DID,
-//! and what each last said it is called is its profile.
+//! and the name its issuer last gave each is its profile.
 
 use serde_json::{Map, Value};
 use xynolog::types::UserId;
@@ -66,7 +66,7 @@ mod tests {
     use super::{name, principals};
     use serde_json::{Map, Value, json};
     use std::path::Path;
-    use xynolog::protocol_data::principals_naming_cases;
+    use xynolog_protocol_data::principals_naming_cases;
 
     /// A reply is named as protocol/specs/src/principals/naming-cases.json states it.
     #[test]

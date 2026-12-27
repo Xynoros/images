@@ -4,9 +4,10 @@
  * the staging interface in front of it, and nothing else.
  *
  * The Archivist stages changes where a person can commit them. Its `Staging`
- * trait (archivist/staging/src/lib.rs) names that job; `git.rs` beside it
- * is the one technology behind it. Code that ran git beside it, or linked a
- * git library, would tie the rest to git, and nothing would say so. So:
+ * trait (packages/rust/archivist-staging/src/lib.rs) names that job; `git.rs`
+ * beside it is the one technology behind it. Code that ran git beside it, or
+ * linked a git library, would tie the rest to git, and nothing would say so.
+ * So:
  *
  *   - in Rust, `git` is spawned only in the git driver, and no crate names a
  *     git library;
@@ -25,7 +26,7 @@ import { withoutComments } from '../../.github/scripts/checks/source-text.mjs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 
-const DRIVER = 'archivist/staging/src/git.rs';
+const DRIVER = 'packages/rust/archivist-staging/src/git.rs';
 
 const productionSource = (file) =>
   /^(?:[^/]+\/){1,3}src\//.test(file) &&
@@ -88,7 +89,7 @@ for (const rule of RULES) {
 if (problems.length > 0) {
   console.error('✗ lint:staging-boundary — git is reached around its interface:');
   for (const p of problems) console.error(`    ${p}`);
-  console.error('  Stage, move and remove through Staging (archivist/staging/src/lib.rs).');
+  console.error('  Stage and move through Staging (packages/rust/archivist-staging/src/lib.rs).');
   process.exit(1);
 }
 console.log('✓ lint:staging-boundary — git is run, and spoken to in its own arguments, only in the git staging driver');

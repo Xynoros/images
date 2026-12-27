@@ -1,0 +1,17 @@
+[package]
+name = "xynolog-bounded-program"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+description = "One run of a program for one document: in a directory of its own, told nothing of the service's environment, and held to a time, a memory and an output; and, where it opens somebody else's file, locked down."
+
+[dependencies]
+libc.workspace = true
+tokio = { workspace = true, features = ["process", "io-util", "rt", "sync", "time"] }
+uuid = { workspace = true, features = ["v4"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+seccompiler.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros"] }

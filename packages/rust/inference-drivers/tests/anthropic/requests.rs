@@ -9,11 +9,11 @@ use opentelemetry::trace::{
 };
 use opentelemetry_sdk::propagation::TraceContextPropagator;
 use serde_json::{Map, Value, json};
-use xynolog::protocol_data::{
+use xynolog_inference::client::{InferenceClient, TokenUsage};
+use xynolog_protocol_data::{
     WorkerPromptCasesCasesItem, WorkerPromptCasesRequestsItem, worker_answer_formats,
     worker_prompt_cases,
 };
-use xynolog_inference::client::{InferenceClient, TokenUsage};
 
 use crate::api::{Anthropic, model_info, reply};
 use crate::stand_in::{element, saying};
@@ -98,6 +98,7 @@ async fn the_temperature_a_caller_states_is_sent_on_neither_path() {
         let played = Anthropic::stood_in().await;
         played.script([reply("ok"), reply("[]")]);
         let client = driver(&played);
+        assert!(!client.sends_temperature());
         let text = client.generate_text("p", 100, temperature).await;
         assert_eq!(text.expect("text").text, "ok");
         let array = client

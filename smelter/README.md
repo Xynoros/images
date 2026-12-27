@@ -15,7 +15,7 @@ on the bus, in the index and in the anchored-text store. The launcher starts it 
 | Image | `ghcr.io/xynolog/xynolog-smelter` |
 | Port | 24101 (`/health`, and nothing else: everything it does is on the bus, in the index and in the anchored-text store) |
 | Command | `/usr/local/bin/xynolog-smelter --config /etc/xynolog/smelter.json` |
-| Code | Rust, in this directory: [src](src), and its crates [extraction](extraction), [follow](follow), [pdfium](pdfium) and [tesseract](tesseract) |
+| Code | Rust: [src](src) in this directory, and its crates [smelter-follow](../packages/rust/smelter-follow/README.md), [pdf-text](../packages/rust/pdf-text/README.md), [pdfium-reader](../packages/rust/pdfium-reader/README.md) and [tesseract](../packages/rust/tesseract/README.md), with the program [pdfium](../packages/rust/pdfium/README.md) |
 | Specification | [protocol/contract/SMELTER.md](https://github.com/xynolog/protocol/blob/main/contract/SMELTER.md) |
 | Judged by | [protocol/conformance/ocaml/smelter](https://github.com/xynolog/protocol/blob/main/conformance/ocaml/smelter/README.md) |
 | Published | to no package index: the image only |
@@ -91,7 +91,8 @@ saying why. Either way it has touched no collection.
 **It follows the record as every follower of it does**: a cursor for each resource's log, kept
 in the file its document names on the container's own disk, and a sweep of the record at its
 start and each time its stream of the record opens after a drop, which takes what the stream
-did not deliver.
+did not deliver. It follows no conversation's log: a message of one, and a text a model was given
+in it, are resources, indexed from their own.
 
 **A resource no cursor names at its start is started by a reconcile.** After a
 `xynolog start`, which makes the container again, that is every resource. A reconcile
@@ -177,31 +178,39 @@ Qdrant it runs, and for one somebody else runs is handed it in the variable the 
 
 ## What the image carries
 
-The binary, at `/usr/local/bin/xynolog-smelter`, on Alpine, with `tini`, the GCC runtime
-(`libgcc`) and the shared `boot.sh` and supervisor. It runs as the user `xynolog`, carries no
+The binary, at `/usr/local/bin/xynolog-smelter`, and beside it the program it opens a PDF with,
+`xynolog-pdfium`, on Alpine, with `tini`, the GCC runtime (`libgcc`) and the shared `boot.sh` and
+supervisor. It runs as the user `xynolog`, carries no
 source, and builds, installs or fetches nothing at start.
 
 **Two engines read a PDF, and both are in the image.** PDFium reads a document's own text and
-takes out the images its pages paint: the build [`pdfium/pdfium.json`](pdfium/pdfium.json)
-pins, for each architecture, unpacked whole at `/opt/pdfium`, and loaded by the binary, which
-names it as a library it needs. The `tesseract` program, with its English data, reads those
-images: a page with no text of its own is read from its pixels. Neither reaches the network.
+takes out the images its pages paint: the build
+[`packages/rust/pdfium/pdfium.json`](../packages/rust/pdfium/pdfium.json) pins, for each
+architecture, unpacked whole at `/opt/pdfium`, and loaded by `xynolog-pdfium`. The `tesseract`
+program, with its English data, reads those images: a page with no text of its own is read from
+its pixels. Neither can reach the network. The Smelter runs both, and links neither: `xynolog-pdfium`
+once for each question about a document, and `tesseract` once for each image. A page, or an image,
+has 120 seconds and 1.5 GB of memory: one that has the program crash, or use more than that, ends
+that run and nothing of the Smelter. One that takes the program over gets at none of the Smelter's
+keys: [`xynolog-bounded-program`](../packages/rust/bounded-program/README.md) says how, and
+`make test-locked-down` tries it in the image.
 The stamp every anchored-text entry is written under names both engines' versions and not the
 Smelter's, so an entry derived by other engines is derived again, and a release of the Smelter
 alone derives nothing again.
 
 ## Working on it
 
-Its five crates are members of the Rust workspace in
+Its six crates are members of the Rust workspace in
 [packages/rust](../packages/rust/README.md):
 
 | Crate | What it is |
 | --- | --- |
 | `xynolog-smelter`, [src](src) | The process: what it is started with, what it refuses to start on, the drivers it makes, its health |
-| `xynolog-smelter-follow`, [follow](follow) | What it does as it follows the record: the events it applies and what each does to the index and the anchored-text store, the work a start plans ([`reconcile-cases.json`](https://github.com/xynolog/protocol/blob/main/definitions/tables/smelter/reconcile_cases.ml)), what made the index, the rebuild of anchored text, and the lines it logs |
-| `xynolog-smelter-extraction`, [extraction](extraction) | A PDF's text by its class, as [`extraction-cases.json`](https://github.com/xynolog/protocol/blob/main/definitions/tables/smelter/extraction_cases.ml) states it, from what a reader and an engine hand over, each behind a trait whose second implementation answers what a test states |
-| `xynolog-smelter-pdfium`, [pdfium](pdfium) | The reader: PDFium, on the one thread every call into it is made on. The Smelter's only `unsafe` code |
-| `xynolog-smelter-tesseract`, [tesseract](tesseract) | The engine: the `tesseract` program, run once for each image. The only crate that starts a process |
+| `xynolog-smelter-follow`, [packages/rust/smelter-follow](../packages/rust/smelter-follow/README.md) | What it does as it follows the record: the events it applies and what each does to the index and the anchored-text store, the work a start plans ([`reconcile-cases.json`](https://github.com/xynolog/protocol/blob/main/definitions/tables/smelter/reconcile_cases.ml)), what made the index, the rebuild of anchored text, and the lines it logs |
+| `xynolog-pdf-text`, [packages/rust/pdf-text](../packages/rust/pdf-text/README.md) | A PDF's text by its class, as [`extraction-cases.json`](https://github.com/xynolog/protocol/blob/main/definitions/tables/smelter/extraction_cases.ml) states it, from what a reader and an engine hand over, each behind a trait whose second implementation answers what a test states |
+| `xynolog-pdfium-reader`, [packages/rust/pdfium-reader](../packages/rust/pdfium-reader/README.md) | The reader: the `xynolog-pdfium` program, run once for each question about a document, within the bounds of [`xynolog-bounded-program`](../packages/rust/bounded-program/README.md) |
+| `xynolog-pdfium`, [packages/rust/pdfium](../packages/rust/pdfium/README.md) | That program, which alone links PDFium |
+| `xynolog-tesseract`, [packages/rust/tesseract](../packages/rust/tesseract/README.md) | The engine: the `tesseract` program, run once for each image, within the bounds of [`xynolog-bounded-program`](../packages/rust/bounded-program/README.md) |
 
 How it follows the record, what reads a resource's bytes and its annotations, how a text is
 cut ([`chunk-cases.json`](https://github.com/xynolog/protocol/blob/main/definitions/tables/text/chunk_cases.ml)),
@@ -232,12 +241,13 @@ toolchain's and the one it runs on, are arguments of the Dockerfile, each named 
 [`ci-images.json`](../ci-images.json), and the publish workflow takes the same ones
 ([`scripts/image_arguments.py`](../scripts/image_arguments.py)). The
 [Dockerfile](Dockerfile)'s toolchain and recipe stages are the other Rust images', and its
-builder builds the Smelter's binary alone (`lint:rust-images`). Its `pdfium` stage fetches the
-archive the pin names, with [`pdfium/fetch.sh`](pdfium/fetch.sh), which checks it against the
+builder builds the Smelter's two binaries (`lint:rust-images`). Its `pdfium` stage fetches the
+archive the pin names, with [`fetch.sh`](../packages/rust/pdfium/fetch.sh), which checks it against the
 pin's checksum. A built image is held to
 [`scripts/check-document-image.sh`](../scripts/check-document-image.sh):
 no source and no Node in it; with no configuration document mounted, a prompt refusal that
-names the document it cannot read; and the `tesseract` program with its English data.
+names the document it cannot read; and the two programs that read a PDF, `xynolog-pdfium` with
+PDFium and `tesseract` with its English data.
 
 ## Related
 

@@ -11,6 +11,8 @@ import {
 import { GATEWAY_URL } from '../playwright.config';
 import { signInSession } from '../fixtures/sdk-session';
 
+const STAMP = `${Date.now().toString(36)}`;
+
 /**
  * Smoke test: the worker's `/health` vitals against a live stack. Pure
  * **HTTP + SDK round-trip** (no browser), per the spec-15/18 pattern.
@@ -180,7 +182,7 @@ test.describe('worker vitals (/health)', () => {
         const rid = (
           await client.yield.resource({
             name: 'Worker Vitals Lifecycle',
-            storageUri: 'file://e2e/worker-vitals-lifecycle.txt',
+            storageUri: `file://e2e/worker-vitals-lifecycle-${STAMP}.txt`,
             file: byteSourceOf(
               Buffer.from(
                 'Mitochondria generate ATP through oxidative phosphorylation. ' +
@@ -205,14 +207,12 @@ test.describe('worker vitals (/health)', () => {
           'the highlighting job reports its counts',
         ).toBe(true);
         for (const annotation of await client.browse.annotations(rid).fresh()) {
-          for (const maker of [annotation.generator ?? []].flat()) {
-            expect(
-              maker['@id'],
-              `${WORKER_HEALTH_URL} is the worker ${baseline.did}, and another did the job. ` +
-                'This spec needs `local` to be the one worker on at this knowledge base: ' +
-                '`xynolog worker list` shows the others, and `xynolog worker kb remove --worker <name>` switches one off',
-            ).toBe(baseline.did);
-          }
+          expect(
+            annotation.generator?.['@id'],
+            `${WORKER_HEALTH_URL} is the worker ${baseline.did}, and another did the job. ` +
+              'This spec needs `local` to be the one worker on at this knowledge base: ' +
+              '`xynolog worker list` shows the others, and `xynolog worker kb remove --worker <name>` switches one off',
+          ).toBe(baseline.did);
         }
 
         // ── 5. The vitals advanced. Poll: job:complete on the bus and the

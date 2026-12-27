@@ -22,7 +22,6 @@ opentelemetry = { workspace = true, features = ["metrics"] }
 percent-encoding.workspace = true
 reqwest = { workspace = true, features = ["rustls-no-provider"] }
 ring.workspace = true
-rustls = { workspace = true, features = ["ring", "std"] }
 xynolog.workspace = true
 xynolog-archivist-record.workspace = true
 xynolog-archivist-staging.workspace = true
@@ -31,6 +30,7 @@ xynolog-http-service.workspace = true
 xynolog-http-transport.workspace = true
 xynolog-logging.workspace = true
 xynolog-observability.workspace = true
+xynolog-service.workspace = true
 xynolog-service-account.workspace = true
 xynolog-telemetry.workspace = true
 serde.workspace = true
@@ -38,3 +38,13 @@ serde_json = { workspace = true, features = ["preserve_order"] }
 tikv-jemallocator.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "fs", "io-util"] }
 uuid = { workspace = true, features = ["v4"] }
+
+[dev-dependencies]
+# What a binary installs, so that a test asks by its client too.
+rustls = { workspace = true, features = ["ring", "std"] }
+tokio = { workspace = true, features = ["process"] }
+xynolog-archivist-record = { workspace = true, features = ["testing"] }
+xynolog-logging = { workspace = true, features = ["testing"] }
+xynolog-protocol-data.workspace = true
+tikv-jemalloc-ctl.workspace = true
+xynolog-service = { workspace = true, features = ["testing"] }

@@ -17,11 +17,11 @@ mod stand_in;
 use std::path::Path;
 
 use serde_json::{Value, json};
-use xynolog::protocol_data::worker_messages;
 use xynolog_inference::catalogue::ModelFacts;
 use xynolog_inference::client::InferenceClient;
 use xynolog_inference_drivers::google::GoogleInferenceClient;
 use xynolog_logging::testing::{line_of, logged_by, logging};
+use xynolog_protocol_data::worker_messages;
 
 use api::{Google, Reply, blocked, candidate, reply};
 

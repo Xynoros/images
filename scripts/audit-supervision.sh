@@ -6,11 +6,10 @@ set -euo pipefail
 # The image half of a split gate. Supervision is decided per RUN by the
 # launcher (XYNOLOG_SUPERVISE), so this gate can only prove an image is
 # CAPABLE of it: tini as PID 1, a boot entrypoint that branches on the flag,
-# the shared supervisor on board, and a conventional exec-form CMD (`node`
-# on an entry module, or a Rust service's binary) — the single statement of
-# what the image runs, in both modes. The launcher
-# half (launcher_test.go) proves local runs actually pass the flag; landing
-# one half without the other is silent unsupervised operation.
+# the shared supervisor on board, and a conventional exec-form CMD (the
+# service's binary) — the single statement of what the image runs, in both
+# modes. The launcher half (launcher_test.go) proves local runs actually pass
+# the flag; landing one half without the other is silent unsupervised operation.
 #
 # The supervisor is at one path in every image, /usr/local/bin/supervise,
 # which boot.sh execs. Which program is there is read from the Dockerfile: an
@@ -18,7 +17,8 @@ set -euo pipefail
 # (`FROM ${RUST_BUILDER_IMAGE}`) copies the Rust supervisor there from its
 # `supervisor` stage (packages/rust/supervisor, built alike in every Rust
 # image: lint:rust-images), and not the script; every other image copies
-# shared/supervise.sh there.
+# shared/supervise.sh there. An image whose service opens strangers' files lets
+# its user run the supervisor and not read it (`--chmod=0711`).
 #
 # Also fails on: a second copy of supervise.sh/boot.sh (two supervisors is
 # two policies), a CMD that runs the supervisor directly (it defeats every
@@ -33,11 +33,9 @@ cd "$REPO_ROOT"
 SHARED="shared/supervise.sh"
 BOOT="shared/boot.sh"
 SUPERVISE="/usr/local/bin/supervise"
-BINARY_COPY="COPY --from=supervisor /xynolog-supervisor $SUPERVISE"
+BINARY_COPY="COPY --from=supervisor( --chmod=0711)? /xynolog-supervisor $SUPERVISE"
 SCRIPT_COPY="COPY $SHARED $SUPERVISE"
-# No exemption list, deliberately, and none for the browser: that a static
-# server has nothing in flight to lose is an argument about the death record,
-# not one against the restart. Every service image is supervised; an
+# No exemption list, deliberately. Every service image is supervised; an
 # exemption list is where the next one would hide.
 
 FAIL=0
@@ -65,7 +63,7 @@ for df in */Dockerfile; do
   checked=$((checked + 1))
 
   if grep -q '^FROM ${RUST_BUILDER_IMAGE} ' "$df"; then
-    grep -qxF "$BINARY_COPY" "$df" || { echo "❌ supervision: $df builds Rust and does not $BINARY_COPY"; FAIL=1; }
+    grep -qxE "$BINARY_COPY" "$df" || { echo "❌ supervision: $df builds Rust and does not $BINARY_COPY"; FAIL=1; }
     if grep -qF "$SHARED" "$df"; then
       echo "❌ supervision: $df builds Rust and copies $SHARED; a Rust image carries the Rust supervisor alone"
       FAIL=1
@@ -87,8 +85,8 @@ for df in */Dockerfile; do
 
   # CMD is the conventional exec form a Kubernetes user expects to see, and
   # the ONLY statement of the entry path.
-  if ! grep -qE '^CMD \[("node", "/[^"]+\.js"|"/usr/local/bin/[a-z-]+")(, "[^"]+")*\]$' "$df"; then
-    echo "❌ supervision: $df has no exec-form CMD [\"node\", \"<entry>.js\", <args>...] or [\"/usr/local/bin/<binary>\", <args>...]"
+  if ! grep -qE '^CMD \["/usr/local/bin/[a-z-]+"(, "[^"]+")*\]$' "$df"; then
+    echo "❌ supervision: $df has no exec-form CMD [\"/usr/local/bin/<binary>\", <args>...]"
     FAIL=1
   fi
   if sed -n '/^CMD/,$p' "$df" | grep -qE "$SUPERVISE\"|supervise\.sh"; then

@@ -9,7 +9,8 @@
 //! as § Wire framing states. Its routes, what it is sent and what it answers
 //! are the SDK's (`xynolog::gateway_http`, `xynolog::types`); the issuer's
 //! are OIDC's. The knowledge base answers `browse:kb-requested` on the stream
-//! that asked it, as the domain a test says. While it is away, the gateway
+//! that asked it, as the domain a test says, and the gateway says that it
+//! serves it to whoever asks it that with no token. While it is away, the gateway
 //! answers as it does where nothing answers, with the `peer-unavailable`
 //! failure. While it is silent, it takes the request, and nothing answers it.
 //!
@@ -19,12 +20,11 @@
 //! has nothing to take.
 //!
 //! It has no job to hand out, and answers each claim of one so, or as it is
-//! told to (`StoodIn::refuse_claims_with`). What an agent says it is called
-//! it takes.
+//! told to (`StoodIn::refuse_claims_with`).
 //!
 //! `done` is what the service did there, in order: its sign-in, each stream
-//! it opened by the channels it named, each request it asked, what it said
-//! that asks for no answer, each stream it closed, and each store reached.
+//! it opened by the channels it named, each request it asked, each thing it
+//! told, each stream it closed, and each store reached.
 
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -39,15 +39,20 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use xynolog::archivist_http::LIST_STREAMS;
 use xynolog::channels::{
-    BrowseKbRequested, BrowseResourcesRequested, Channel, JobClaim, PrincipalProfile, Request,
+    BrowseConversationsRequested, BrowseKbRequested, BrowseResourcesRequested, Channel, JobClaim,
+    Request,
 };
-use xynolog::gateway_http::{EMIT_ON_BUS, GET_CURRENT_USER, Method, Route, SUBSCRIBE_TO_BUS};
-use xynolog::identity::kb_did;
+use xynolog::gateway_http::{
+    EMIT_ON_BUS, GET_CURRENT_USER, GET_PROTECTED_RESOURCE_METADATA, Method, Route, SUBSCRIBE_TO_BUS,
+};
+use xynolog::identity::{kb_did, kb_resource};
 use xynolog::read_as;
 use xynolog::types::{
-    ArchivistStreamsResponse, BrowseKbResult, BrowseResourcesRequest, BrowseResourcesResult,
-    BusEmitAccepted, BusEmitRequest, BusEventMessageEvent, BusFrame, BusSubscribeRequest,
-    CommandError, CommandErrorCode, KbDescription, ListResourcesResponse, UserId, UserResponse,
+    ArchivistStreamsResponse, BrowseConversationsRequest, BrowseConversationsResult,
+    BrowseKbResult, BrowseResourcesRequest, BrowseResourcesResult, BusEmitAccepted, BusEmitRequest,
+    BusEventMessageEvent, BusFrame, BusSubscribeRequest, CommandError, CommandErrorCode,
+    KbDescription, ListConversationsResponse, ListResourcesResponse, ProtectedResourceMetadata,
+    ProtectedResourceMetadataBearerMethodsSupportedItem, UserId, UserResponse,
 };
 
 use super::process::{exited, tell_to_stop};
@@ -58,6 +63,8 @@ type Answered = <BrowseKbRequested as Request>::Result;
 type Failed = <BrowseKbRequested as Request>::Failure;
 /// The channel a page of the catalog comes on.
 type Listed = <BrowseResourcesRequested as Request>::Result;
+/// The channel a page of the list of conversations comes on.
+type Conversations = <BrowseConversationsRequested as Request>::Result;
 /// The channel a claim that is handed no job is answered on.
 type Unclaimed = <JobClaim as Request>::Failure;
 
@@ -376,6 +383,7 @@ impl Asked {
         let method = match route.method {
             Method::Get => "GET",
             Method::Post => "POST",
+            Method::Put => "PUT",
         };
         self.method == method && self.path == route.path
     }
@@ -483,17 +491,31 @@ async fn answer(mut connection: TcpStream, shared: Arc<Shared>) {
         shared.did("signed in".to_owned());
         let domain = shared.knowledge_base.domain;
         let kb = kb_did(domain).expect("the domain of a knowledge base");
-        let agent = format!("{kb}:agents:xynolog-{}", shared.service);
-        // An agent's token carries no address, name or picture.
+        let named = format!("xynolog-{}", shared.service);
+        let did = format!("{kb}:agents:{named}");
+        // An agent's token carries the name its issuer gives it, and no address or picture.
         let agent = UserResponse {
-            did: UserId::try_from(agent).expect("a DID"),
+            did: UserId::try_from(did).expect("a DID"),
             email: None,
-            name: None,
+            name: Some(named),
             image: None,
             domain: domain.to_owned(),
         };
         let agent = serde_json::to_value(agent).expect("an answer is written");
         answered_as(connection, &GET_CURRENT_USER, 200, agent).await;
+    } else if asked.of(&GET_PROTECTED_RESOURCE_METADATA) {
+        shared.did("asked which it serves".to_owned());
+        let port = connection.local_addr().expect("its address").port();
+        let metadata = ProtectedResourceMetadata {
+            resource: kb_resource(shared.knowledge_base.domain),
+            authorization_servers: vec![format!("http://127.0.0.1:{port}{REALM}")],
+            bearer_methods_supported: vec![
+                ProtectedResourceMetadataBearerMethodsSupportedItem::Header,
+            ],
+            resource_name: None,
+        };
+        let metadata = serde_json::to_value(metadata).expect("an answer is written");
+        answered_as(connection, &GET_PROTECTED_RESOURCE_METADATA, 200, metadata).await;
     } else if asked.of(&SUBSCRIBE_TO_BUS) {
         streamed(connection, &asked, shared).await;
     } else if asked.of(&EMIT_ON_BUS) {
@@ -570,24 +592,21 @@ async fn streamed(mut connection: TcpStream, asked: &Asked, shared: Arc<Shared>)
     shared.open.send_modify(|open| *open -= 1);
 }
 
-/// An emit: what an agent says it is called, which is taken, or a request
-/// the knowledge base answers on the stream that is open, or that the gateway
-/// answers nothing answers while it is away.
+/// An emit: a request the knowledge base answers on the stream that is open,
+/// or that the gateway answers nothing answers while it is away; or what is
+/// told to whoever listens, which nothing answers.
 async fn emitted(connection: TcpStream, asked: &Asked, shared: Arc<Shared>) {
     let emit: BusEmitRequest = read_as(asked.json())
         .unwrap_or_else(|fault| panic!("an emit that is not its shape: {fault}"));
-    if emit.channel == PrincipalProfile::NAME {
-        let called: <PrincipalProfile as Channel>::Payload = read_as(Value::Object(emit.payload))
-            .unwrap_or_else(|fault| panic!("a profile that is not its shape: {fault}"));
-        shared.did(format!("called itself {}", called.name));
-        let accepted = BusEmitAccepted { subscribers: None };
-        let accepted = serde_json::to_value(accepted).expect("an answer is written");
+    let Some(correlation_id) = emit.correlation_id else {
+        shared.did(format!("told {}", emit.channel));
+        let accepted = serde_json::to_value(BusEmitAccepted {
+            subscribers: Some(0),
+        });
+        let accepted = accepted.expect("an answer is written");
         answered_as(connection, &EMIT_ON_BUS, 202, accepted).await;
         return;
-    }
-    let correlation_id = emit
-        .correlation_id
-        .expect("a request names its correlation id");
+    };
     let first = {
         let mut seen = shared.seen();
         seen.done.push(format!("asked {}", emit.channel));
@@ -635,6 +654,18 @@ async fn emitted(connection: TcpStream, asked: &Asked, shared: Arc<Shared>) {
             },
         };
         (Listed::NAME, serde_json::to_value(none))
+    } else if emit.channel == BrowseConversationsRequested::NAME {
+        let page: BrowseConversationsRequest = read_as(Value::Object(emit.payload))
+            .unwrap_or_else(|fault| panic!("a page asked for that is not its shape: {fault}"));
+        let none: <Conversations as Channel>::Payload = BrowseConversationsResult {
+            response: ListConversationsResponse {
+                conversations: Vec::new(),
+                total: 0,
+                offset: page.offset.expect("a page starts somewhere"),
+                limit: u64::from(page.limit.expect("a page has an end")),
+            },
+        };
+        (Conversations::NAME, serde_json::to_value(none))
     } else if emit.channel == JobClaim::NAME {
         let none: <Unclaimed as Channel>::Payload = CommandError {
             code: Some(shared.seen().claims_refused_with),

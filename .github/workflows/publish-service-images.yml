@@ -64,7 +64,7 @@ jobs:
     needs: tag
     permissions:
       contents: read
-    uses: xynolog/sdk/.github/workflows/upstream.yml@1d8325a96e7256ac0c77a152039721ad445fc3d6
+    uses: xynolog/sdk/.github/workflows/upstream.yml@c16347b9ef52e3a5644f40ac190b0410aa38882e
     with:
       languages: rust
       release: true
@@ -191,7 +191,7 @@ jobs:
         id: sdk-stage
         env:
           SDK_ARTIFACTS: ${{ runner.temp }}/sdk-artifacts
-        run: echo "id=$(bash scripts/stage-sdk-artifacts.sh rust)" >> "$GITHUB_OUTPUT"
+        run: echo "id=$(bash scripts/stage-sdk-artifacts.sh)" >> "$GITHUB_OUTPUT"
 
       # The license gate runs node; an arm64 runner's image need not carry it.
       - name: Set up Node
@@ -288,18 +288,18 @@ jobs:
       # a place nothing keeps in sync. Reaching the service's own refusal is
       # proof the entry point resolved and everything it imports to get there
       # did — without standing up a single dependency.
-      # The smelter's binary names PDFium as a library it needs, so the loader
-      # finds PDFium, and the GCC runtime, before the binary reaches its
-      # refusal; it runs the `tesseract` program once it has read its
-      # document, which its image's own check below holds.
+      # The smelter's binary runs the program that has PDFium, and the
+      # `tesseract` program, once it has read its document: its image's own
+      # check below holds that both are there and run.
       #
       # This is the cheap half. It does NOT prove the service reaches a healthy
       # state with real config; that needs the launcher-derived env (and a
       # --check-config entry point would make it exact).
       - name: Boot smoke (reaches config resolution)
         run: |
+          launched_with=$(scripts/launched-with.sh docker)
           set +e
-          out=$(docker run --rm xynolog-${{ matrix.service }}:scan 2>&1)
+          out=$(docker run --rm $launched_with xynolog-${{ matrix.service }}:scan 2>&1)
           set -e
           echo "$out"
           # The refusal each service raises when it has no document. A change
@@ -317,8 +317,8 @@ jobs:
 
       # The dispatcher's, the archivist's, the smelter's, the weaver's, the
       # librarian's and the worker's images carry no source and no Node, and
-      # refuse at once without their document. The smelter's has the
-      # `tesseract` program with its English data.
+      # refuse at once without their document. The smelter's has the program
+      # that opens a PDF, and the `tesseract` program with its English data.
       - name: Check the image of a service that only reads its document
         if: matrix.service != 'gateway'
         run: scripts/check-document-image.sh ${{ matrix.service }} xynolog-${{ matrix.service }}:scan docker

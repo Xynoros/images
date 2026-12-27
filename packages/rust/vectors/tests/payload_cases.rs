@@ -19,10 +19,10 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::{Map, Value, json};
-use xynolog::protocol_data::{
+use xynolog::types::{AnnotationId, Motivation, ResourceId};
+use xynolog_protocol_data::{
     VectorsPayloadCasesCasesItem as Case, VectorsPayloadCasesMotivation, vectors_payload_cases,
 };
-use xynolog::types::{AnnotationId, Motivation, ResourceId};
 use xynolog_vectors::payload::{
     ANNOTATION_STAMP_MEMBERS, annotation_key, annotation_of, annotation_payload,
     annotation_stamp_of, chunk_key, chunk_payload, qdrant_id, resource_of, result_of, stamp_of,

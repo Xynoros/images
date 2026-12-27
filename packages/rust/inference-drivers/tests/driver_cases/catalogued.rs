@@ -8,11 +8,6 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
-use xynolog::protocol_data::{
-    InferenceDriverCasesAnswersItem, InferenceDriverCasesElements, InferenceDriverCasesFailure,
-    InferenceDriverCasesLimitsItem, InferenceDriverCasesProvidersValue,
-    InferenceDriverCasesRequestsItem, InferenceDriverCasesService, InferenceDriverCasesUnmadeItem,
-};
 use xynolog::service_tables::{librarian_answer_formats, worker_answer_formats};
 use xynolog::types::Engine;
 use xynolog_inference::client::{
@@ -20,6 +15,11 @@ use xynolog_inference::client::{
 };
 use xynolog_inference::error::InferenceError;
 use xynolog_inference_drivers::factory::{InferenceDriver, create_inference_client};
+use xynolog_protocol_data::{
+    InferenceDriverCasesAnswersItem, InferenceDriverCasesElements, InferenceDriverCasesFailure,
+    InferenceDriverCasesLimitsItem, InferenceDriverCasesProvidersValue,
+    InferenceDriverCasesRequestsItem, InferenceDriverCasesService, InferenceDriverCasesUnmadeItem,
+};
 
 use crate::cases;
 use crate::catalogue::{answered_model, catalogue};
@@ -276,7 +276,15 @@ pub async fn posts<P: Provider>(case: &InferenceDriverCasesRequestsItem) {
     );
     let path = case.path.as_deref().expect("a path");
     assert_eq!(played.whats(), [format!("POST {path}")], "{name}");
-    assert_eq!(played.generations(), [json!(case.body)], "{name}");
+    let posted = played.generations();
+    assert_eq!(posted, [json!(case.body)], "{name}");
+    // Google has a generation's settings in a member of their own, and the others beside the prompt.
+    let settings = posted[0].get("generationConfig").unwrap_or(&posted[0]);
+    assert_eq!(
+        client.sends_temperature(),
+        settings.get("temperature").is_some(),
+        "{name}"
+    );
     each_carries_what_it_states(&played);
 }
 

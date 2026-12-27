@@ -4,7 +4,7 @@
 use crate::archivist::{Archivist, Refusal, read_as, text};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::{Component, Path};
 use xynolog::channels::{Channel, MarkAdded, MarkBodyUpdated, MarkRemoved};
 use xynolog::service_texts::{
@@ -12,18 +12,24 @@ use xynolog::service_texts::{
 };
 use xynolog::types::{
     Annotation, AnnotationId, AttributedEvent, BrowseAnnotationHistoryResult,
-    BrowseAnnotationResult, BrowseDirectoryFailed, BrowseDirectoryResult,
-    BrowseDirectoryResultResponse, BrowseEnginesResult, BrowseEnginesResultResponse,
-    BrowseEntityTypesResult, BrowseEventsResult, BrowseKbResult, BrowseProfilesResult,
-    BrowseProfilesResultResponse, BrowseResourceResult, BrowseResourceResultResponse,
-    BrowseResourcesResult, BrowseTagSchemasResult, DirEntry, DirEntryType, DirectoryEntry, Engine,
-    EngineEntry, FileEntry, FileEntryType, GetAnnotationHistoryResponse, GetAnnotationResponse,
-    GetAnnotationsResponse, GetEntityTypesResponse, GetEventsResponse, GetResourceResponse,
-    GetTagSchemasResponse, JobFilter, KbDescription, ListResourcesResponse, MarkJobFilter,
-    MarkJobFilterParams, ResourceId, YieldJobFilter,
+    BrowseAnnotationResult, BrowseConversationsRequest, BrowseConversationsResult,
+    BrowseDirectoryFailed, BrowseDirectoryResult, BrowseDirectoryResultResponse,
+    BrowseEnginesResult, BrowseEnginesResultResponse, BrowseEntityTypesResult, BrowseEventsResult,
+    BrowseKbResult, BrowseProfilesResult, BrowseProfilesResultResponse, BrowseResourceResult,
+    BrowseResourceResultResponse, BrowseResourcesResult, BrowseTagSchemasResult, ConversationId,
+    ConversationRun, ConversationRunDetail, ConversationRunState, ConversationSummary,
+    ConversationTurn, DirEntry, DirEntryType, DirectoryEntry, Engine, EngineEntry, FileEntry,
+    FileEntryType, GetAnnotationHistoryResponse, GetAnnotationResponse, GetAnnotationsResponse,
+    GetEntityTypesResponse, GetEventsResponse, GetResourceResponse, GetTagSchemasResponse,
+    JobFilter, KbDescription, ListConversationsResponse, ListResourcesResponse, MarkJobFilter,
+    MarkJobFilterParams, ResourceId, RunEnd, RunId, RunStartedPayload, ToolCallMade,
+    ToolCallResult, ToolCallsMade, TurnAddedPayload, YieldJobFilter,
 };
 use xynolog_archivist_record::agents::did_to_agent;
-use xynolog_archivist_record::{Object, dictionary_order, kb, view};
+use xynolog_archivist_record::catalog::Told;
+use xynolog_archivist_record::conversation::{Conversation, End, Entry, Run, Step};
+use xynolog_archivist_record::record::Record;
+use xynolog_archivist_record::{Object, dictionary_order, kb};
 use xynolog_core::naming;
 
 fn required<'a>(request: &'a Object, key: &str) -> Result<&'a str, Refusal> {
@@ -43,10 +49,12 @@ fn member(view: &mut Object, key: &str) -> Result<Value, Refusal> {
         .ok_or_else(|| Refusal::from(format!("a view holds no {key}")))
 }
 
-fn annotations_of(view: &Object) -> Vec<Value> {
-    view["annotations"]["annotations"]
-        .as_array()
-        .cloned()
+/// A resource's annotations, taken out of its view: there may be many.
+fn annotations_of(view: &mut Object) -> Vec<Value> {
+    view["annotations"]
+        .get_mut("annotations")
+        .and_then(Value::as_array_mut)
+        .map(std::mem::take)
         .unwrap_or_default()
 }
 
@@ -91,7 +99,7 @@ pub fn resource_graph(
         return Ok(None);
     };
     let names = names(archivist);
-    let annotations = Value::Array(annotations_of(&view));
+    let annotations = Value::Array(annotations_of(&mut view));
     Ok(Some(GetResourceResponse {
         resource: named(member(&mut view, "resource")?, &names, "a resource")?,
         annotations: named(annotations, &names, "a resource's annotations")?,
@@ -122,12 +130,15 @@ pub async fn resource(
     })
 }
 
-fn millis(descriptor: &Value) -> i64 {
-    descriptor
-        .get("dateCreated")
-        .and_then(Value::as_str)
-        .and_then(|at| at.parse::<jiff::Timestamp>().ok())
+/// The moment `at` names, in milliseconds.
+fn millis(at: Option<&str>) -> i64 {
+    at.and_then(|at| at.parse::<jiff::Timestamp>().ok())
         .map_or(0, jiff::Timestamp::as_millisecond)
+}
+
+/// A description the catalog holds.
+fn described(description: &str) -> Value {
+    serde_json::from_str(description).expect("the catalog holds it as JSON")
 }
 
 pub async fn resources(
@@ -138,44 +149,245 @@ pub async fn resources(
     let limit = request.get("limit").and_then(Value::as_u64).unwrap_or(50);
     let archived = request.get("archived").and_then(Value::as_bool);
     let entity_type = text(request, "entityType");
-    let views = tokio::task::block_in_place(|| archivist.record().views.all());
-    let mut matching: Vec<Value> = views
-        .into_iter()
-        .filter_map(|(_, view)| view?.remove("resource"))
-        .filter(|d| {
-            archived.is_none_or(|wanted| {
-                d.get("archived").and_then(Value::as_bool).unwrap_or(false) == wanted
-            })
-        })
-        .filter(|d| {
-            entity_type.is_none_or(|wanted| {
-                d.get("entityTypes")
-                    .and_then(Value::as_array)
-                    .is_some_and(|types| types.iter().any(|t| t == wanted))
-            })
-        })
-        .collect();
-    let id = |d: &Value| {
-        d.get("@id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned()
-    };
-    matching.sort_by(|a, b| millis(b).cmp(&millis(a)).then_with(|| id(a).cmp(&id(b))));
-    let total = matching.len() as u64;
-    let page: Vec<Value> = matching
-        .into_iter()
-        .skip(offset as usize)
-        .take(limit as usize)
+    let made_for_conversation = request.get("madeForConversation").and_then(Value::as_bool);
+    let page = archivist.page(archived, entity_type, made_for_conversation, offset, limit)?;
+    let resources = page
+        .descriptions
+        .iter()
+        .map(|text| described(text))
         .collect();
     Ok(BrowseResourcesResult {
         response: ListResourcesResponse {
-            resources: named(Value::Array(page), &names(archivist), "a resource")?,
+            resources: named(Value::Array(resources), &names(archivist), "a resource")?,
+            total: page.total,
+            offset,
+            limit,
+        },
+    })
+}
+
+/// What a conversation is called: by the `name` it was last given, or else as
+/// `message`, its first turn's, is.
+fn title(record: &Record, name: Option<&String>, message: &ResourceId) -> Result<String, Refusal> {
+    if let Some(name) = name {
+        return Ok(name.clone());
+    }
+    let view = record.view(message)?;
+    view.as_ref()
+        .and_then(|view| view["resource"]["name"].as_str())
+        .map(str::to_owned)
+        .ok_or_else(|| Refusal::from(format!("the message {message} of a turn is not there")))
+}
+
+/// Each conversation that has a turn: the one with the latest first.
+pub async fn conversations(
+    archivist: &Archivist,
+    request: &Object,
+) -> Result<BrowseConversationsResult, Refusal> {
+    let BrowseConversationsRequest {
+        conversation_ids,
+        offset,
+        limit,
+    } = xynolog::read_as(Value::Object(request.clone()))?;
+    let (offset, limit) = (offset.unwrap_or(0), limit.map_or(50, u64::from));
+    let asked: Option<HashSet<ConversationId>> = conversation_ids.map(HashSet::from_iter);
+    let (page, total) = tokio::task::block_in_place(|| {
+        let record = archivist.record();
+        let mut matching: Vec<_> = record
+            .conversations()
+            .filter(|(id, _)| asked.as_ref().is_none_or(|asked| asked.contains(*id)))
+            .collect();
+        let last = |conversation: &Conversation| {
+            millis(conversation.turns().last().map(|turn| turn.at.as_str()))
+        };
+        matching.sort_by(|(a, this), (b, that)| last(that).cmp(&last(this)).then(a.cmp(b)));
+        let total = matching.len() as u64;
+        let page = matching
+            .into_iter()
+            .skip(offset as usize)
+            .take(limit as usize)
+            .map(|(id, conversation)| summary(&record, id, conversation))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok::<_, Refusal>((page, total))
+    })?;
+    Ok(BrowseConversationsResult {
+        response: ListConversationsResponse {
+            conversations: named(json!(page), &names(archivist), "a list of conversations")?,
             total,
             offset,
             limit,
         },
     })
+}
+
+/// `conversation` as a list has it, nobody named.
+fn summary(
+    record: &Record,
+    id: &ConversationId,
+    conversation: &Conversation,
+) -> Result<ConversationSummary, Refusal> {
+    let ([first, .., last] | [first @ last]) = conversation.turns() else {
+        return Err(Refusal::conversation_not_found());
+    };
+    let mut seen = HashSet::new();
+    let writers = conversation.turns().iter().map(|turn| &turn.by);
+    Ok(ConversationSummary {
+        conversation_id: id.clone(),
+        title: title(
+            record,
+            conversation.name.as_ref(),
+            &first.what.message.resource_id,
+        )?,
+        began: first.at.clone(),
+        last_added_to: last.at.clone(),
+        writers: writers
+            .filter(|writer| seen.insert(*writer))
+            .map(|writer| did_to_agent(writer))
+            .collect(),
+    })
+}
+
+/// `turn` as a conversation is answered with it, nobody named.
+fn as_answered(turn: &Entry<TurnAddedPayload>) -> ConversationTurn {
+    let TurnAddedPayload {
+        conversation_id: _,
+        turn_id,
+        prior_turn_id,
+        message,
+        run_id,
+    } = turn.what.clone();
+    ConversationTurn {
+        turn_id,
+        prior_turn_id,
+        message,
+        run_id,
+        by: did_to_agent(&turn.by),
+        instrument: turn.instrument.clone(),
+        added: turn.at.clone(),
+    }
+}
+
+/// How `run` stands, nobody named.
+fn how_it_stands(run: &Run) -> ConversationRun {
+    let RunStartedPayload {
+        conversation_id: _,
+        run_id,
+        answers_turn_id,
+        given,
+        shown_from_turn_id,
+        calls_shown_from_turn_id,
+    } = run.started.what.clone();
+    let (state, ended, reason) = match &run.end {
+        None => (ConversationRunState::Open, None, None),
+        Some(End::Answered(at)) => (ConversationRunState::Answered, Some(at.clone()), None),
+        Some(End::Unanswered(end)) => {
+            let state = match end.what.outcome {
+                RunEnd::Failed => ConversationRunState::Failed,
+                RunEnd::Stopped => ConversationRunState::Stopped,
+            };
+            (state, Some(end.at.clone()), end.what.reason.clone())
+        }
+    };
+    ConversationRun {
+        run_id,
+        answers_turn_id,
+        given,
+        shown_from_turn_id,
+        calls_shown_from_turn_id,
+        by: did_to_agent(&run.started.by),
+        instrument: run.started.instrument.clone(),
+        started: run.started.at.clone(),
+        state,
+        ended,
+        reason,
+    }
+}
+
+/// A conversation: its turns, and its runs with how each stands. None for one
+/// that has no turn.
+pub fn conversation(
+    archivist: &Archivist,
+    id: &ConversationId,
+) -> Result<Option<xynolog::types::Conversation>, Refusal> {
+    let (name, turns, runs) = archivist.look_at(id, |conversation| {
+        let turns: Vec<_> = conversation.turns().iter().map(as_answered).collect();
+        let runs: Vec<_> = conversation.runs().iter().map(how_it_stands).collect();
+        (conversation.name.clone(), turns, runs)
+    })?;
+    let Some(first) = turns.first() else {
+        return Ok(None);
+    };
+    let title = tokio::task::block_in_place(|| {
+        title(
+            &archivist.record(),
+            name.as_ref(),
+            &first.message.resource_id,
+        )
+    })?;
+    let read = xynolog::types::Conversation {
+        conversation_id: id.clone(),
+        title,
+        name,
+        turns,
+        runs,
+    };
+    named(json!(read), &names(archivist), "a conversation").map(Some)
+}
+
+/// What was asked of a run.
+pub enum RunRead {
+    NoConversation,
+    NoRun,
+    Run(Box<ConversationRunDetail>),
+}
+
+/// A run, with what it called and what each call came to.
+pub fn conversation_run(
+    archivist: &Archivist,
+    id: &ConversationId,
+    run_id: &RunId,
+) -> Result<RunRead, Refusal> {
+    let found = archivist.look_at(id, |conversation| {
+        (!conversation.turns().is_empty()).then(|| conversation.run(run_id).map(how_it_stands))
+    })?;
+    let run = match found {
+        None => return Ok(RunRead::NoConversation),
+        Some(None) => return Ok(RunRead::NoRun),
+        Some(Some(run)) => run,
+    };
+    let steps = tokio::task::block_in_place(|| archivist.record().steps(id, run_id))?;
+    let steps = steps.into_iter().map(|step| {
+        let Step {
+            called,
+            mut results,
+        } = step;
+        let calls = called.what.calls.into_iter().map(|call| ToolCallMade {
+            result: results.remove(&call.call_id).map(|result| ToolCallResult {
+                outcome: result.what.outcome,
+                told: result.what.told,
+                by: did_to_agent(&result.by),
+                instrument: result.instrument,
+                returned: result.at,
+            }),
+            call_id: call.call_id,
+            tool: call.tool,
+            arguments: call.arguments,
+        });
+        ToolCallsMade {
+            said: called.what.said,
+            calls: calls.collect(),
+            by: did_to_agent(&called.by),
+            instrument: called.instrument,
+            called: called.at,
+        }
+    });
+    let read = ConversationRunDetail {
+        conversation_id: id.clone(),
+        run,
+        steps: steps.collect(),
+    };
+    let read = named(json!(read), &names(archivist), "a run of a conversation")?;
+    Ok(RunRead::Run(Box::new(read)))
 }
 
 /// Every annotation on a resource, the persons it mentions named, and how
@@ -185,11 +397,11 @@ pub fn resource_annotations(
     archivist: &Archivist,
     resource_id: &str,
 ) -> Result<Option<GetAnnotationsResponse>, Refusal> {
-    let Some(view) = archivist.held_view(resource_id)? else {
+    let Some(mut view) = archivist.held_view(resource_id)? else {
         return Ok(None);
     };
     let annotations: Vec<Annotation> = named(
-        Value::Array(annotations_of(&view)),
+        Value::Array(annotations_of(&mut view)),
         &names(archivist),
         "a resource's annotations",
     )?;
@@ -226,7 +438,8 @@ pub async fn profiles(
     })
 }
 
-fn annotation_in(view: &Object, annotation_id: &str) -> Result<Value, Refusal> {
+/// One of a resource's annotations. Its view has none of them after this.
+fn annotation_in(view: &mut Object, annotation_id: &str) -> Result<Value, Refusal> {
     annotations_of(view)
         .into_iter()
         .find(|a| a.get("id").and_then(Value::as_str) == Some(annotation_id))
@@ -238,7 +451,7 @@ pub async fn annotation(
     request: &Object,
 ) -> Result<BrowseAnnotationResult, Refusal> {
     let mut view = view_of(archivist, required(request, "resourceId")?)?;
-    let annotation = annotation_in(&view, required(request, "annotationId")?)?;
+    let annotation = annotation_in(&mut view, required(request, "annotationId")?)?;
     let linked = body_items(&annotation)
         .into_iter()
         .find(|item| item.get("type").and_then(Value::as_str) == Some("SpecificResource"))
@@ -291,21 +504,23 @@ pub async fn events(
     let resource_id = required(request, "resourceId")?;
     let kind = text(request, "type");
     let user = text(request, "userId");
-    let recorded = archivist.resource_events(resource_id)?;
-    if recorded.is_empty() {
-        return Err(Refusal::resource_not_found());
-    }
-    let mut events: Vec<Object> = recorded
-        .into_iter()
-        .filter(|e| user.is_none_or(|u| e.get("userId").and_then(Value::as_str) == Some(u)))
-        .filter(|e| kind.is_none_or(|k| e.get("type").and_then(Value::as_str) == Some(k)))
-        .collect();
-    if let Some(limit) = request
+    let limit = request
         .get("limit")
         .and_then(Value::as_u64)
-        .filter(|l| *l > 0)
-    {
-        events.truncate(limit as usize);
+        .filter(|limit| *limit > 0)
+        .map_or(usize::MAX, |limit| limit as usize);
+    let (is_there, events) = archivist.events(resource_id, |events| {
+        let mut is_there = false;
+        let asked = events.those(|event| {
+            is_there = true;
+            user.is_none_or(|user| text(event, "userId") == Some(user))
+                && kind.is_none_or(|kind| text(event, "type") == Some(kind))
+        });
+        let asked = asked.take(limit).collect::<Result<Vec<_>, _>>()?;
+        Ok((is_there, asked))
+    })?;
+    if !is_there {
+        return Err(Refusal::resource_not_found());
     }
     Ok(BrowseEventsResult {
         response: GetEventsResponse {
@@ -322,7 +537,7 @@ pub async fn annotation_history(
 ) -> Result<BrowseAnnotationHistoryResult, Refusal> {
     let resource_id = required(request, "resourceId")?;
     let annotation_id = required(request, "annotationId")?;
-    annotation_in(&view_of(archivist, resource_id)?, annotation_id)?;
+    annotation_in(&mut view_of(archivist, resource_id)?, annotation_id)?;
     let about = |event: &Object| -> bool {
         let payload = &event["payload"];
         let named = match event.get("type").and_then(Value::as_str) {
@@ -332,11 +547,9 @@ pub async fn annotation_history(
         };
         named.and_then(Value::as_str) == Some(annotation_id)
     };
-    let mut events: Vec<Object> = archivist
-        .resource_events(resource_id)?
-        .into_iter()
-        .filter(about)
-        .collect();
+    let mut events = archivist.events(resource_id, |events| {
+        events.those(about).collect::<Result<Vec<_>, _>>()
+    })?;
     events.sort_by_key(|e| e["metadata"]["sequenceNumber"].as_u64().unwrap_or(0));
     Ok(BrowseAnnotationHistoryResult {
         response: GetAnnotationHistoryResponse {
@@ -475,9 +688,9 @@ fn annotation_count_of(entry: &DirectoryEntry) -> u64 {
     }
 }
 
-/// The file entry of a file a resource the record holds has: its view's.
-fn tracked_entry(mut untracked: FileEntry, view: &Object) -> Result<FileEntry, Refusal> {
-    let resource = &view["resource"];
+/// The file entry of a file a resource has: with what is told of the resource.
+fn tracked_entry(mut untracked: FileEntry, told: &Told) -> Result<FileEntry, Refusal> {
+    let resource = described(&told.description);
     let entity_types = resource
         .get("entityTypes")
         .cloned()
@@ -485,7 +698,7 @@ fn tracked_entry(mut untracked: FileEntry, view: &Object) -> Result<FileEntry, R
     untracked.tracked = true;
     untracked.resource_id = Some(read_as(resource["@id"].clone(), "a resource's @id")?);
     untracked.entity_types = Some(read_as(entity_types, "a resource's entityTypes")?);
-    untracked.annotation_count = Some(annotations_of(view).len() as u64);
+    untracked.annotation_count = Some(told.annotations);
     untracked.creator = resource["wasAttributedTo"]
         .get(0)
         .and_then(|a| a.get("@id"))
@@ -540,17 +753,8 @@ pub async fn directory(
         .unwrap_or("name")
         .to_owned();
 
-    // Each resource that holds a file, by the file's place.
-    let views = tokio::task::block_in_place(|| archivist.record().views.all());
-    let mut holders: HashMap<String, &Object> = HashMap::new();
-    for view in views.iter().filter_map(|(_, view)| view.as_ref()) {
-        for place in view::places(view) {
-            holders.entry(place).or_insert(view);
-        }
-    }
-    let tracked = |file: &Path| holders.get(&archivist.content.uri_of(file)?).copied();
-
     let mut listed: Vec<DirectoryEntry> = Vec::new();
+    let mut files: Vec<(Option<String>, FileEntry)> = Vec::new();
     for entry in entries.filter_map(Result::ok) {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
@@ -571,6 +775,7 @@ pub async fn directory(
             }));
         } else if kind.is_file() {
             let size = metadata.as_ref().map_or(0, std::fs::Metadata::len);
+            let uri = archivist.content.uri_of(&entry.path());
             let file = FileEntry {
                 r#type: FileEntryType::File,
                 name,
@@ -583,13 +788,17 @@ pub async fn directory(
                 annotation_count: None,
                 creator: None,
             };
-            listed.push(DirectoryEntry::FileEntry(match tracked(&entry.path()) {
-                Some(view) => {
-                    tracked_entry(file, view).map_err(|refusal| refuse(&refusal.message))?
-                }
-                None => file,
-            }));
+            files.push((uri, file));
         }
+    }
+    let told = archivist.told_of(files.iter().filter_map(|(uri, _)| uri.as_ref()));
+    let told = told.map_err(|refusal| refuse(&refusal.message))?;
+    for (uri, file) in files {
+        let file = match uri.and_then(|uri| told.get(&uri)) {
+            Some(told) => tracked_entry(file, told).map_err(|refusal| refuse(&refusal.message))?,
+            None => file,
+        };
+        listed.push(DirectoryEntry::FileEntry(file));
     }
     match sort.as_str() {
         "mtime" => listed.sort_by(|a, b| mtime_of(b).cmp(mtime_of(a))),
