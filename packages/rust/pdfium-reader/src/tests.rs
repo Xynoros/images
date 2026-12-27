@@ -24,7 +24,7 @@ struct StandIn {
 }
 
 impl StandIn {
-    /// Which answers its stamp, and has no other answer yet.
+    /// Which answers its version, and has no other answer yet.
     async fn new(test: &str) -> StandIn {
         let alone = STANDING_IN.lock().await;
         let directory =
@@ -36,7 +36,7 @@ impl StandIn {
         };
         let there = stand_in.directory.display();
         stand_in.does(&format!("exec cat \"{there}/$*\""));
-        stand_in.answers(Question::Stamp, &"pdfium-1+binding-2".to_owned());
+        stand_in.answers(Question::Version, &"1+binding-2".to_owned());
         stand_in
     }
 
@@ -68,14 +68,12 @@ impl StandIn {
         );
     }
 
-    async fn reader(&self) -> PdfiumReader {
+    fn reader(&self) -> PdfiumReader {
         PdfiumReader::running(self.path(), Arc::new(Semaphore::new(1)))
-            .await
-            .expect("the reader is made")
     }
 
     async fn opened(&self) -> PdfiumDocument {
-        let opened = self.reader().await.open(b"a document".to_vec()).await;
+        let opened = open(&self.reader(), b"a document").await;
         opened.unwrap_or_else(|why| panic!("the document did not open: {why:?}"))
     }
 }
@@ -84,6 +82,12 @@ impl Drop for StandIn {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.directory);
     }
+}
+
+/// Opens a document, with time enough for whatever a test runs.
+async fn open(reader: &PdfiumReader, content: &[u8]) -> Result<PdfiumDocument, Unopened> {
+    let time = Arc::new(DocumentTime::of(Duration::from_secs(600)));
+    reader.open(Bytes::copy_from_slice(content), time).await
 }
 
 fn run(text: &str) -> Run {
@@ -100,26 +104,32 @@ fn run(text: &str) -> Run {
 /// Why the reader failed at a part of a document.
 fn failure<T: std::fmt::Debug>(read: Result<T, Unread>) -> String {
     match read {
-        Err(Unread::Failed(ReaderFailed(why))) => why,
+        Err(Unread::Failed(ProgramFailed::Ended(why))) => why,
         other => panic!("the reader did not fail: {other:?}"),
     }
 }
 
 #[tokio::test]
-async fn the_stamp_is_what_the_program_says_it_is() {
-    let stand_in = StandIn::new("stamp").await;
-    assert_eq!(stand_in.reader().await.stamp(), "pdfium-1+binding-2");
+async fn its_version_is_what_the_program_says_it_is() {
+    let stand_in = StandIn::new("version").await;
+    let reader = stand_in.reader();
+    let installed = Installed {
+        name: "pdfium",
+        version: "1+binding-2".to_owned(),
+    };
+    assert_eq!(reader.installed().await, Ok(installed.clone()));
+    // It is asked once.
+    stand_in.does("exit 1");
+    assert_eq!(reader.installed().await, Ok(installed));
 }
 
 #[tokio::test]
-async fn a_program_that_is_not_there_is_no_reader() {
+async fn a_program_that_is_not_there_is_not_started() {
     let stand_in = StandIn::new("not-there").await;
     let missing = stand_in.directory.join("nowhere");
-    let made = PdfiumReader::running(missing, Arc::new(Semaphore::new(1)))
-        .await
-        .map(drop);
-    let Err(ReaderFailed(why)) = made else {
-        panic!("a reader was made of no program");
+    let reader = PdfiumReader::running(missing, Arc::new(Semaphore::new(1)));
+    let Err(ProgramFailed::Unstarted(why)) = reader.installed().await else {
+        panic!("a program that is not there said its version");
     };
     assert!(why.contains("program is not installed"), "{why}");
 }
@@ -134,12 +144,12 @@ async fn the_document_is_what_the_program_has_on_its_standard_input_for_every_qu
     );
     let there = stand_in.directory.display();
     stand_in.does(&format!(
-        "[ \"$1\" = stamp ] || read -r line < /proc/self/fd/0\nprintf '%s:%s\\n' \"$*\" \"$line\" >> '{there}/asked'\nexec cat \"{there}/$*\""
+        "[ \"$1\" = version ] || read -r line < /proc/self/fd/0\nprintf '%s:%s\\n' \"$*\" \"$line\" >> '{there}/asked'\nexec cat \"{there}/$*\""
     ));
     let document = stand_in.opened().await;
     assert_eq!(document.placed_images(1).await, Ok(Vec::new()));
     let asked = std::fs::read_to_string(stand_in.directory.join("asked")).expect("it was asked");
-    assert_eq!(asked, "stamp:\nwords 1:a document\nimages 1:a document\n");
+    assert_eq!(asked, "words 1:a document\nimages 1:a document\n");
 }
 
 #[tokio::test]
@@ -236,7 +246,7 @@ async fn a_document_the_program_refuses_is_refused_for_what_it_says() {
             Question::Words { from: 1 },
             &Err::<Pages<Run>, Refused>(refused),
         );
-        let opened = stand_in.reader().await.open(b"a document".to_vec()).await;
+        let opened = open(&stand_in.reader(), b"a document").await;
         assert_eq!(opened.map(drop), Err(wanted));
     }
 }
@@ -250,9 +260,9 @@ async fn a_program_a_document_ends_fails_that_question_alone() {
     let there = stand_in.directory.display();
     // A document that says what the program does: it ends the program, or it is read.
     stand_in.does(&format!(
-        "[ \"$1\" = stamp ] || {{ read -r line < /proc/self/fd/0; eval \"$line\"; }}\nexec cat \"{there}/$*\""
+        "[ \"$1\" = version ] || {{ read -r line < /proc/self/fd/0; eval \"$line\"; }}\nexec cat \"{there}/$*\""
     ));
-    let reader = stand_in.reader().await;
+    let reader = stand_in.reader();
     for (document, said) in [
         (
             // The system ends it with a signal: a file it writes is larger than it may be. It could send itself none.
@@ -270,13 +280,13 @@ async fn a_program_a_document_ends_fails_that_question_alone() {
             "exited with ",
         ),
     ] {
-        match reader.open(document.as_bytes().to_vec()).await.map(drop) {
-            Err(Unopened::Failed(ReaderFailed(why))) => {
+        match open(&reader, document.as_bytes()).await.map(drop) {
+            Err(Unopened::Failed(ProgramFailed::Ended(why))) => {
                 assert!(why.contains(said), "{document}: {why}");
             }
             other => panic!("{document}: {other:?}"),
         }
-        let next = reader.open(b":".to_vec()).await;
+        let next = open(&reader, b":").await;
         let next = next.unwrap_or_else(|why| panic!("after {document}: {why:?}"));
         assert_eq!(next.runs(1).await, Ok(vec![run("word")]));
     }
@@ -305,4 +315,29 @@ async fn an_opened_document_the_program_then_fails_at_is_no_unreadable_one() {
     };
     stand_in.answers(Question::Fields { from: 1 }, &Ok::<_, Refused>(none));
     assert!(failure(document.form_fields().await).contains("answered for no page"));
+}
+
+#[tokio::test]
+async fn a_document_with_more_than_one_may_have_is_one_the_program_did_not_answer_for() {
+    let stand_in = StandIn::new("too-much").await;
+    stand_in.has_words(question::MOST_PAGES, 1, &["one"]);
+    assert_eq!(stand_in.opened().await.page_count(), question::MOST_PAGES);
+    stand_in.has_words(question::MOST_PAGES + 1, 1, &["one"]);
+    let opened = open(&stand_in.reader(), b"a document").await.map(drop);
+    let Err(Unopened::Failed(ProgramFailed::Ended(why))) = opened else {
+        panic!("a document of too many pages opened");
+    };
+    assert!(why.contains("1000001 pages"), "{why}");
+
+    // Each answer is within its own limit, and the three together are not within the document's.
+    let long = "a".repeat(usize::try_from(question::LARGEST_DOCUMENT / 5).expect("it fits"));
+    for page in 1..=6 {
+        stand_in.has_words(6, page, &[&long]);
+    }
+    let document = stand_in.opened().await;
+    for page in 1..=4 {
+        assert!(document.runs(page).await.is_ok(), "page {page}");
+    }
+    let why = failure(document.runs(5).await);
+    assert!(why.contains("words and widgets"), "{why}");
 }

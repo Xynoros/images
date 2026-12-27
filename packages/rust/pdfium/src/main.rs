@@ -40,9 +40,9 @@
 //!   same in all three, and a fourth byte is left out, so an alpha is not
 //!   applied.
 //!
-//! **The stamp** is the version in the `VERSION` file of the archive the
+//! **Its version** is the one in the `VERSION` file of the archive the
 //! PDFium this process is linked against was unpacked from, and the version
-//! of pdfium-render: see `stamp`.
+//! of pdfium-render: see `version`.
 //!
 //! Its unsafe code is the calls into PDFium, every one in `calls`, and the
 //! mapping of the document, in `mapped`.
@@ -52,7 +52,7 @@
 mod calls;
 mod headers;
 mod mapped;
-mod stamp;
+mod version;
 
 use pdfium_render::prelude::{Pdfium, PdfiumLibraryBindingsAccessor, PdfiumLibraryConfig};
 use std::error::Error;
@@ -82,8 +82,8 @@ fn main() -> ExitCode {
 
 /// Answers `question` on `to`.
 fn answer(question: Question, to: &mut impl Write) -> Result<(), Box<dyn Error>> {
-    if question == Question::Stamp {
-        return Ok(stamp::installed()?.write(to)?);
+    if question == Question::Version {
+        return Ok(version::installed()?.write(to)?);
     }
     let bindings = Pdfium::bind_to_statically_linked_library()
         .map_err(|error| format!("PDFium was not bound: {error:?}"))?;
@@ -92,7 +92,7 @@ fn answer(question: Question, to: &mut impl Write) -> Result<(), Box<dyn Error>>
     // A document that does not open is answered as that, whatever was asked of it.
     let document = calls::open(pdfium, mapped::input()?);
     let written = match question {
-        Question::Stamp => unreachable!("the stamp was answered"),
+        Question::Version => unreachable!("the version was answered"),
         Question::Words { from } => {
             let from = index(from)?;
             document

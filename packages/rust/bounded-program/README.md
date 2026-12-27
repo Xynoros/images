@@ -71,7 +71,7 @@ and its answer. A service that lets one program run at a time has none beside it
 
 The tests have a shell in the place of the program, and `make test-rust` runs
 them. `examples/locked_down.rs` is a program that tries what it is kept from, and
-`make test-locked-down` runs it in the Smelter's image, beside a Smelter, on each
+`make test-locked-down` runs it in the Worker's image, beside a Worker, on each
 machine the image is built for. It sees every process of the container, and may
 neither read one nor write in its memory.
 

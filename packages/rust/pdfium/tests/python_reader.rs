@@ -20,12 +20,14 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::Semaphore;
 use xynolog_pdf_text::anchoring::anchor_runs;
 use xynolog_pdf_text::pdf_reader::{PdfDocument, PdfReader, Run, Unopened, Unread};
+use xynolog_pdf_text::program::DocumentTime;
 use xynolog_pdfium_reader::{PdfiumDocument, PdfiumReader};
 use xynolog_protocol_data::{
-    SmelterExtractionCasesBytes, SmelterExtractionCasesCasesItem, smelter_extraction_cases,
+    WorkerExtractionCasesBytes, WorkerExtractionCasesCasesItem, worker_extraction_cases,
 };
 
 fn hex(bytes: &[u8]) -> String {
@@ -60,7 +62,7 @@ fn unreadable(name: &str, why: Unread) {
 fn documents() -> BTreeMap<String, Vec<u8>> {
     let protocol = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../protocol");
     let table =
-        smelter_extraction_cases(&protocol).expect("the extraction table is read as its type");
+        worker_extraction_cases(&protocol).expect("the extraction table is read as its type");
     let fixtures = protocol.join(&table.fixtures);
     let mut documents = BTreeMap::new();
     for entry in std::fs::read_dir(&fixtures)
@@ -73,8 +75,8 @@ fn documents() -> BTreeMap<String, Vec<u8>> {
         }
     }
     for case in &table.cases {
-        if let SmelterExtractionCasesCasesItem::BytesDeclined(case) = case
-            && let SmelterExtractionCasesBytes::Utf8(made) = &case.bytes
+        if let WorkerExtractionCasesCasesItem::BytesDeclined(case) = case
+            && let WorkerExtractionCasesBytes::Utf8(made) = &case.bytes
         {
             let content = made.utf8.as_bytes().to_vec();
             documents.insert(sha256(&content), content);
@@ -99,7 +101,9 @@ async fn dump(reader: &PdfiumReader, name: &str, content: &[u8]) -> Value {
     let mut entry = Map::new();
     entry.insert("name".to_owned(), json!(name));
     entry.insert("sha256".to_owned(), json!(sha256(content)));
-    let document: PdfiumDocument = match reader.open(content.to_vec()).await {
+    let time = Arc::new(DocumentTime::of(Duration::from_secs(600)));
+    let content = content.to_vec().into();
+    let document: PdfiumDocument = match reader.open(content, time).await {
         Ok(document) => document,
         Err(Unopened::Encrypted(_)) => {
             entry.insert("open".to_owned(), failed("PdfEncrypted"));
@@ -228,9 +232,7 @@ async fn every_document_is_read_as_the_python_reader_read_it() {
     let reader = PdfiumReader::running(
         PathBuf::from(env!("CARGO_BIN_EXE_xynolog-pdfium")),
         Arc::new(Semaphore::new(1)),
-    )
-    .await
-    .expect("the PDFium reader is made");
+    );
     let (mut dumped, mut differing) = (Vec::new(), Vec::new());
     for entry in recorded {
         let name = entry["name"].as_str().expect("a document has a name");

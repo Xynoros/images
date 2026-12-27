@@ -40,6 +40,8 @@ async fn run(limits: Limits, script: &str) -> Result<Vec<u8>, Unanswered> {
 /// What `shell` answers, told to run `script`.
 async fn runs(shell: &Program, script: &str) -> Result<Vec<u8>, Unanswered> {
     shell
+        .turn()
+        .await
         .answer(Asked {
             arguments: &["-c", script],
             ..Asked::default()
@@ -80,7 +82,7 @@ fn directories(named: &str) -> BTreeSet<PathBuf> {
 #[tokio::test]
 async fn a_run_is_asked_by_its_arguments_its_files_and_its_input_and_answers_what_it_prints() {
     let answered = shell(AMPLE)
-        .answer(Asked {
+        .turn().await.answer(Asked {
             arguments: &[
                 "-c",
                 r#"printf '%s\n' "$@"; read -r line < document; echo "$line"; read -r line; echo "$line"; printf '\000\377'"#,
@@ -105,6 +107,8 @@ async fn a_run_reads_an_input_larger_than_a_pipe_holds_while_it_prints_as_much()
         ..shell(AMPLE)
     };
     let answered = cat
+        .turn()
+        .await
         .answer(Asked {
             input: Input::Bytes(input.clone()),
             ..Asked::default()
@@ -116,12 +120,14 @@ async fn a_run_reads_an_input_larger_than_a_pipe_holds_while_it_prints_as_much()
 
 #[tokio::test]
 async fn a_file_with_no_name_is_handed_to_one_run_after_another() {
-    let file = unnamed(b"what it holds".to_vec())
+    let file = unnamed(b"what it holds")
         .await
         .expect("the file is written");
     assert_eq!(file.metadata().expect("the file is there").nlink(), 0);
     for _ in 0..2 {
         let answered = shell(AMPLE)
+            .turn()
+            .await
             .answer(Asked {
                 arguments: &["-c", "exec cat /proc/self/fd/0"],
                 input: Input::File(file.try_clone().expect("the file is handed on")),
@@ -138,13 +144,15 @@ async fn a_run_that_is_asked_with_no_input_finds_its_input_at_its_end() {
         path: PathBuf::from("/bin/cat"),
         ..shell(AMPLE)
     };
-    let answered = cat.answer(Asked::default()).await;
+    let answered = cat.turn().await.answer(Asked::default()).await;
     assert_eq!(answered.expect("cat ends well"), b"");
 }
 
 #[tokio::test]
 async fn an_input_that_is_not_read_is_no_failure() {
     let answered = shell(AMPLE)
+        .turn()
+        .await
         .answer(Asked {
             arguments: &["-c", "echo done"],
             input: Input::Bytes(vec![0; MEGABYTE as usize]),
@@ -157,6 +165,8 @@ async fn an_input_that_is_not_read_is_no_failure() {
 #[tokio::test]
 async fn a_run_begins_in_a_directory_of_its_own_with_the_question_s_files_and_no_other() {
     let printed = shell(AMPLE)
+        .turn()
+        .await
         .answer(Asked {
             arguments: &["-c", "pwd -P; exec ls -lnd . *"],
             files: vec![("one", b"1".to_vec()), ("two", b"22".to_vec())],
@@ -190,13 +200,13 @@ async fn a_run_is_given_the_variables_its_program_states_and_no_other() {
         path: PathBuf::from("/usr/bin/env"),
         ..shell(AMPLE)
     };
-    let told = env.answer(Asked::default()).await;
+    let told = env.turn().await.answer(Asked::default()).await;
     assert_eq!(told.expect("env ends well"), b"");
     let env = Program {
         variables: vec![("STATED", "one and two")],
         ..env
     };
-    let told = env.answer(Asked::default()).await;
+    let told = env.turn().await.answer(Asked::default()).await;
     assert_eq!(told.expect("env ends well"), b"STATED=one and two\n");
 }
 
@@ -278,7 +288,7 @@ async fn a_program_that_is_not_there_is_not_started() {
         path: PathBuf::from("/nowhere/at-all"),
         ..shell(AMPLE)
     };
-    let answered = nowhere.answer(Asked::default()).await;
+    let answered = nowhere.turn().await.answer(Asked::default()).await;
     let Err(Unanswered::NotStarted(error)) = answered else {
         panic!("{answered:?}");
     };
@@ -289,7 +299,7 @@ async fn a_program_that_is_not_there_is_not_started() {
         ..shell(AMPLE)
     };
     assert!(matches!(
-        bare.answer(Asked::default()).await,
+        bare.turn().await.answer(Asked::default()).await,
         Err(Unanswered::NotStarted(_))
     ));
 }
@@ -356,7 +366,7 @@ async fn whatever_a_program_started_ends_with_it_however_it_ended() {
         let (input, begun, gone) = heard();
         let script = format!("exec 3>&0; sleep 600 >/dev/null 2>&1 & echo >&3; {then}");
         let (shell, arguments) = (shell(limits), ["-c", script.as_str()]);
-        let run = shell.answer(Asked {
+        let run = shell.turn().await.answer(Asked {
             arguments: &arguments,
             input,
             ..Asked::default()
@@ -413,6 +423,8 @@ async fn nothing_is_left_of_a_run_s_directory_however_it_ended() {
             ..shell(limits)
         };
         let _ = program
+            .turn()
+            .await
             .answer(Asked {
                 arguments: &["-c", script],
                 files: vec![("given", b"a document".to_vec())],
@@ -449,7 +461,7 @@ async fn a_run_nobody_waits_for_any_longer_is_ended_and_leaves_nothing() {
         }
     };
     let pid = tokio::select! {
-        answered = program.answer(Asked {
+        answered = program.turn().await.answer(Asked {
             arguments: &["-c", "echo $$ > pid; exec sleep 600"],
             ..Asked::default()
         }) => panic!("it answered {answered:?}"),
@@ -546,11 +558,14 @@ async fn the_wait_for_a_turn_is_none_of_a_run_s_time() {
 async fn a_caller_who_stops_waiting_keeps_no_turn() {
     let (input, begun, _gone) = heard();
     let shell = shell(AMPLE);
-    let mut under_way = Box::pin(shell.answer(Asked {
-        arguments: &["-c", "echo >&0; exec sleep 600"],
-        input,
-        ..Asked::default()
-    }));
+    let mut under_way = Box::pin(async {
+        let asked = Asked {
+            arguments: &["-c", "echo >&0; exec sleep 600"],
+            input,
+            ..Asked::default()
+        };
+        shell.turn().await.answer(asked).await
+    });
     tokio::select! {
         ended = &mut under_way => panic!("it ended: {ended:?}"),
         begun = begun => begun.expect("the program was started"),
