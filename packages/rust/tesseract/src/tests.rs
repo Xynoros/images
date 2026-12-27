@@ -293,8 +293,10 @@ async fn a_program_that_does_not_say_its_version_or_where_its_data_is_fails() {
 async fn a_run_that_ends_badly_ends_itself_alone() {
     let stand_in = StandIn::new("ends-badly").await;
     // One script, written before any run begins: its first argument is what it does.
-    let mut tesseract = program(stand_in.installed("eval \"$1\""));
-    tesseract.limits.time = Duration::from_secs(2);
+    let tesseract = program(stand_in.installed("eval \"$1\""));
+    // The others have their whole time, so that none ends for it on a slow machine.
+    let mut hurried = tesseract.clone();
+    hurried.limits.time = Duration::from_secs(2);
     let itself = std::process::id();
     let does = async |what: &str| printed(&tesseract, &[what], b"an image".to_vec()).await;
     let doubled = "x=0123456789abcdef; x=$x$x$x$x; x=$x$x$x$x; x=$x$x$x$x; x=$x$x$x$x";
@@ -302,7 +304,7 @@ async fn a_run_that_ends_badly_ends_itself_alone() {
     let (beside, crashed, endless, hungry, loud) = tokio::join!(
         does("echo beside; exec sleep 1"),
         does("kill -SEGV $$"),
-        does("while :; do :; done"),
+        printed(&hurried, &["while :; do :; done"], b"an image".to_vec()),
         does("x=0123456789abcdef; while :; do x=$x$x; done"),
         does(&prints),
     );
