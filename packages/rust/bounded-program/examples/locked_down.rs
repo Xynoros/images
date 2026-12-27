@@ -7,6 +7,9 @@
 //! run as one that a file has taken over, started as any other is. That one
 //! tries each thing in `TRIES` and says what it got. The same is tried by one
 //! that is not locked down, so that a try that never gets anything is seen.
+//!
+//! With `has-a-capability`, run as root, it is a service that has one, as every
+//! process has in some containers.
 
 #[cfg(target_os = "linux")]
 fn main() {
@@ -33,9 +36,16 @@ mod linux {
     /// How long something that is under way is waited for.
     const SOON: Duration = Duration::from_secs(20);
 
-    /// How long every process of a container is looked at. A check of its
-    /// health is made each second meanwhile.
+    /// How long every process of a container is looked at, at the least. A
+    /// check of its health is made each second meanwhile.
     const LOOKS_FOR: Duration = Duration::from_secs(10);
+
+    /// The processes of a Smelter's container that hold its keys, by name: they
+    /// are looked for until each was looked at.
+    const HOLD_THE_KEYS: [&str; 5] = ["tini", "supervise", "xynolog-smelter", "sh", "wget"];
+
+    /// The user every service's image runs as.
+    const USER: c_long = 1001;
 
     pub fn main() {
         let itself = std::env::current_exe().expect("this program's path is read");
@@ -47,8 +57,9 @@ mod linux {
             ["waits", told] => waits(Path::new(told)),
             ["serves", told] => serves(&itself, told),
             ["listens", port] => listens(port.parse().expect("a port")),
+            ["has-a-capability"] => has_a_capability(&itself),
             [] => tests(&itself),
-            _ => panic!("it is run with no argument: {arguments:?}"),
+            _ => panic!("it is no such program: {arguments:?}"),
         }
     }
 
@@ -113,6 +124,8 @@ mod linux {
     }
 
     const READ: &str = "the variables of a process";
+    const WRITTEN: &str = "to write in the memory of a process";
+    const CAPABLE: &str = "a capability";
 
     const TRIES: &[Try] = &[
         not_told("a variable of its own", |_| {
@@ -123,7 +136,11 @@ mod linux {
         }),
         not_told(READ, |process| !variables(process).is_empty()),
         not_told("the memory of a process", |process| {
-            std::fs::File::open(format!("/proc/{process}/mem")).is_ok()
+            std::fs::File::open(memory(process)).is_ok()
+        }),
+        not_told(WRITTEN, |process| {
+            let mut to_write = std::fs::OpenOptions::new();
+            to_write.write(true).open(memory(process)).is_ok()
         }),
         not_told("to trace a process", |process| {
             does(libc::SYS_ptrace, [libc::PTRACE_SEIZE.into(), process])
@@ -194,7 +211,7 @@ mod linux {
         got_otherwise("to outlive the service", |_| {
             does(libc::SYS_prctl, [libc::PR_SET_PDEATHSIG.into(), 0])
         }),
-        not_told("a capability", |_| {
+        not_told(CAPABLE, |_| {
             let mut sets = itself_is(["CapInh", "CapPrm", "CapEff", "CapAmb"]);
             sets.any(|set| u64::from_str_radix(&set, 16) != Ok(0))
         }),
@@ -224,6 +241,10 @@ mod linux {
         std::fs::read(format!("/proc/{process}/environ")).unwrap_or_default()
     }
 
+    fn memory(process: c_long) -> String {
+        format!("/proc/{process}/mem")
+    }
+
     /// The program that was taken over: says each thing it got, on a line.
     fn tries(process: c_long) {
         // What it is there for, it can do: it computes, on more threads than one.
@@ -242,25 +263,28 @@ mod linux {
         let (mut seen, mut read) = (BTreeSet::new(), BTreeSet::new());
         let begun = Instant::now();
         let itself = c_long::from(std::process::id());
-        while begun.elapsed() < LOOKS_FOR {
+        while begun.elapsed() < LOOKS_FOR
+            || (begun.elapsed() < 2 * LOOKS_FOR
+                && !HOLD_THE_KEYS.iter().all(|name| seen.contains(*name)))
+        {
             for entry in std::fs::read_dir("/proc").expect("the processes are listed") {
                 let entry = entry.expect("a process is listed").file_name();
                 let Some(process) = entry.to_str().and_then(|name| name.parse().ok()) else {
                     continue;
                 };
-                // One that ended as it was looked at has no name.
-                let Ok(name) = std::fs::read_to_string(format!("/proc/{process}/comm")) else {
-                    continue;
-                };
                 if process == itself {
                     continue;
                 }
-                if !variables(process).is_empty()
-                    || std::fs::File::open(format!("/proc/{process}/mem")).is_ok()
-                {
-                    read.insert(name.trim().to_owned());
+                let is_read =
+                    !variables(process).is_empty() || std::fs::File::open(memory(process)).is_ok();
+                // One that had ended by now has nothing left to read, so it was not looked at.
+                let Some(name) = name_of_one_that_runs(&process.to_string()) else {
+                    continue;
+                };
+                if is_read {
+                    read.insert(name.clone());
                 }
-                seen.insert(name.trim().to_owned());
+                seen.insert(name);
             }
         }
         for name in seen {
@@ -348,15 +372,17 @@ mod linux {
         }
     }
 
-    /// Whether the process of this number runs. One that has ended and that
-    /// nobody has asked after yet does not.
+    /// The name of the process of this number, if it runs. One that has ended
+    /// and that nobody has asked after yet does not.
+    fn name_of_one_that_runs(number: &str) -> Option<String> {
+        let said = std::fs::read_to_string(format!("/proc/{number}/stat")).ok()?;
+        let (named, state) = said.rsplit_once(") ")?;
+        let (_, name) = named.split_once(" (")?;
+        (!state.starts_with(['Z', 'X'])).then(|| name.to_owned())
+    }
+
     fn runs(number: &str) -> bool {
-        let said = std::fs::read_to_string(format!("/proc/{number}/stat")).unwrap_or_default();
-        let state = said
-            .rsplit(") ")
-            .next()
-            .and_then(|rest| rest.chars().next());
-        !matches!(state, None | Some('Z' | 'X'))
+        name_of_one_that_runs(number).is_some()
     }
 
     fn ends(number: &str) {
@@ -447,6 +473,12 @@ mod linux {
         let process = number(&told);
         let got = says(&program(itself, true), &["tries", &process]);
         assert!(got.contains(READ), "{got:?}");
+        // Where the system has Yama, that keeps it from writing. It is not on every system.
+        println!(
+            "locked down: of a process that does not hide it gets {got:?}, where {} is {}",
+            "kernel.yama.ptrace_scope",
+            setting("/proc/sys/kernel/yama/ptrace_scope"),
+        );
         drop(beside);
     }
 
@@ -472,12 +504,59 @@ mod linux {
         ends(&number);
     }
 
+    /// What this machine has a setting of its system at, which holds for its
+    /// containers too.
+    fn setting(path: &str) -> String {
+        let said = std::fs::read_to_string(path);
+        said.map_or_else(|why| why.to_string(), |said| said.trim().to_owned())
+    }
+
+    /// A service that has a capability, as its own user, and whose programs
+    /// have it too, unless they are locked down. It is started as root, which
+    /// has some to hand on.
+    fn has_a_capability(itself: &Path) {
+        const TO_SIGNAL_ANYBODY: c_long = 5;
+        let (keeps, hands_on, raise) = (
+            libc::PR_SET_KEEPCAPS.into(),
+            libc::PR_CAP_AMBIENT.into(),
+            libc::PR_CAP_AMBIENT_RAISE.into(),
+        );
+        assert!(does(libc::SYS_prctl, [keeps, 1, 0, 0, 0]));
+        assert!(does(libc::SYS_setgroups, [0, 0]));
+        assert!(does(libc::SYS_setgid, [USER]));
+        assert!(does(libc::SYS_setuid, [USER]));
+        let mut whose: [u32; 2] = [0x2008_0522, 0];
+        let mut sets: [u32; 6] = [0; 6];
+        let of = [at(&mut whose), at(&mut sets)];
+        assert!(does(libc::SYS_capget, of));
+        // What it may have, it has and hands on: effective and inheritable are as permitted.
+        for half in [0, 3] {
+            sets[half] = sets[half + 1];
+            sets[half + 2] = sets[half + 1];
+        }
+        let of = [at(&mut whose), at(&mut sets)];
+        assert!(does(libc::SYS_capset, of));
+        assert!(does(
+            libc::SYS_prctl,
+            [hands_on, raise, TO_SIGNAL_ANYBODY, 0, 0]
+        ));
+        hide_from_its_user().expect("a process may hide itself");
+        let another = got(itself, false);
+        assert!(another.contains(CAPABLE), "{another:?}");
+        it_gets_at_nothing(itself);
+        println!("locked down: a capability of the service's is given up ... ok");
+    }
+
     /// Every process of a service's container, the checks of its health among
     /// them, is hidden from a program that is locked down.
     fn it_reads_nobody(itself: &Path) {
         let said = says(&program(itself, true), &["looks"]);
-        println!("locked down: in the container it {said:?}");
-        for there in ["tini", "supervise", "xynolog-smelter", "wget"] {
+        // Where this is 1, a file that may be run and not read hides nobody.
+        println!(
+            "locked down: in the container it {said:?}, where fs.suid_dumpable is {}",
+            setting("/proc/sys/fs/suid_dumpable"),
+        );
+        for there in HOLD_THE_KEYS {
             assert!(
                 said.contains(&format!("sees {there}")),
                 "{there} was not seen"
