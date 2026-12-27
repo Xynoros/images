@@ -3393,6 +3393,7 @@ dependencies = [
  "uuid",
  "xynolog",
  "xynolog-logging",
+ "xynolog-protocol-data",
 ]
 
 [[package]]

@@ -70,9 +70,9 @@ impl AskedQueue {
 }
 
 impl JobQueue for AskedQueue {
-    async fn create_job(&self, job: JobPending) -> Result<(), QueueError> {
+    async fn create_job(&self, job: JobPending) -> Result<bool, QueueError> {
         self.note(format!("create for {}", job.params.resource_id));
-        Ok(())
+        Ok(self.job(&job.metadata.id)?.is_none())
     }
 
     async fn get_job(&self, id: &JobId) -> Result<Option<Job>, QueueError> {

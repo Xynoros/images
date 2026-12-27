@@ -1,4 +1,4 @@
-//! The ten channels the dispatcher answers (JOBS.md § Channels): each frame
+//! The eleven channels the dispatcher answers (JOBS.md § Channels): each frame
 //! decoded as its channel's command, acted on through the queue, and answered
 //! with the replies it owes — the operation's result or failure, carrying the
 //! request's correlation id, for a claim the dispatcher's own record of it,
@@ -6,18 +6,18 @@
 //! each is handled as it comes, and the queue's atomic transitions settle any
 //! race between two.
 
-use crate::admission::{Refusal, Vocabulary, admit};
+use crate::admission::{Refusal, Vocabulary, admit, admit_asked};
 use crate::conclusion;
 use crate::queue::{CancelRequest, Checkpoint, Claim, FailOutcome, JobQueue, QueueError};
-use crate::record::{as_answered, params_of, place_of};
+use crate::record::{as_answered, params_of, place_of, yields_of};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 use xynolog::bus::heard;
 use xynolog::channels::{
-    Channel, JobAnnounce, JobAssign, JobCancel, JobCancelRequested, JobCheckpoint, JobClaim,
-    JobComplete, JobConclude, JobCreate, JobFail, JobListRequested, JobReportProgress,
+    Channel, JobAnnounce, JobAsk, JobAssign, JobCancel, JobCancelRequested, JobCheckpoint,
+    JobClaim, JobComplete, JobConclude, JobCreate, JobFail, JobListRequested, JobReportProgress,
     JobStatusRequested, Request, Response,
 };
 use xynolog::roles::XYNOLOG_WORKER_ROLE;
@@ -33,16 +33,17 @@ use xynolog::types::{
     JobAnnouncement, JobAssignCommand, JobCancelCommand, JobCancelRequest, JobCancelResult,
     JobCheckpointCommand, JobClaimCommand, JobClaimedResult, JobCompleteCommand, JobConclusion,
     JobCreatedResult, JobCreatedResultResponse, JobFailCommand, JobId, JobListRequest,
-    JobListResponse, JobListResult, JobPosition, JobProgress, JobReportProgressCommand, JobResult,
-    JobStatusRequest, JobStatusResult, JobStoredProgress, JobStoredResult, MarkJobResult,
-    YieldJobResult,
+    JobListResponse, JobListResult, JobPending, JobPosition, JobProgress, JobReportProgressCommand,
+    JobResult, JobStatusRequest, JobStatusResult, JobStoredProgress, JobStoredResult,
+    MarkJobResult, YieldJobResult,
 };
 
 /// The channels the dispatcher subscribes to and answers. Each is named, here
 /// and in `handle`, by its type, which exists only for a channel the bus
 /// registry declares.
-pub const COMMANDS: [&str; 10] = [
+pub const COMMANDS: [&str; 11] = [
     JobCreate::NAME,
+    JobAsk::NAME,
     JobClaim::NAME,
     JobComplete::NAME,
     JobFail::NAME,
@@ -201,6 +202,7 @@ impl<Q: JobQueue, V: Vocabulary> Handlers<Q, V> {
         let payload = Value::Object(payload);
         match channel {
             JobCreate::NAME => self.create(payload, correlation_id).await,
+            JobAsk::NAME => self.ask(payload, correlation_id).await,
             JobClaim::NAME => self.claim(payload, correlation_id).await,
             JobComplete::NAME => self.signal(payload, channel, |c| self.complete(c)).await,
             JobFail::NAME => self.signal(payload, channel, |c| self.fail(c)).await,
@@ -238,42 +240,75 @@ impl<Q: JobQueue, V: Vocabulary> Handlers<Q, V> {
         Vec::new()
     }
 
+    /// Create a job for whoever sent the command.
     async fn create(&self, payload: Value, correlation_id: Option<String>) -> Vec<Reply> {
-        let refused = |refusal: Refusal| {
-            xynolog_logging::error(
-                "job:create failed",
-                fields(json!({ "correlationId": correlation_id, "error": refusal.message })),
-            );
-            vec![Reply {
-                channel: <<JobCreate as Request>::Failure as Channel>::NAME,
-                payload: failure(refusal.message, refusal.code),
-                correlation_id: correlation_id.clone(),
-                job_id: None,
-            }]
-        };
-        let job = match admit(payload, self.reads.as_ref()).await {
-            Ok(job) => job,
-            Err(refusal) => return refused(refusal),
-        };
-        let id = job.metadata.id.clone();
-        let job_type = job.metadata.r#type;
-        if let Err(error) = self.queue.create_job(job).await {
-            return refused(Refusal::new(error.0));
-        }
-        xynolog_logging::info(
-            "Job created via bus",
-            fields(
-                json!({ "jobId": id, "jobType": job_type.as_str(), "correlationId": correlation_id }),
-            ),
-        );
-        vec![Reply {
-            channel: <<JobCreate as Request>::Result as Channel>::NAME,
-            payload: object(&JobCreatedResult {
-                response: JobCreatedResultResponse { job_id: id.clone() },
+        let job = admit(payload, self.reads.as_ref()).await;
+        let created = match job {
+            Ok(job) => self.stored(job).await.and_then(|(id, is_new)| {
+                is_new.then_some(id).ok_or_else(|| {
+                    Refusal::new("the id made for the job is one the queue has a job under")
+                })
             }),
-            correlation_id,
-            job_id: Some(id),
-        }]
+            Err(refusal) => Err(refusal),
+        };
+        vec![Self::admitted::<JobCreate>(created, correlation_id)]
+    }
+
+    /// Create a job a rule asks for, unless the queue has it.
+    async fn ask(&self, payload: Value, correlation_id: Option<String>) -> Vec<Reply> {
+        let job = admit_asked(payload, self.reads.as_ref()).await;
+        let had = match job {
+            Ok(job) => self.stored(job).await.map(|(id, _)| id),
+            Err(refusal) => Err(refusal),
+        };
+        vec![Self::admitted::<JobAsk>(had, correlation_id)]
+    }
+
+    /// Have the queue hold the job: its id, and whether it is new.
+    async fn stored(&self, job: JobPending) -> Result<(JobId, bool), Refusal> {
+        let id = job.metadata.id.clone();
+        let (job_type, rule) = (job.metadata.r#type, job.metadata.rule);
+        let is_new = self
+            .queue
+            .create_job(job)
+            .await
+            .map_err(|error| Refusal::new(error.0))?;
+        if is_new {
+            xynolog_logging::info(
+                "Job created via bus",
+                fields(json!({ "jobId": id, "jobType": job_type.as_str(), "rule": rule })),
+            );
+        }
+        Ok((id, is_new))
+    }
+
+    /// The answer to `C`, which asked for a job: its id, or the refusal.
+    fn admitted<C: Channel + Request>(
+        done: Result<JobId, Refusal>,
+        correlation_id: Option<String>,
+    ) -> Reply {
+        match done {
+            Ok(id) => Reply {
+                channel: <C::Result as Channel>::NAME,
+                payload: object(&JobCreatedResult {
+                    response: JobCreatedResultResponse { job_id: id.clone() },
+                }),
+                correlation_id,
+                job_id: Some(id),
+            },
+            Err(refusal) => {
+                xynolog_logging::error(
+                    &format!("{} failed", C::NAME),
+                    fields(json!({ "correlationId": correlation_id, "error": refusal.message })),
+                );
+                Reply {
+                    channel: <C::Failure as Channel>::NAME,
+                    payload: failure(refusal.message, refusal.code),
+                    correlation_id,
+                    job_id: None,
+                }
+            }
+        }
     }
 
     async fn claim(&self, payload: Value, correlation_id: Option<String>) -> Vec<Reply> {
@@ -321,9 +356,11 @@ impl<Q: JobQueue, V: Vocabulary> Handlers<Q, V> {
             _user_id: None,
             job_id: job.metadata.id.clone(),
             job_type: job.metadata.r#type,
+            yields: yields_of(&job.params),
             resource_id: job.params.resource_id.clone(),
             holder,
             requester: job.metadata.user_id.clone(),
+            rule: job.metadata.rule,
         };
         let job_id = Some(job.metadata.id.clone());
         vec![
@@ -712,6 +749,7 @@ fn concluded(command: JobCompleteCommand) -> (JobId, &'static str, JobStoredResu
             done.job_type.as_str(),
             stored(done.result.map(|result| match result {
                 YieldJobResult::YieldJobDone(made) => made.into(),
+                YieldJobResult::AnchoredTextJobDone(made) => made.into(),
                 YieldJobResult::JobDeclined(declined) => declined.into(),
             })),
         ),

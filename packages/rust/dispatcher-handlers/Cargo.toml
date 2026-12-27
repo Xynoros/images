@@ -17,4 +17,5 @@ uuid = { workspace = true, features = ["v4"] }
 [dev-dependencies]
 # `as_id`, for a fixture's ids.
 xynolog = { workspace = true, features = ["testing"] }
+xynolog-protocol-data.workspace = true
 tokio = { workspace = true, features = ["rt", "macros"] }
