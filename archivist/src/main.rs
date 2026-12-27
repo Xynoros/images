@@ -46,11 +46,17 @@ use xynolog_http_service::{IssuerVerifier, KeyTimings};
 use xynolog_http_transport::agent::AgentToken;
 use xynolog_http_transport::service_account::{Credential, SecretCredential, ServiceToken};
 use xynolog_http_transport::transport::{HttpTransport, HttpTransportConfig};
-use xynolog_observability::telemetry;
+use xynolog_observability::{alloc, telemetry};
 use xynolog_service_account::service_account;
 
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
+/// How long memory that was let go is kept, in case as much is needed again soon.
+/// A request about a resource with a long history lets go of hundreds of MB. Kept
+/// for seconds, what a few such requests let go adds up to more than there may be.
+/// Kept for no time at all, every read is slower.
+const MEMORY_KEPT_FOR: Duration = Duration::from_millis(100);
 
 const DOCUMENT: Document = Document {
     service: "archivist",
@@ -76,6 +82,8 @@ fn main() {
 }
 
 fn boot() -> Result<(), String> {
+    alloc::give_back_after(MEMORY_KEPT_FOR)
+        .map_err(|e| format!("cannot say how long memory is kept: {e}"))?;
     let path =
         config::path_from_args(std::env::args().skip(1), &DOCUMENT).map_err(|e| e.to_string())?;
     let document: ArchivistConfig = config::read(&path, &DOCUMENT).map_err(|e| e.to_string())?;

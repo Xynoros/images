@@ -16,7 +16,7 @@ installs an OpenTelemetry of its own instead:
 | Module | What it holds |
 |---|---|
 | `telemetry` | Spans and metrics over OTLP/HTTP, configured from the environment the process reads itself, under a resource naming the service, its version and the knowledge base it serves (`xynolog.kb`, its DID), and registered as the process's OpenTelemetry: what `xynolog-telemetry`'s spans, the transport's among them, report to. With it, the count of the emits a gateway accepted (`xynolog.bus.emit`); the meter a service makes its own instruments on; the readings a process takes of itself (start time, restarts under a supervisor, runtime lag, memory) and of a fatal panic; and the memory resident now (`resident_bytes`), which a service may write beside a line of its log. It gives the bus log its trace (`xynolog::bus_log`). |
-| `alloc` | The allocator's own count of memory in use. |
+| `alloc` | The allocator: its own count of memory in use, and how soon it gives back what is not. |
 
 It is separate from `xynolog-telemetry` so that a client links no exporter
 and no OpenTelemetry SDK, which CI holds of the transport.
