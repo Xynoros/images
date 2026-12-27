@@ -65,6 +65,7 @@ const KEY_TIMINGS: KeyTimings = KeyTimings {
 };
 
 fn main() {
+    xynolog_observability::alloc::give_back_at_once();
     let _ = rustls::crypto::ring::default_provider().install_default();
     std::process::exit(match boot() {
         Ok(()) => 0,
