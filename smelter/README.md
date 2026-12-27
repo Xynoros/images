@@ -188,10 +188,12 @@ takes out the images its pages paint: the build
 [`packages/rust/pdfium/pdfium.json`](../packages/rust/pdfium/pdfium.json) pins, for each
 architecture, unpacked whole at `/opt/pdfium`, and loaded by `xynolog-pdfium`. The `tesseract`
 program, with its English data, reads those images: a page with no text of its own is read from
-its pixels. Neither reaches the network. The Smelter runs both, and links neither: `xynolog-pdfium`
+its pixels. Neither can reach the network. The Smelter runs both, and links neither: `xynolog-pdfium`
 once for each question about a document, and `tesseract` once for each image. A page, or an image,
 has 120 seconds and 1.5 GB of memory: one that has the program crash, or use more than that, ends
-that run and nothing of the Smelter.
+that run and nothing of the Smelter. One that takes the program over gets at none of the Smelter's
+keys: [`xynolog-bounded-program`](../packages/rust/bounded-program/README.md) says how, and
+`make test-locked-down` tries it in the image.
 The stamp every anchored-text entry is written under names both engines' versions and not the
 Smelter's, so an entry derived by other engines is derived again, and a release of the Smelter
 alone derives nothing again.

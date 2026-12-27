@@ -26,7 +26,7 @@ pub type Held = Result<Vec<Job>, &'static str>;
 
 /// A queue that records what it was asked. It answers with what a transition
 /// makes of the job it holds, and goes on holding the job as it was.
-struct AskedQueue {
+pub struct AskedQueue {
     held: Held,
     asked: Mutex<Vec<String>>,
 }
@@ -159,7 +159,7 @@ impl JobQueue for AskedQueue {
 }
 
 /// A knowledge base with no vocabulary; none of these jobs reads it.
-struct NoVocabulary;
+pub struct NoVocabulary;
 
 impl Vocabulary for NoVocabulary {
     async fn entity_types(&self) -> Result<Vec<String>, Refusal> {
@@ -171,29 +171,38 @@ impl Vocabulary for NoVocabulary {
     }
 }
 
-/// What the handlers answer to `payload` on `channel` over a queue holding
-/// `held`, and what they asked that queue.
-pub async fn handled(held: Held, channel: &str, payload: Value) -> (Vec<Reply>, Vec<String>) {
+/// A frame of `payload` on `channel`, as the bus delivers a request.
+pub fn frame(channel: &str, correlation_id: &str, payload: Value) -> Frame {
+    let Value::Object(payload) = payload else {
+        panic!("a payload is an object");
+    };
+    Frame {
+        bus_frame: BusFrame {
+            channel: channel.to_owned(),
+            correlation_id: Some(correlation_id.to_owned()),
+            payload,
+            scope: None,
+        },
+        trace: None,
+        stream_id: None,
+    }
+}
+
+/// The handlers over a queue holding `held`, and that queue.
+pub fn over(held: Held) -> (Handlers<AskedQueue, NoVocabulary>, Arc<AskedQueue>) {
     let queue = Arc::new(AskedQueue {
         held,
         asked: Mutex::new(Vec::new()),
     });
     let handlers = Handlers::new(queue.clone(), Arc::new(NoVocabulary), LARGEST_MESSAGE);
-    let Value::Object(payload) = payload else {
-        panic!("a payload is an object");
-    };
-    let replies = handlers
-        .handle(Frame {
-            bus_frame: BusFrame {
-                channel: channel.to_owned(),
-                correlation_id: Some("c1".to_owned()),
-                payload,
-                scope: None,
-            },
-            trace: None,
-            stream_id: None,
-        })
-        .await;
+    (handlers, queue)
+}
+
+/// What the handlers answer to `payload` on `channel` over a queue holding
+/// `held`, and what they asked that queue.
+pub async fn handled(held: Held, channel: &str, payload: Value) -> (Vec<Reply>, Vec<String>) {
+    let (handlers, queue) = over(held);
+    let replies = handlers.handle(frame(channel, "c1", payload)).await;
     let asked = queue.asked.lock().unwrap().clone();
     (replies, asked)
 }

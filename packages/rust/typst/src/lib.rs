@@ -149,6 +149,7 @@ impl TypstCompiler {
                     memory: LARGEST_MEMORY,
                     output: LARGEST_PDF,
                 },
+                locked_down: false,
                 turns,
             },
         }

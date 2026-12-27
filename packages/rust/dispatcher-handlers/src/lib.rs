@@ -11,6 +11,8 @@ pub mod checkpoint;
 pub mod clock;
 pub mod conclusion;
 pub mod handlers;
+pub mod on_the_bus;
 pub mod queue;
 pub mod record;
 pub mod transitions;
+pub mod vocabulary;

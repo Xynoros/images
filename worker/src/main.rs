@@ -102,6 +102,7 @@ struct Started {
 }
 
 fn main() {
+    xynolog_bounded_program::hide_from_its_user().expect("a process may hide itself");
     let _ = rustls::crypto::ring::default_provider().install_default();
     std::process::exit(match boot() {
         Ok(status) => status,

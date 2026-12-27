@@ -7,8 +7,8 @@ use tokio::process::Child;
 /// The processes of one run, which the system knows by the program's own
 /// number. All that are left are ended when this is dropped.
 ///
-/// A process can leave its group, and is then none of these: what keeps one
-/// that was taken over from doing so is not here.
+/// A process can leave its group, and is then none of these. A program that is
+/// locked down starts none, and cannot leave.
 pub(crate) struct Group(libc::pid_t);
 
 impl Group {

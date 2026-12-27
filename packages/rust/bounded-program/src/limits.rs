@@ -8,14 +8,12 @@
 #![allow(unsafe_code)]
 
 use std::io::{Error, Result};
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 
 use crate::Limits;
 
-/// Has `command`'s process held to `limits` before its program begins, and
-/// marked as the first the system ends where it runs out of memory all the
-/// same: it would end the largest otherwise, which is the service. How long it
-/// runs is not among them: whoever waits for it sees to that.
+/// Has `command`'s process held to `limits` before its program begins. How long
+/// it runs is not among them: whoever waits for it sees to that.
 pub(crate) fn on(command: &mut Command, limits: &Limits) {
     let ceilings = [
         (libc::RLIMIT_AS, limits.memory),
@@ -38,39 +36,33 @@ pub(crate) fn on(command: &mut Command, limits: &Limits) {
                 };
                 done(libc::setrlimit(what, &limit))?;
             }
-            #[cfg(target_os = "linux")]
-            first_to_go()?;
             Ok(())
         });
     }
 }
 
-/// Marks this process, and what it becomes and starts, as the first to end
-/// for want of memory. Any process may mark itself so.
-///
-/// # Safety
-///
-/// It asks for no memory and takes no lock, so it is one to call between a
-/// process's start and its program's.
-#[cfg(target_os = "linux")]
-unsafe fn first_to_go() -> Result<()> {
-    const MOST: &[u8] = b"1000";
-    // SAFETY: the path ends in a NUL, what is written is as long as it is said to be, and the file is this function's.
-    unsafe {
-        let mark = libc::open(
-            c"/proc/self/oom_score_adj".as_ptr(),
-            libc::O_WRONLY | libc::O_CLOEXEC,
-        );
-        done(mark)?;
-        let written = libc::write(mark, MOST.as_ptr().cast(), MOST.len());
-        let marked = if written == -1 {
-            Err(Error::last_os_error())
-        } else {
-            Ok(())
-        };
-        libc::close(mark);
-        marked
+/// Marks `program`, and what it starts from then on, as the first that the
+/// system ends where memory runs out all the same: it would end the largest
+/// otherwise, which is the service. The service does it, and once the program
+/// has begun: until then the process is a copy of the service's, and one of a
+/// service that is hidden from its own user may not mark itself.
+pub(crate) fn first_to_go(program: &Child) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        let number = program.id().expect("nothing has waited for it");
+        let its = |file| format!("/proc/{number}/{file}");
+        // The system says that a program has begun a moment before the process is no longer hidden as the service is. Whoever
+        // opens the map of its memory is kept waiting until then.
+        drop(std::fs::File::open(its("maps")));
+        let marked = std::fs::write(its("oom_score_adj"), "1000");
+        // One that is ending has given its memory up. It has nothing left to mark, and is no longer its user's.
+        if marked.is_err() && !std::fs::read_to_string(its("statm"))?.starts_with("0 ") {
+            return marked;
+        }
     }
+    #[cfg(not(target_os = "linux"))]
+    let _ = program;
+    Ok(())
 }
 
 /// What a call of the system answered, as an error where it is one.

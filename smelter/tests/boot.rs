@@ -317,6 +317,24 @@ async fn where_the_knowledge_base_says_it_is_another_it_refuses_naming_both_and_
     );
 }
 
+/// It is started with its secret, and it runs programs that open what somebody
+/// else made, as its own user.
+#[tokio::test]
+async fn it_is_hidden_from_its_own_user() {
+    let (issuer, port) = listening().await;
+    let realm = format!("http://127.0.0.1:{port}/realms/xynolog");
+    let running = started_on("hidden", &with("identity", json!({"issuer": realm})))
+        .spawn()
+        .expect("it is started");
+
+    let _unanswered = dialled(&issuer).await;
+    let pid = running.id().expect("it is running");
+    let refused = std::fs::read(format!("/proc/{pid}/environ")).expect_err("it is hidden");
+    assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
+    tell_to_stop(pid).await;
+    exited(running.wait_with_output()).await;
+}
+
 #[tokio::test]
 async fn told_to_stop_while_it_signs_in_it_exits_0() {
     let (issuer, port) = listening().await;
