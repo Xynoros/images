@@ -13,7 +13,7 @@
 //! API's empty answer to whatever it is asked.
 
 use serde_json::{Value, json};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, TcpListener};
 use std::path::PathBuf;
 use std::process::Output;
 use std::time::Duration;
@@ -34,8 +34,9 @@ use xynolog::types::{
 };
 use xynolog_service::knowledge_base::confirming_channels;
 use xynolog_service::testing::process::{
-    self, exited, held_port, said, service, tell_to_stop, while_it_runs,
+    self, NO_THREADS, exited, healthy, held_port, said, service, tell_to_stop, while_it_runs,
 };
+use xynolog_service::testing::silent::Silent;
 use xynolog_service::testing::stand_in::{KnowledgeBase, StoodIn, Store};
 use xynolog_weaver_follow::weaver::channels;
 
@@ -51,47 +52,6 @@ const NAMED: &str = "example.github.io:example-kb";
 
 /// How long a Weaver that is getting somewhere is waited for.
 const GETS_THERE_WITHIN: Duration = Duration::from_secs(20);
-
-/// A port that is listened on and never answers: whatever dials it is seen
-/// to have, and waits.
-struct Silent(TcpListener);
-
-impl Silent {
-    fn new() -> Silent {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port is taken");
-        listener
-            .set_nonblocking(true)
-            .expect("it is asked without waiting");
-        Silent(listener)
-    }
-
-    fn port(&self) -> u16 {
-        self.0.local_addr().expect("the port taken").port()
-    }
-
-    /// Whoever dialled it and is not taken yet.
-    fn dialled(&self) -> Option<TcpStream> {
-        match self.0.accept() {
-            Ok((connection, _)) => Some(connection),
-            Err(nobody) if nobody.kind() == std::io::ErrorKind::WouldBlock => None,
-            Err(failure) => panic!("whether it was dialled is not known: {failure}"),
-        }
-    }
-
-    /// The first connection to it, once there is one.
-    async fn once_dialled(&self) -> TcpStream {
-        tokio::time::timeout(GETS_THERE_WITHIN, async {
-            loop {
-                if let Some(connection) = self.dialled() {
-                    return connection;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("it is dialled within the time given")
-    }
-}
 
 fn neo4j(uri: &str) -> Value {
     json!({"type": "neo4j", "uri": uri, "username": "neo4j", "passwordEnv": "NEO4J_PASSWORD", "database": "neo4j"})
@@ -375,6 +335,17 @@ async fn started_with_everything_it_signs_in_before_it_dials_anything_else_and_i
 }
 
 #[tokio::test]
+async fn how_many_threads_it_runs_is_no_variable_s_to_say() {
+    let (issuer, elsewhere) = (Silent::new(), Silent::new());
+    let mut running = started_on("threads", &signing_in_at(&issuer, &elsewhere))
+        .env(NO_THREADS.0, NO_THREADS.1)
+        .spawn()
+        .expect("it is started");
+
+    while_it_runs(&mut running, GETS_THERE_WITHIN, issuer.once_dialled()).await;
+}
+
+#[tokio::test]
 async fn a_graph_database_that_takes_no_password_is_asked_for_none() {
     let (issuer, elsewhere) = (Silent::new(), Silent::new());
     let path = written(
@@ -563,28 +534,18 @@ async fn told_to_stop_while_it_connects_to_its_graph_it_exits_0() {
 /// What the Weaver `running` answers at `port` for its health, once its
 /// reconcile has ended.
 async fn health_once_reconciled(running: &mut Child, port: u16) -> WeaverHealth {
-    // The client takes the process's provider, though nothing here is asked over TLS.
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    while_it_runs(running, GETS_THERE_WITHIN, async {
-        loop {
-            // Nothing answers there until it follows the record.
-            if let Ok(answer) = reqwest::get(format!("http://127.0.0.1:{port}/health")).await {
-                assert_eq!(answer.status(), 200);
-                let answered = answer.bytes().await.expect("a body");
-                let health: WeaverHealth =
-                    read_as(serde_json::from_slice(&answered).expect("a body of JSON"))
-                        .unwrap_or_else(|fault| panic!("no health reply: {fault}"));
-                if matches!(
-                    health.reconcile.phase,
-                    WeaverHealthReconcilePhase::Done | WeaverHealthReconcilePhase::Failed
-                ) {
-                    return health;
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
+    let read = |health: &Value| {
+        read_as::<WeaverHealth>(health.clone())
+            .unwrap_or_else(|fault| panic!("no health reply: {fault}"))
+    };
+    let reconciled = |health: &Value| {
+        matches!(
+            read(health).reconcile.phase,
+            WeaverHealthReconcilePhase::Done | WeaverHealthReconcilePhase::Failed
+        )
+    };
+    let asking = healthy(port, "/health", reconciled);
+    read(&while_it_runs(running, GETS_THERE_WITHIN, asking).await)
 }
 
 #[tokio::test]

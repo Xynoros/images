@@ -16,5 +16,5 @@
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 fn main() {
-    std::process::exit(xynolog_gateway::app::main());
+    xynolog_service::program::exit_with(xynolog_gateway::app::boot);
 }

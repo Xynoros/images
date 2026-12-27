@@ -20,12 +20,10 @@
 
 use serde_json::json;
 use std::env::{self, VarError};
-use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
-use xynolog::bus::Bus;
 use xynolog::errors::TransportError;
 use xynolog::identity::kb_did;
 use xynolog::service_texts::{
@@ -33,7 +31,6 @@ use xynolog::service_texts::{
     librarian_messages_boot_graph_in_memory, librarian_messages_boot_provider_unmade,
     librarian_messages_boot_secret_unset, librarian_messages_boot_service_account_unset,
     librarian_messages_boot_settle_too_long, librarian_messages_boot_vectors_in_memory,
-    service_environment_boot_refusals_line, worker_messages_boot_cannot_listen,
 };
 use xynolog::timing::{ClientTiming, HELD_JOB_STALL, TransportTiming};
 use xynolog::transport::{ContentTransport, Transport};
@@ -54,11 +51,11 @@ use xynolog_librarian_answers::librarian::{Librarian, Parts, channels};
 use xynolog_librarian_answers::progress::{SmeltProgress, WeaveProgress};
 use xynolog_librarian_answers::reads::AnchoredText;
 use xynolog_librarian_answers::schemas::both_hold_to_a_schema;
-use xynolog_observability::telemetry;
 use xynolog_service::archivist::Archivist;
-use xynolog_service::connect::connected;
-use xynolog_service::health::{Serving, bind_health};
-use xynolog_service::knowledge_base::{confirmed, confirming_channels, log_confirmed};
+use xynolog_service::connect::{connected, graph_connected};
+use xynolog_service::health::{Serving, serve_health};
+use xynolog_service::knowledge_base::{confirmed_at_the_gateway, log_confirmed};
+use xynolog_service::program;
 use xynolog_service::stopping::told_to_stop;
 use xynolog_service::stream;
 use xynolog_vectors_drivers::factory::{
@@ -101,14 +98,7 @@ impl AnchoredText for AtTheGateway {
 }
 
 fn main() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    std::process::exit(match boot() {
-        Ok(()) => 0,
-        Err(refusal) => {
-            eprintln!("{}", service_environment_boot_refusals_line(&refusal));
-            1
-        }
-    });
+    program::exit_with(boot);
 }
 
 /// What a variable is set to: nothing is not a value.
@@ -240,23 +230,11 @@ fn started() -> Result<Started, String> {
     })
 }
 
-fn boot() -> Result<(), String> {
+fn boot() -> Result<i32, String> {
     let started = started()?;
     xynolog_logging::initialize(started.document.log_level, started.document.log_format);
     let kb = kb_did(&started.document.kb.domain).map_err(|e| e.to_string())?;
-    telemetry::initialize(
-        DOCUMENT.service,
-        xynolog_core::spec::version(),
-        Some(kb.as_str()),
-    )?;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("cannot start the runtime: {e}"))?;
-    let outcome = runtime.block_on(serve(started, kb));
-    runtime.shutdown_timeout(Duration::from_secs(1));
-    telemetry::shutdown(Duration::from_secs(2));
-    outcome
+    program::run(DOCUMENT.service, Some(&kb), serve(started, kb.clone())).map(|()| 0)
 }
 
 fn shutting_down() {
@@ -267,8 +245,6 @@ fn shutting_down() {
 /// process is told to stop.
 async fn serve(started: Started, kb: KbDid) -> Result<(), String> {
     let stopping = told_to_stop().map_err(|e| e.to_string())?;
-    telemetry::register_supervisor_restarts();
-    telemetry::sample_lag();
 
     let Started {
         document,
@@ -288,9 +264,7 @@ async fn serve(started: Started, kb: KbDid) -> Result<(), String> {
     };
     held?;
 
-    let http = reqwest::Client::builder()
-        .build()
-        .map_err(|e| format!("cannot build the HTTP client: {e}"))?;
+    let http = program::http_client()?;
     let timing = TransportTiming::default();
     let client_timing = ClientTiming::default();
 
@@ -318,29 +292,18 @@ async fn serve(started: Started, kb: KbDid) -> Result<(), String> {
     xynolog_logging::info("Agent ready", json!({ "did": agent.did().to_string() }));
 
     // Neither store is reached before the knowledge base says it is the one the document names.
-    let asking = stream::naming(confirming_channels(), &agent, &http, &timing);
-    let bus = Bus::new(asking.clone() as Arc<dyn Transport>, client_timing);
-    let answered = stopping
-        .run_until_cancelled(confirmed(&bus, &document.kb.domain, &stopping))
-        .await;
-    asking.close().await;
-    let Some(true) = answered.transpose().map_err(|e| e.to_string())? else {
+    let domain = &document.kb.domain;
+    let asking = confirmed_at_the_gateway(&agent, &http, &timing, client_timing, domain, &stopping);
+    if !asking.await.map_err(|e| e.to_string())? {
         shutting_down();
         return Ok(());
-    };
-    log_confirmed(&document.kb.domain, agent.did().as_ref());
+    }
+    log_confirmed(domain, agent.did().as_ref());
 
-    let Some(reached) = stopping
-        .run_until_cancelled(connected("graph database", graph.connect()))
-        .await
-    else {
+    if !graph_connected(graph.connect(), graph_kind, &stopping).await? {
         shutting_down();
         return Ok(());
-    };
-    reached
-        .map_err(|e| e.to_string())?
-        .map_err(|e| format!("cannot connect to the graph database: {e}"))?;
-    xynolog_logging::info("Graph database ready", json!({ "type": graph_kind }));
+    }
 
     let reaching = create_vector_reader(&document.vectors, &kb, Some(&token));
     let Some(reached) = stopping
@@ -427,14 +390,7 @@ fn answering_for_health(
             LibrarianHealthActorsItem::Gatherer,
         ];
         let stream = *stream.borrow();
-        let health = LibrarianHealth::new(kb.clone(), actors, stream, last.stores(), last.models());
-        serde_json::to_value(health).expect("a health reply is written")
+        LibrarianHealth::new(kb.clone(), actors, stream, last.stores(), last.models())
     };
-    let cannot_listen =
-        |e: io::Error| worker_messages_boot_cannot_listen(&port.to_string(), &e.to_string());
-    let serving = bind_health(port, health)
-        .and_then(|bound| bound.serve())
-        .map_err(cannot_listen)?;
-    xynolog_logging::info("Health endpoint ready", json!({ "port": port }));
-    Ok(serving)
+    serve_health(port, health)
 }

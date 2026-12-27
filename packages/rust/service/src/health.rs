@@ -9,6 +9,7 @@
 //! It is HTTP/1.1 as far as that one answer needs. A request is read as far
 //! as the end of its head, answered, and its connection closed.
 
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -17,6 +18,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket};
 use tokio::task::JoinHandle;
+use xynolog::service_texts::worker_messages_boot_cannot_listen;
 
 /// What the endpoint answers with, asked afresh for each request.
 type Health = Arc<dyn Fn() -> Value + Send + Sync>;
@@ -65,6 +67,21 @@ pub fn bind_health(
         port,
         health: Arc::new(health),
     })
+}
+
+/// Answer each request at `port` from `health` from now until closed, having
+/// said so in the log; or refuse to start, where the port cannot be had.
+pub fn serve_health<H: Serialize>(
+    port: u16,
+    health: impl Fn() -> H + Send + Sync + 'static,
+) -> Result<Serving, String> {
+    let serving = bind_health(port, move || {
+        serde_json::to_value(health()).expect("a health reply is written")
+    })
+    .and_then(Bound::serve)
+    .map_err(|e| worker_messages_boot_cannot_listen(&port.to_string(), &e.to_string()))?;
+    xynolog_logging::info("Health endpoint ready", json!({ "port": port }));
+    Ok(serving)
 }
 
 impl Bound {

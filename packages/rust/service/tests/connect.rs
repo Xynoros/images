@@ -1,10 +1,12 @@
 //! What a service connects to as it starts: what answers within the minute
-//! is answered, what does not is refused by name and given up.
+//! is answered, what does not is refused by name and given up. The graph
+//! database is given up as soon as the service is told to stop, too.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use xynolog_service::connect::connected;
+use tokio_util::sync::CancellationToken;
+use xynolog_service::connect::{connected, graph_connected};
 
 #[path = "support/pass_time.rs"]
 mod pass_time;
@@ -62,5 +64,48 @@ async fn what_does_not_answer_within_the_minute_is_refused_by_name_and_given_up(
         "The graph database did not answer within 60 seconds"
     );
     // What was waited for was dropped where it waited: nothing of it is left running.
+    assert_eq!(*given_up.lock().expect("given up"), ["dropped"]);
+}
+
+/// What waiting on `connecting`, as a service waits on its graph database,
+/// answers where nothing stops it.
+async fn waited_on(
+    connecting: impl Future<Output = Result<(), &'static str>>,
+) -> Result<bool, String> {
+    graph_connected(connecting, "neo4j", &CancellationToken::new()).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_graph_database_that_connects_is_connected_and_one_that_does_not_is_refused_with_why() {
+    assert_eq!(waited_on(async { Ok(()) }).await, Ok(true));
+    assert_eq!(
+        waited_on(async { Err("its password is another") }).await,
+        Err("cannot connect to the graph database: its password is another".to_owned())
+    );
+    assert_eq!(
+        waited_on(std::future::pending()).await,
+        Err("The graph database did not answer within 60 seconds".to_owned())
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn told_to_stop_while_its_graph_database_connects_a_service_gives_it_up() {
+    let given_up = Arc::new(Mutex::new(Vec::new()));
+    let connecting = {
+        let given_up = GivenUp(given_up.clone());
+        async move {
+            let _given_up = given_up;
+            std::future::pending::<Result<(), &'static str>>().await
+        }
+    };
+    let stopping = CancellationToken::new();
+    let waited = tokio::spawn({
+        let stopping = stopping.clone();
+        async move { graph_connected(connecting, "neo4j", &stopping).await }
+    });
+    turns().await;
+    assert!(!waited.is_finished());
+    stopping.cancel();
+    assert_eq!(waited.await.expect("the wait ends"), Ok(false));
     assert_eq!(*given_up.lock().expect("given up"), ["dropped"]);
 }

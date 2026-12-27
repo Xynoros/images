@@ -19,30 +19,23 @@
 #![forbid(unsafe_code)]
 
 use serde_json::json;
-use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
-use tokio_util::sync::CancellationToken;
-use xynolog::bus::Bus;
 use xynolog::identity::kb_did;
-use xynolog::service_texts::{
-    service_environment_boot_refusals_line, worker_messages_boot_cannot_listen,
-};
 use xynolog::timing::{ClientTiming, TransportTiming};
 use xynolog::transport::Transport;
-use xynolog::types::{GraphConfig, WeaverConfig, WeaverHealth};
+use xynolog::types::{GraphConfig, WeaverConfig};
 use xynolog_core::config::{self, Document};
 use xynolog_graph::store::GraphReader;
 use xynolog_graph_drivers::factory::{GraphStoreDriver, create_graph_database};
 use xynolog_http_transport::agent::AgentToken;
 use xynolog_http_transport::service_account::{Credential, SecretCredential, ServiceToken};
-use xynolog_observability::telemetry;
 use xynolog_service::archivist::Archivist;
-use xynolog_service::connect::connected;
+use xynolog_service::connect::graph_connected;
 use xynolog_service::follower::Cursors;
-use xynolog_service::health::bind_health;
-use xynolog_service::knowledge_base::{confirmed, confirming_channels, log_confirmed};
+use xynolog_service::health::serve_health;
+use xynolog_service::knowledge_base::{confirmed_at_the_gateway, log_confirmed};
+use xynolog_service::program;
 use xynolog_service::stopping::told_to_stop;
 use xynolog_service::stream;
 use xynolog_service_account::service_account;
@@ -69,14 +62,7 @@ struct Started {
 }
 
 fn main() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    std::process::exit(match boot() {
-        Ok(()) => 0,
-        Err(refusal) => {
-            eprintln!("{}", service_environment_boot_refusals_line(&refusal));
-            1
-        }
-    });
+    program::exit_with(boot);
 }
 
 /// Read what the Weaver is started with, in the order its refusals are
@@ -111,23 +97,11 @@ fn started() -> Result<Started, String> {
     })
 }
 
-fn boot() -> Result<(), String> {
+fn boot() -> Result<i32, String> {
     let started = started()?;
     xynolog_logging::initialize(started.document.log_level, started.document.log_format);
     let kb = kb_did(&started.document.kb.domain).map_err(|e| e.to_string())?;
-    telemetry::initialize(
-        DOCUMENT.service,
-        xynolog_core::spec::version(),
-        Some(kb.as_str()),
-    )?;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("cannot start the runtime: {e}"))?;
-    let outcome = runtime.block_on(serve(started));
-    runtime.shutdown_timeout(Duration::from_secs(1));
-    telemetry::shutdown(Duration::from_secs(2));
-    outcome
+    program::run(DOCUMENT.service, Some(&kb), serve(started)).map(|()| 0)
 }
 
 fn shutting_down() {
@@ -138,8 +112,6 @@ fn shutting_down() {
 /// is told to stop.
 async fn serve(started: Started) -> Result<(), String> {
     let stopping = told_to_stop().map_err(|e| e.to_string())?;
-    telemetry::register_supervisor_restarts();
-    telemetry::sample_lag();
 
     let Started {
         document,
@@ -148,9 +120,7 @@ async fn serve(started: Started) -> Result<(), String> {
         graph_kind,
     } = started;
     let kb = kb_did(&document.kb.domain).map_err(|e| e.to_string())?;
-    let http = reqwest::Client::builder()
-        .build()
-        .map_err(|e| format!("cannot build the HTTP client: {e}"))?;
+    let http = program::http_client()?;
     let timing = TransportTiming::default();
     let client_timing = ClientTiming::default();
 
@@ -178,29 +148,18 @@ async fn serve(started: Started) -> Result<(), String> {
     xynolog_logging::info("Agent ready", json!({ "did": agent.did().to_string() }));
 
     // The graph is not reached before the knowledge base says it is the one the document names.
-    let asking = stream::naming(confirming_channels(), &agent, &http, &timing);
-    let bus = Bus::new(asking.clone() as Arc<dyn Transport>, client_timing);
-    let answered = stopping
-        .run_until_cancelled(confirmed(&bus, &document.kb.domain, &stopping))
-        .await;
-    asking.close().await;
-    let Some(true) = answered.transpose().map_err(|e| e.to_string())? else {
+    let domain = &document.kb.domain;
+    let asking = confirmed_at_the_gateway(&agent, &http, &timing, client_timing, domain, &stopping);
+    if !asking.await.map_err(|e| e.to_string())? {
         shutting_down();
         return Ok(());
-    };
-    log_confirmed(&document.kb.domain, agent.did().as_ref());
+    }
+    log_confirmed(domain, agent.did().as_ref());
 
-    let Some(reached) = stopping
-        .run_until_cancelled(connected("graph database", graph.connect()))
-        .await
-    else {
+    if !graph_connected(graph.connect(), graph_kind, &stopping).await? {
         shutting_down();
         return Ok(());
-    };
-    reached
-        .map_err(|e| e.to_string())?
-        .map_err(|e| format!("cannot connect to the graph database: {e}"))?;
-    xynolog_logging::info("Graph database ready", json!({ "type": graph_kind }));
+    }
 
     let graph = Arc::new(graph);
     let following = stream::naming(channels(), &agent, &http, &timing);
@@ -213,7 +172,15 @@ async fn serve(started: Started) -> Result<(), String> {
     });
     xynolog_logging::info("Following the record", json!({}));
 
-    let served = serve_health(document.port, weaver.health(kb), &stopping).await;
+    let served = match serve_health(document.port, weaver.health(kb)) {
+        Ok(serving) => {
+            stopping.cancelled().await;
+            shutting_down();
+            serving.close().await;
+            Ok(())
+        }
+        Err(refusal) => Err(refusal),
+    };
     weaver.close().await;
     following.close().await;
     let let_go = graph
@@ -221,26 +188,4 @@ async fn serve(started: Started) -> Result<(), String> {
         .await
         .map_err(|e| format!("cannot disconnect from the graph database: {e}"));
     served.and(let_go)
-}
-
-/// Answer for the Weaver's health at `port` until the process is told to
-/// stop.
-async fn serve_health(
-    port: u16,
-    health: impl Fn() -> WeaverHealth + Send + Sync + 'static,
-    stopping: &CancellationToken,
-) -> Result<(), String> {
-    let cannot_listen =
-        |e: io::Error| worker_messages_boot_cannot_listen(&port.to_string(), &e.to_string());
-    let serving = bind_health(port, move || {
-        serde_json::to_value(health()).expect("a health reply is written")
-    })
-    .and_then(|bound| bound.serve())
-    .map_err(cannot_listen)?;
-    xynolog_logging::info("Health endpoint ready", json!({ "port": port }));
-
-    stopping.cancelled().await;
-    shutting_down();
-    serving.close().await;
-    Ok(())
 }
