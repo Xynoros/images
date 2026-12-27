@@ -26,6 +26,7 @@ def recalled(context: GatheredContext) -> set[ResourceId]:
     return set() if context.semantic_context is None else {match.resource_id for match in context.semantic_context.similar}
 
 
+@pytest.mark.model
 @pytest.mark.limit(180)
 async def test_a_gather_leaves_out_an_excluded_entity_type_and_a_resource_is_made_of_it(client: Client, other_client: Client) -> None:
     run = time.time_ns()

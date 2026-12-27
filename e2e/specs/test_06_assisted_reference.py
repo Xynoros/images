@@ -26,6 +26,7 @@ def ids(annotations: Sequence[Annotation]) -> list[str]:
     return sorted(annotation.id for annotation in annotations)
 
 
+@pytest.mark.model
 @pytest.mark.limit(120)
 async def test_references_of_the_entity_type_asked_for_are_stored_and_reach_an_open_query(client: Client, other_client: Client) -> None:
     resource_id = await upload_copy(client, PHOTOSYNTHESIS)

@@ -155,7 +155,8 @@ to answer in valid JSON, or too slow on the machine, fails them while every
 other test passes. `e2e/run.sh` runs them with the rest, and
 `e2e/run.sh -m model` runs them alone. `make e2e` leaves them out unless
 `E2E_ARGS` has a `-m` of its own: on a four-core runner with no GPU, neither
-`gemma3:270m` nor `gemma3:1b` answered them correctly within their timeouts.
+`gemma3:270m` nor `gemma3:1b` answered such tests correctly within their
+timeouts.
 
 ## Scope
 

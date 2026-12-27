@@ -29,6 +29,7 @@ QUOTED = "Calvin cycle"
 """What the reference quotes. The document has it once."""
 
 
+@pytest.mark.model
 @pytest.mark.limit(120)
 async def test_it_makes_a_resource_at_the_path_given_and_the_reference_links_to_it(client: Client, other_client: Client) -> None:
     # A reference that links to nothing yet.
