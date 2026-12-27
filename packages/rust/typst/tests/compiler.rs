@@ -14,6 +14,7 @@
 use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
+use xynolog::service_texts::worker_messages_said_compile_outgrew;
 use xynolog::text_offsets::Offsets;
 use xynolog_protocol_data::{WorkerCitationCasesFormat, worker_citation_cases};
 use xynolog_typst::{
@@ -85,6 +86,17 @@ async fn a_source_the_compiler_refuses_comes_back_with_where_it_is_wrong() {
     // What went wrong, and the file, the line and the column it went wrong at.
     assert!(said.contains("error: unclosed delimiter"), "{said}");
     assert!(said.contains("doc.typ:2:14"), "{said}");
+}
+
+/// The compiler itself says only that memory was refused it, which tells no
+/// writer of a source what to change.
+#[tokio::test]
+async fn a_source_that_takes_more_memory_than_a_compile_may_is_told_so() {
+    let refused =
+        compile("#let kept = ()\n#for n in range(64) { kept.push(\"a\" * 67108864) }\nTea is hot.")
+            .await
+            .expect_err("it takes 4 GiB");
+    assert_eq!(refused.0, worker_messages_said_compile_outgrew());
 }
 
 #[tokio::test]
