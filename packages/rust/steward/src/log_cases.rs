@@ -88,6 +88,25 @@ fn old_lines() -> Vec<Value> {
     ]
 }
 
+/// The job that `asked` asks for, which waits for somebody.
+fn waiting(asked: &Map<String, Value>) -> Value {
+    let job = &asked["job"];
+    json!({
+        "status": "pending",
+        "metadata": {
+            "id": asked["jobId"],
+            "type": job["jobType"],
+            "userId": asked["requester"],
+            "rule": asked["rule"],
+            "created": "2026-01-05T10:00:00.000Z",
+            "revision": 1,
+            "retryCount": 0,
+            "maxRetries": 1,
+        },
+        "params": { "resourceId": job["resourceId"], "yields": job["params"]["yields"] },
+    })
+}
+
 /// What a Steward did about a scan that has no text, and whose log holds
 /// `lines` after its first: the jobs it asked for, and how many resources it
 /// has found so.
@@ -123,7 +142,7 @@ async fn done_about(lines: Vec<Value>) -> (Vec<Value>, Vec<(Outcome, u64)>) {
                 };
                 json!({ "events": events, "total": events.len(), "resourceId": RESOURCE })
             }
-            JobAsk::NAME => json!({ "jobId": asked["jobId"], "created": true }),
+            JobAsk::NAME => waiting(asked),
             other => return Err(format!("nothing is asked on {other}")),
         }))
     };
