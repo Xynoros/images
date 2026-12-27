@@ -13,7 +13,7 @@ from xynolog.types import GatheredContext, GenerationJobParams
 
 from suite.documents import QUANTUM_COMPUTING, Document, upload_copy
 from suite.generated import assert_generated_at
-from suite.jobs import resource_made_by
+from suite.jobs import made
 from suite.sign_in import Client
 from suite.waiting import eventually
 
@@ -57,15 +57,15 @@ async def test_a_gather_leaves_out_an_excluded_entity_type_and_a_resource_is_mad
     assert context.semantic_context.excluded_entity_types == [EXCLUDED], "the context says what was left out of it"
 
     path = f"generated/e2e-16-{run}.md"
-    made = resource_made_by(
+    generated = made(
         await client.yield_.delegate(
             GenerationJobParams(yields="resource", context=context, title=f"e2e-spec-16-{run}", storage_uri=f"file://{path}")
         )
     )
-    await assert_generated_at(other_client, made.resource_id, path, "text/markdown")
+    await assert_generated_at(other_client, generated.resource_id, path, "text/markdown")
 
     # What the knowledge base records of where it came from: one link, from the source as a whole to what was made of it.
     (link,) = await other_client.browse.annotations(source).fresh()
     assert link.motivation == "linking"
     assert target_selector(link.target) is None
-    assert body_source(link.body) == made.resource_id
+    assert body_source(link.body) == generated.resource_id

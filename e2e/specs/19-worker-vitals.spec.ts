@@ -65,9 +65,9 @@ const WORKER_HEALTH_URL = (() => {
 
 type EngineHealth = components['schemas']['WorkerEngineHealth'];
 
-/** An engine, as a key: `<provider> <model>`, and `reader` for what reads files, which is none. */
+/** An engine, as a key: `<provider> <model>`, or what stands for one that reads files, which has none. */
 const engineKey = ({ engine }: EngineHealth): string =>
-  engine === undefined ? 'reader' : `${engine.provider} ${engine.model}`;
+  engine === undefined ? 'reads files' : `${engine.provider} ${engine.model}`;
 
 /** A vitals timestamp as epoch ms; the schema has already held it to `date-time`. */
 const epoch = (at: string | null): number | null =>

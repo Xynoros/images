@@ -1,7 +1,7 @@
 import { getBodySource } from '@xynolog/core';
 import { PHOTOSYNTHESIS, uploadCopy } from '../fixtures/documents';
 import { expectGeneratedAt } from '../fixtures/generated';
-import { resourceMadeBy } from '../fixtures/jobs';
+import { madeBy } from '../fixtures/jobs';
 import { test, expect } from '../fixtures/test';
 
 /**
@@ -66,7 +66,7 @@ test.describe('generate from unresolved reference', () => {
     );
     const runId = Date.now();
     const storagePath = `generated/e2e-09-${runId}.md`;
-    const made = resourceMadeBy(
+    const made = madeBy(
       await client.yield.delegate({
         yields: 'resource',
         context,

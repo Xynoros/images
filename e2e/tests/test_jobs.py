@@ -16,7 +16,7 @@ from xynolog.types import (
     YieldJobFilterParams,
 )
 
-from suite.jobs import JOBS, MODEL_JOBS, done, named, resource_made_by
+from suite.jobs import JOBS, READS_FILES, done, made, named
 
 
 def completed(result: JobResult | None, made: JobMade | None = None) -> JobComplete:
@@ -46,10 +46,10 @@ def completed(result: JobResult | None, made: JobMade | None = None) -> JobCompl
 
 def test_a_workers_filter_is_named_as_one_of_the_jobs() -> None:
     assert named(YieldJobFilter(job_type="yield", params=YieldJobFilterParams(yields="resource"))) == "yield.resource"
-    assert named(YieldJobFilter(job_type="yield", params=YieldJobFilterParams(yields="anchored-text"))) == "yield.anchored-text"
+    reads = YieldJobFilterParams(yields="anchored-text", media_type="application/pdf")
+    assert named(YieldJobFilter(job_type="yield", params=reads)) == READS_FILES
     assert named(MarkJobFilter(job_type="mark", params=MarkJobFilterParams(motivation="tagging"))) == "mark.tagging"
-    assert {"yield.resource", "mark.tagging"} < MODEL_JOBS
-    assert {"yield.anchored-text"} == JOBS - MODEL_JOBS
+    assert {"yield.resource", "mark.tagging"} < JOBS
 
 
 def test_a_job_that_did_its_work_gives_what_it_did() -> None:
@@ -63,10 +63,10 @@ def test_a_job_that_did_no_work_fails_the_test(result: JobDeclined | None) -> No
         done(completed(result))
 
 
-def test_a_job_gives_the_resource_the_record_says_it_made() -> None:
+def test_a_generation_gives_the_resource_the_record_says_it_made() -> None:
     did = MarkJobDone(found=3)
-    made = ResourceMade(resource_id=ResourceId("made"), resource_name="Summary")
-    assert resource_made_by(completed(did, made)) is made
+    resource = ResourceMade(resource_id=ResourceId("made"), resource_name="Summary")
+    assert made(completed(did, resource)) is resource
     for other in (None, AnnotationsMade(annotations=2)):
         with pytest.raises(pytest.fail.Exception, match="the job made no resource"):
-            resource_made_by(completed(did, other))
+            made(completed(did, other))

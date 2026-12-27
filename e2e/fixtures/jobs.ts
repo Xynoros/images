@@ -18,8 +18,8 @@ export function doneBy({ result }: JobComplete): JobResult {
   return result;
 }
 
-/** The resource a completed job made, as the record has it. */
-export function resourceMadeBy(job: JobComplete): ResourceMade {
+/** The resource a completed generation made, as the record has it. */
+export function madeBy(job: JobComplete): ResourceMade {
   doneBy(job);
   if (job.made === undefined || !('resourceName' in job.made)) {
     throw new Error(`the job made no resource: ${JSON.stringify(job.made)}`);

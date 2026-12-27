@@ -2,7 +2,7 @@ import { getBodySource, getTargetSelector } from '@xynolog/core';
 import type { GatheredContext } from '@xynolog/sdk';
 import { QUANTUM_COMPUTING, uploadCopy } from '../fixtures/documents';
 import { expectGeneratedAt } from '../fixtures/generated';
-import { resourceMadeBy } from '../fixtures/jobs';
+import { madeBy } from '../fixtures/jobs';
 import { test, expect } from '../fixtures/test';
 
 /**
@@ -71,7 +71,7 @@ test.describe('generate from resource', () => {
 
     // ── Generate from it ───────────────────────────────────────────────
     const storagePath = `generated/e2e-16-${runId}.md`;
-    const made = resourceMadeBy(
+    const made = madeBy(
       await client.yield.delegate({
         yields: 'resource',
         context,

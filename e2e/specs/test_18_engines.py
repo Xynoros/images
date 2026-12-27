@@ -26,7 +26,7 @@ from xynolog.transport import Frame
 from xynolog.types import AgentSoftware, Annotation, FrameRefusal, HighlightingJobParams
 
 from suite.documents import Document, upload_copy
-from suite.jobs import MODEL_JOBS, done, named
+from suite.jobs import JOBS, done, named
 from suite.sign_in import Client
 from suite.waiting import eventually
 
@@ -56,7 +56,7 @@ async def test_each_engine_is_listed_once_and_the_one_a_workers_work_names_is_am
     assert len(engines) == len(entries), "each engine is listed once"
 
     at_work = [worker for account in await client.job.workers() for worker in account.workers if worker.id is not None]
-    for job in MODEL_JOBS:
+    for job in JOBS:
         taking = [worker.engine for worker in at_work if worker.engine is not None and job in map(named, worker.accepts)]
         assert len(taking) == 1, f"{job} has one engine: {taking}"
         assert (taking[0].provider, taking[0].model) in engines, f"{job} is done with one of the knowledge base's engines"
