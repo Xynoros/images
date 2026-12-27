@@ -4,7 +4,7 @@
 
 use jiff::Timestamp;
 use std::collections::{BTreeMap, BTreeSet};
-use xynolog::types::{FailureClass, Job, JobId, JobResult, JobStoredResult, JobType, ResourceId};
+use xynolog::types::{FailureClass, Job, JobId, JobResult, JobType, ResourceId};
 
 /// How a job ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,16 +19,11 @@ pub enum End {
 }
 
 /// The content a job that completed is about, as its result names it.
-pub fn content_of(result: &JobStoredResult) -> Option<String> {
+pub fn content_of(result: &JobResult) -> Option<String> {
     match result {
-        JobStoredResult::JobResult(JobResult::AnchoredTextJobDone(done)) => {
-            done.content_checksum.clone()
-        }
-        JobStoredResult::JobResult(JobResult::JobDeclined(declined)) => {
-            declined.content_checksum.clone()
-        }
-        JobStoredResult::JobResult(JobResult::MarkJobDone(_) | JobResult::YieldJobDone(_))
-        | JobStoredResult::Empty(_) => None,
+        JobResult::AnchoredTextJobDone(done) => done.content_checksum.clone(),
+        JobResult::JobDeclined(declined) => declined.content_checksum.clone(),
+        JobResult::MarkJobDone(_) | JobResult::YieldJobDone(_) => None,
     }
 }
 
@@ -49,8 +44,10 @@ impl End {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
     Pending,
-    /// A worker has it, and may have been asked to stop.
+    /// Somebody has it, and may have been asked to stop.
     Running {
+        /// They took it by its id, and no worker of theirs claimed it.
+        by_hand: bool,
         stop_asked: bool,
     },
     Ended {
@@ -70,6 +67,8 @@ pub struct HeldJob {
     pub rule: Option<String>,
     /// Whether it annotates its resource.
     pub is_mark: bool,
+    /// Whether it is asked of somebody by name.
+    pub by_name: bool,
     pub state: State,
 }
 
@@ -81,16 +80,15 @@ impl HeldJob {
         let (metadata, params, state) = match job {
             Job::JobPending(job) => (&job.metadata, &job.params, Ok(State::Pending)),
             Job::JobRunning(job) => {
-                let stop_asked = job.cancel_requested_by.is_some();
-                (
-                    &job.metadata,
-                    &job.params,
-                    Ok(State::Running { stop_asked }),
-                )
+                let state = State::Running {
+                    by_hand: job.worker.is_none(),
+                    stop_asked: job.cancel_requested.is_some(),
+                };
+                (&job.metadata, &job.params, Ok(state))
             }
             Job::JobComplete(job) => {
                 let how = End::Completed {
-                    content_checksum: content_of(&job.result),
+                    content_checksum: job.result.as_ref().and_then(content_of),
                 };
                 (&job.metadata, &job.params, ended(&job.completed_at, how))
             }
@@ -109,6 +107,7 @@ impl HeldJob {
             resource_id: params.resource_id.clone(),
             rule: metadata.rule.map(|rule| rule.as_str().to_owned()),
             is_mark: metadata.r#type == JobType::Mark,
+            by_name: metadata.asked_of.is_some(),
             state: state?,
         })
     }
@@ -119,14 +118,39 @@ impl HeldJob {
         self.is_mark && self.rule.is_none() && self.state == State::Pending
     }
 
-    /// Whether it may still do what it is for: it is open as the queue takes
-    /// it (JOBS.md § What a claim passes over).
+    /// Whether a worker has it or is to, and may still do what it is for: it
+    /// is open as the queue takes it (JOBS.md § What a claim passes over).
     pub fn is_open(&self) -> bool {
-        matches!(
-            self.state,
-            State::Pending | State::Running { stop_asked: false }
-        )
+        let by_hand = matches!(self.state, State::Running { by_hand: true, .. });
+        self.is_going_on() && !by_hand && !self.by_name
     }
+
+    /// Whether it may still be done, by whoever has it or will.
+    pub fn is_going_on(&self) -> bool {
+        match self.state {
+            State::Pending => true,
+            State::Running { stop_asked, .. } => !stop_asked,
+            State::Ended { .. } => false,
+        }
+    }
+
+    /// Whether what waits for it `until` then waits still.
+    pub fn is_waited_for(&self, until: Until) -> bool {
+        match until {
+            Until::NotOpen => self.is_open(),
+            Until::Over => self.is_going_on(),
+        }
+    }
+}
+
+/// Until when a job is waited for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Until {
+    /// Until no worker has it or is to. What only a worker makes is waited for
+    /// so.
+    NotOpen,
+    /// Until it ends or is asked to stop, whoever has it.
+    Over,
 }
 
 /// How much a rule asks for at a look at everything.

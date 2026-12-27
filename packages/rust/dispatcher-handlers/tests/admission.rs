@@ -1,19 +1,31 @@
 //! Admission below the bus (protocol/contract/JOBS.md § `job:create`,
-//! § `job:queued`): what the dispatcher itself makes of a job description,
+//! § `job:ask`): what the dispatcher itself makes of a job description,
 //! whatever a gateway refused before it. A job's parameters are its
 //! motivation's and no others; the job is held with them as they came, and
-//! with what the dispatcher adds; and workers are woken for it with the
-//! description, without what was added and without the job's input.
+//! with what the dispatcher adds; what it is made from stands beside it; and
+//! its id comes from who asks, about what, under which key, which Protocol's
+//! `specs/src/jobs/id-cases.json` holds.
+
+mod support;
 
 use serde_json::{Value, json};
-use xynolog::job_filter::job_matches_filter;
+use std::path::Path;
+use std::time::Duration;
+use support::{ALICE, BOB, LARGEST_MESSAGE};
 use xynolog::service_texts::{
     dispatcher_messages_refusals_entity_type_not_registered,
+    dispatcher_messages_refusals_job_too_large,
     dispatcher_messages_refusals_tag_schema_not_registered,
     dispatcher_messages_refusals_yield_parameter,
 };
-use xynolog::types::{JobFilter, JobParams, JobPending, TagSchema};
-use xynolog_dispatcher_handlers::admission::{Refusal, Vocabulary, admit, admit_asked, wake_up};
+use xynolog::testing::as_id;
+use xynolog::types::{
+    Job, JobAppendCommand, JobAppendOkResponse, JobParams, JobPending, JobRecord, TagSchema,
+};
+use xynolog_dispatcher_handlers::admission::{admit, admit_asked, at_its_largest, job_id};
+use xynolog_dispatcher_handlers::archivist::{Archivist, Unrecorded};
+use xynolog_dispatcher_handlers::refusal::Refusal;
+use xynolog_protocol_data::jobs_id_cases;
 
 /// A knowledge base that registers two entity types and one tag schema.
 struct Registered;
@@ -27,7 +39,7 @@ fn irac() -> TagSchema {
     .expect("a tag schema")
 }
 
-impl Vocabulary for Registered {
+impl Archivist for Registered {
     async fn entity_types(&self) -> Result<Vec<String>, Refusal> {
         Ok(vec!["Person".to_owned(), "Place".to_owned()])
     }
@@ -35,12 +47,23 @@ impl Vocabulary for Registered {
     async fn tag_schemas(&self) -> Result<Vec<TagSchema>, Refusal> {
         Ok(vec![irac()])
     }
+
+    async fn append(
+        &self,
+        _: &JobAppendCommand,
+        _: Duration,
+    ) -> Result<JobAppendOkResponse, Unrecorded> {
+        panic!("a job that is asked for has no event of its own")
+    }
 }
 
-const ALICE: &str = "did:web:example.org:users:alice";
+/// Alice asks for `job`.
+fn create(job: Value) -> Value {
+    json!({ "key": "a-key", "job": job, "_userId": ALICE })
+}
 
 fn mark(params: Value) -> Value {
-    json!({ "jobType": "mark", "resourceId": "res-1", "params": params, "_userId": ALICE })
+    json!({ "jobType": "mark", "resourceId": "res-1", "params": params })
 }
 
 fn context() -> Value {
@@ -59,7 +82,7 @@ fn yielding(more: Value) -> Value {
     for (name, value) in more.as_object().expect("an object") {
         params[name] = value.clone();
     }
-    json!({ "jobType": "yield", "params": params, "_userId": ALICE })
+    json!({ "jobType": "yield", "params": params })
 }
 
 /// A job for the text of a PDF.
@@ -68,17 +91,28 @@ fn text(more: Value) -> Value {
     for (name, value) in more.as_object().expect("an object") {
         params[name] = value.clone();
     }
-    json!({ "jobType": "yield", "resourceId": "res-1", "params": params, "_userId": ALICE })
+    json!({ "jobType": "yield", "resourceId": "res-1", "params": params })
 }
 
-async fn admitted(payload: Value) -> JobPending {
-    admit(payload, &Registered)
+async fn recorded(job: Value) -> JobRecord {
+    admit(create(job), &Registered, LARGEST_MESSAGE)
         .await
         .expect("the job is admitted")
 }
 
-async fn refused(payload: Value) -> String {
-    admit(payload, &Registered)
+fn waiting(record: JobRecord) -> JobPending {
+    match record.job {
+        Job::JobPending(job) => job,
+        other => panic!("a job that is asked for waits, not {other:?}"),
+    }
+}
+
+async fn admitted(job: Value) -> JobPending {
+    waiting(recorded(job).await)
+}
+
+async fn refused(job: Value) -> String {
+    admit(create(job), &Registered, LARGEST_MESSAGE)
         .await
         .expect_err("the job is refused")
         .message
@@ -88,11 +122,6 @@ async fn refused(payload: Value) -> String {
 /// the ones its `job:create` gave it.
 fn as_sent(job: &JobPending) -> Value {
     Value::Object(job.params.rest.clone())
-}
-
-/// What workers are woken for `job` with.
-fn woken(job: &JobPending) -> Value {
-    json!(wake_up(&job.metadata, &job.params).expect("a wake-up"))
 }
 
 #[tokio::test]
@@ -105,10 +134,6 @@ async fn a_mark_job_is_held_with_its_parameters_as_they_came_and_its_resource() 
     assert_eq!(job.params.resource_id, "res-1");
     assert_eq!(as_sent(&job), params);
     assert_eq!(job.params.schema, None);
-    assert_eq!(
-        woken(&job)["params"],
-        json!({ "motivation": "assessing", "tone": "critical", "density": 3 })
-    );
 }
 
 #[tokio::test]
@@ -155,19 +180,13 @@ async fn a_mark_job_that_lacks_what_its_motivation_needs_or_states_none_is_refus
 }
 
 #[tokio::test]
-async fn a_tagging_job_is_held_with_its_schema_beside_its_schema_id_and_workers_are_woken_without_it()
- {
+async fn a_tagging_job_is_held_with_its_schema_beside_its_schema_id() {
     let params = json!({ "motivation": "tagging", "schemaId": "irac", "categories": ["Issue"] });
     let job = admitted(mark(params.clone())).await;
     assert_eq!(job.params.resource_id, "res-1");
     assert_eq!(job.params.schema, Some(irac()));
     // What the caller sent is held as it came, its `schemaId` with it.
     assert_eq!(as_sent(&job), params);
-
-    let woken = woken(&job);
-    assert_eq!(woken["params"], params);
-    assert_eq!(woken["resourceId"], "res-1");
-    assert_eq!(woken["jobType"], "mark");
 
     assert_eq!(
         refused(mark(
@@ -227,29 +246,25 @@ async fn a_linking_jobs_entity_types_are_the_knowledge_bases() {
 }
 
 #[tokio::test]
-async fn a_yield_job_is_about_its_contexts_focus_and_workers_are_woken_without_its_context() {
-    let job = admitted(yielding(
+async fn a_yield_job_is_about_its_contexts_focus_and_its_context_stands_beside_it() {
+    let record = recorded(yielding(
         json!({ "prompt": "in one page", "maxTokens": 800 }),
     ))
     .await;
+    assert_eq!(json!(record.context), context());
+    let job = waiting(record);
     assert_eq!(job.metadata.r#type.as_str(), "yield");
-    assert_eq!(job.metadata.max_retries, 0);
+    assert_eq!(job.metadata.max_retries, 1);
     assert_eq!(job.params.resource_id, "res-focus");
     assert_eq!(job.params.annotation_id, None);
     assert_eq!(job.params.schema, None);
-    assert_eq!(job.params.rest["context"], context());
-    assert_eq!(job.params.rest["maxTokens"], 800);
-
-    let woken = woken(&job);
     assert_eq!(
-        woken["params"],
+        as_sent(&job),
         json!({ "yields": "resource", "title": "Ouranos", "storageUri": "file://ouranos.md", "prompt": "in one page", "maxTokens": 800 })
     );
-    assert_eq!(woken["resourceId"], "res-focus");
 }
 
-/// The annotation is the reference the resource is made for. It is added, so
-/// workers are not woken with it.
+/// The annotation is the reference the resource is made for.
 #[tokio::test]
 async fn a_yield_job_whose_context_focuses_on_an_annotation_is_held_with_its_id() {
     let job = admitted(yielding(json!({ "context": {
@@ -269,7 +284,7 @@ async fn a_yield_job_whose_context_focuses_on_an_annotation_is_held_with_its_id(
     assert_eq!(job.params.resource_id, "res-focus");
     assert_eq!(json!(job.params)["annotationId"], "ann-1");
     assert_eq!(
-        woken(&job)["params"],
+        as_sent(&job),
         json!({ "yields": "resource", "title": "Ouranos", "storageUri": "file://ouranos.md" })
     );
 }
@@ -300,16 +315,19 @@ async fn a_parameter_a_job_for_a_resource_does_not_take_is_refused_by_name() {
     );
 }
 
+/// Of a text that was made before.
+const CHECKSUM: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+
 #[tokio::test]
 async fn a_job_for_a_text_is_about_the_resource_it_names_and_is_tried_again() {
-    let job = admitted(text(json!({ "replaces": "a checksum" }))).await;
+    let job = admitted(text(json!({ "replaces": CHECKSUM }))).await;
     assert_eq!(job.metadata.r#type.as_str(), "yield");
     assert_eq!(job.metadata.max_retries, 1);
     assert_eq!(job.metadata.rule, None);
     assert_eq!(job.params.resource_id, "res-1");
-    let sent = json!({ "yields": "anchored-text", "mediaType": "application/pdf", "replaces": "a checksum" });
+    let sent =
+        json!({ "yields": "anchored-text", "mediaType": "application/pdf", "replaces": CHECKSUM });
     assert_eq!(as_sent(&job), sent);
-    assert_eq!(woken(&job)["params"], sent);
 
     let mut of_none = text(json!({}));
     of_none
@@ -323,19 +341,19 @@ async fn a_job_for_a_text_is_about_the_resource_it_names_and_is_tried_again() {
 const RULES_JOB: &str = "job-0123456789abcdef0123456789abcdef";
 
 /// The Steward's command for `job`, which nobody is behind.
-fn ask(mut job: Value) -> Value {
-    job.as_object_mut().expect("an object").remove("_userId");
+fn ask(job: Value) -> Value {
     json!({
-        "_userId": "did:web:example.org:users:the-steward", "_roles": ["xynolog-service"],
+        "_userId": "did:web:example.org:users:the-steward",
         "jobId": RULES_JOB, "requester": ALICE, "rule": "resource-text", "job": job,
     })
 }
 
 #[tokio::test]
 async fn a_job_a_rule_asks_for_has_the_id_and_the_requester_the_ask_names_and_says_which_rule() {
-    let asked = admit_asked(ask(text(json!({}))), &Registered)
+    let asked = admit_asked(ask(text(json!({}))), &Registered, LARGEST_MESSAGE)
         .await
         .expect("the job is admitted");
+    let asked = waiting(asked);
     assert_eq!(asked.metadata.id, RULES_JOB);
     assert_eq!(asked.metadata.user_id, ALICE);
     assert_eq!(json!(asked.metadata)["rule"], "resource-text");
@@ -355,15 +373,19 @@ async fn an_ask_is_refused_as_the_same_create_would_be() {
         mark(json!({ "motivation": "linking", "entityTypes": ["Unicorn"] })),
         mark(json!({ "motivation": "tagging", "schemaId": "nope", "categories": ["Issue"] })),
     ] {
-        let refusal = admit_asked(ask(job.clone()), &Registered)
+        let refusal = admit_asked(ask(job.clone()), &Registered, LARGEST_MESSAGE)
             .await
             .expect_err("the job is refused");
         assert_eq!(refusal.message, refused(job).await);
     }
-    let message = admit_asked(json!({ "job": text(json!({})) }), &Registered)
-        .await
-        .expect_err("the ask is refused")
-        .message;
+    let message = admit_asked(
+        json!({ "job": text(json!({})) }),
+        &Registered,
+        LARGEST_MESSAGE,
+    )
+    .await
+    .expect_err("the ask is refused")
+    .message;
     assert!(
         message.starts_with("a job:ask that is not a JobAskCommand: "),
         "{message}"
@@ -372,41 +394,60 @@ async fn an_ask_is_refused_as_the_same_create_would_be() {
 
 #[tokio::test]
 async fn a_create_that_says_a_rule_asked_is_refused() {
-    let mut stated = text(json!({}));
+    let mut stated = create(text(json!({})));
     stated["rule"] = json!("resource-text");
-    let message = refused(stated).await;
+    let message = admit(stated, &Registered, LARGEST_MESSAGE)
+        .await
+        .expect_err("the job is refused")
+        .message;
     assert!(message.contains("unknown field `rule`"), "{message}");
 }
 
-/// A claim is matched against what workers are woken with, so a job is taken by the
-/// filter that names its type and, for a `mark` job, its motivation.
 #[tokio::test]
-async fn a_wake_up_is_what_a_claims_filters_are_matched_against() {
-    let filter = |stated: Value| -> JobFilter { serde_json::from_value(stated).expect("a filter") };
-    let tagging = filter(json!({ "jobType": "mark", "params": { "motivation": "tagging" } }));
-    let linking = filter(json!({ "jobType": "mark", "params": { "motivation": "linking" } }));
-    let yields = filter(json!({ "jobType": "yield", "params": { "yields": "resource" } }));
-    let reads = filter(
-        json!({ "jobType": "yield", "params": { "yields": "anchored-text", "mediaType": "application/pdf" } }),
+async fn a_job_says_whom_it_was_asked_of_by_name() {
+    let mut asking = create(text(json!({})));
+    asking["askedOf"] = json!(BOB);
+    let record = admit(asking, &Registered, LARGEST_MESSAGE).await;
+    let job = waiting(record.expect("the job is admitted"));
+    assert_eq!(job.metadata.asked_of, Some(as_id(BOB)));
+    assert_eq!(admitted(text(json!({}))).await.metadata.asked_of, None);
+}
+
+#[test]
+fn a_jobs_id_comes_from_who_asks_about_what_under_which_key() {
+    let table = jobs_id_cases(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../protocol"))
+        .expect("the table reads as its type");
+    assert!(!table.cases.is_empty(), "the table states no case");
+    for case in &table.cases {
+        assert_eq!(
+            job_id(
+                &as_id(&case.requester),
+                &as_id(&case.resource_id),
+                &case.key
+            ),
+            case.id.as_str(),
+            "{}",
+            case.why
+        );
+    }
+}
+
+/// Whoever holds a job is answered with all of it, however long it gets: one
+/// that a message could not carry by its end is not admitted.
+#[tokio::test]
+async fn a_job_that_could_outgrow_a_message_by_its_end_is_refused() {
+    let categories = |many: usize| {
+        let named: Vec<String> = (0..many).map(|n| format!("category-{n}")).collect();
+        mark(json!({ "motivation": "tagging", "schemaId": "irac", "categories": named }))
+    };
+    let record = recorded(categories(8)).await;
+    let largest = at_its_largest(&record);
+    assert!(at_its_largest(&recorded(categories(9)).await) > largest);
+    let within = |largest| admit(create(categories(8)), &Registered, largest);
+    // Two are admitted at different times, which are written as long.
+    within(largest).await.expect("it is carried");
+    assert_eq!(
+        within(largest - 1).await.expect_err("it is not").message,
+        dispatcher_messages_refusals_job_too_large()
     );
-
-    let tag = admitted(mark(
-        json!({ "motivation": "tagging", "schemaId": "irac", "categories": ["Issue"] }),
-    ))
-    .await;
-    let tag = wake_up(&tag.metadata, &tag.params).expect("a wake-up");
-    assert!(job_matches_filter(&tagging, &tag));
-    assert!(!job_matches_filter(&linking, &tag));
-    assert!(!job_matches_filter(&yields, &tag));
-
-    let made = admitted(yielding(json!({}))).await;
-    let made = wake_up(&made.metadata, &made.params).expect("a wake-up");
-    assert!(job_matches_filter(&yields, &made));
-    assert!(!job_matches_filter(&reads, &made));
-    assert!(!job_matches_filter(&tagging, &made));
-
-    let text = admitted(text(json!({}))).await;
-    let text = wake_up(&text.metadata, &text.params).expect("a wake-up");
-    assert!(job_matches_filter(&reads, &text));
-    assert!(!job_matches_filter(&yields, &text));
 }

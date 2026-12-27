@@ -19,7 +19,7 @@ use xynolog::types::{
     ResourceDescriptor, ResourceDescriptorRepresentations, ResourceId, StewardRulesRulesItem,
     StewardRulesRulesItemForWord as Person, StewardRulesRulesItemHoldsWord as HeldWord,
     StewardRulesRulesItemWhereItemWord as Word, StewardWords,
-    StewardWordsPredicatesItemOfItem as Kind, YieldJobCreateCommand,
+    StewardWordsPredicatesItemOfItem as Kind, YieldJobDescription,
 };
 
 /// What a resource's display holds now.
@@ -268,11 +268,11 @@ impl Rule {
 
 /// The job that gives `resource_id` the text of `content`, as a `job:create`
 /// for it would say it. None for a media type whose text is not derived.
-pub fn job_for(resource_id: &ResourceId, content: &Content) -> Option<YieldJobCreateCommand> {
+pub fn job_for(resource_id: &ResourceId, content: &Content) -> Option<YieldJobDescription> {
     let media_type: DerivedTextMediaType =
         serde_json::from_value(Value::String(content.media_type.clone())).ok()?;
-    Some(YieldJobCreateCommand {
+    Some(YieldJobDescription {
         resource_id: Some(resource_id.clone()),
-        ..YieldJobCreateCommand::new(AnchoredTextJobParams::new(media_type).into())
+        ..YieldJobDescription::new(AnchoredTextJobParams::new(media_type).into())
     })
 }

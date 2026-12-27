@@ -1,7 +1,7 @@
 //! What is done about what a resource lacks (STEWARD.md § What it does about
 //! what is lacking).
 
-use crate::jobs::{End, HeldJob, Jobs, State};
+use crate::jobs::{End, HeldJob, Jobs, State, Until};
 use crate::rules::{Content, Rule};
 use jiff::Timestamp;
 use xynolog::types::JobId;
@@ -9,8 +9,8 @@ use xynolog::types::JobId;
 /// What the Steward does about one thing that is lacking.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Does {
-    /// That job is open: it looks again once it is open no longer.
-    Waits(JobId),
+    /// That job is waited for, and it looks again then.
+    Waits { job: JobId, until: Until },
     /// It asks for that job, the rule's `number`th for the thing, and the one
     /// before it stands so.
     Asks {
@@ -35,9 +35,9 @@ pub struct Told {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum What {
-    /// A worker was given it.
+    /// Somebody has it.
     Assigned,
-    /// A try of it failed, and it was put back.
+    /// Nobody has it any more, and it is to be done still.
     PutBack,
     Ended {
         at: Timestamp,
@@ -55,7 +55,7 @@ pub enum Stands {
     Passing(Timestamp),
     /// It ended, and would end so again.
     Final,
-    /// A worker had it, and it was lost with the queue.
+    /// Somebody had it, and it was lost with the queue.
     Lost,
 }
 
@@ -74,9 +74,14 @@ impl Stands {
     /// How a job the queue has stands, for the content of `checksum`.
     pub fn held(job: &HeldJob, checksum: &str) -> Stands {
         match &job.state {
-            State::Pending | State::Running { stop_asked: false } => Stands::Open,
+            State::Pending
+            | State::Running {
+                stop_asked: false, ..
+            } => Stands::Open,
             // Somebody asked it to stop: it is as good as cancelled.
-            State::Running { stop_asked: true } => Stands::Final,
+            State::Running {
+                stop_asked: true, ..
+            } => Stands::Final,
             State::Ended { at, how } => Stands::ended(*at, how, checksum),
         }
     }
@@ -124,10 +129,13 @@ pub struct Made {
 
 impl Made {
     /// The wait for the job that made the resource, where the resource still
-    /// holds what it made and it is open: the same job makes the text too.
+    /// holds what it made and it is open: a worker makes the text too.
     pub fn waited_for(&self, content: &Content, jobs: &Jobs) -> Option<Does> {
         let is_open = jobs.get(&self.by).is_some_and(HeldJob::is_open);
-        (is_open && self.checksum == content.checksum).then(|| Does::Waits(self.by.clone()))
+        (is_open && self.checksum == content.checksum).then(|| Does::Waits {
+            job: self.by.clone(),
+            until: Until::NotOpen,
+        })
     }
 }
 
@@ -151,7 +159,12 @@ pub fn does<E>(
             None => {
                 return Ok(Does::Asks { id, number, before });
             }
-            Some(Stands::Open) => return Ok(Does::Waits(id)),
+            Some(Stands::Open) => {
+                return Ok(Does::Waits {
+                    job: id,
+                    until: Until::Over,
+                });
+            }
             Some(Stands::Final) => return Ok(Does::GivesUp(id)),
             Some(Stands::Passing(at)) => {
                 passing += 1;

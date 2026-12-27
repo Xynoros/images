@@ -21,9 +21,11 @@ fn held(number: usize, item: &Item) -> HeldJob {
         resource_id: as_id(&format!("res-{number}")),
         rule: item.rule.clone(),
         is_mark: false,
+        by_name: false,
         state: match item.status {
             Status::Pending => State::Pending,
             Status::Running => State::Running {
+                by_hand: false,
                 stop_asked: item.stop_asked.is_some(),
             },
             Status::Complete => ended(End::Completed {

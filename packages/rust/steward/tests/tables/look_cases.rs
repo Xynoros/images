@@ -13,7 +13,7 @@ use xynolog_protocol_data::{
     StewardLookCasesStatus as Status, steward_look_cases,
 };
 use xynolog_steward::job_id::job_id;
-use xynolog_steward::jobs::{End, HeldJob, Jobs, State};
+use xynolog_steward::jobs::{End, HeldJob, Jobs, State, Until};
 use xynolog_steward::look::{Does, Made, Stands, Told, What, does};
 use xynolog_steward::rules::{Content, Facts, Rule};
 
@@ -81,6 +81,7 @@ fn queue(case: &Case, named: &BTreeMap<String, JobId>) -> Jobs {
         let state = match item.status {
             Status::Pending => State::Pending,
             Status::Running => State::Running {
+                by_hand: item.by_hand.is_some(),
                 stop_asked: item.stop_asked.is_some(),
             },
             Status::Complete => ended(End::Completed {
@@ -95,6 +96,7 @@ fn queue(case: &Case, named: &BTreeMap<String, JobId>) -> Jobs {
             resource_id: resource_id(),
             rule: item.job.contains("rule-").then(|| case.rule.clone()),
             is_mark: false,
+            by_name: item.by_name.is_some(),
             state,
         });
     }
@@ -115,6 +117,7 @@ fn log(case: &Case, named: &BTreeMap<String, JobId>) -> Vec<Told> {
                 Event::JobCompleted => ended(End::Completed {
                     content_checksum: checksum(item.about),
                 }),
+                Event::JobReleased => What::PutBack,
                 Event::JobFailed if item.will_retry == Some(true) => What::PutBack,
                 Event::JobFailed => {
                     ended(End::Failed(item.failure_class.map(|c| class(c.as_str()))))
@@ -178,7 +181,14 @@ fn it_does_about_a_resources_text_what_the_table_says() {
         let named = named(&case.rule);
         let expected = match &case.does {
             Stated::Nothing(_) => None,
-            Stated::Waits(stated) => Some(Does::Waits(named[&stated.waits].clone())),
+            Stated::Waits(stated) => Some(Does::Waits {
+                job: named[&stated.waits].clone(),
+                until: if stated.waits.contains("rule-") {
+                    Until::Over
+                } else {
+                    Until::NotOpen
+                },
+            }),
             Stated::Asks(stated) => Some(Does::Asks {
                 id: named[&stated.asks].clone(),
                 number: stated.asks["rule-".len()..].parse().expect("its number"),

@@ -1,18 +1,15 @@
 //! What the dispatcher says on the bus, and how it answers what it hears
-//! there: each announcement and each notice its queue has it send, and the
-//! replies the handlers owe a command. One that the gateway does not take is
-//! logged, and what comes after it is sent. Each of the three runs until what
-//! it reads from has ended.
+//! there: each announcement its queue has it send, and the reply the handlers
+//! owe a request. One that the gateway does not take is logged, and what comes
+//! after it is sent. Both run until what they read from has ended.
 
-use crate::admission::Vocabulary;
+use crate::archivist::Archivist;
 use crate::handlers::{Handlers, Reply};
-use crate::queue::{Announcement, JobQueue, Notice};
+use crate::queue::{Announcement, JobQueue};
 use futures::StreamExt;
 use serde_json::json;
 use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedReceiver;
-use xynolog::bus::payload_of;
-use xynolog::channels::{Channel, JobQueued};
 use xynolog::transport::{Frames, Transport};
 use xynolog::types::{Envelope, JobId};
 
@@ -29,40 +26,12 @@ pub async fn announce_each(
     }
 }
 
-/// Send each of `notices`, one after another.
-pub async fn notify_each(transport: Arc<dyn Transport>, mut notices: UnboundedReceiver<Notice>) {
-    while let Some(notice) = notices.recv().await {
-        let event = match notice {
-            Notice::Queued(event) => event,
-            Notice::Concluded(conclusion) => {
-                send(transport.as_ref(), Reply::concluding(&conclusion)).await;
-                continue;
-            }
-        };
-        let sent = match payload_of(&event) {
-            Ok(payload) => {
-                let job_id = payload.get("jobId").cloned();
-                transport
-                    .emit(JobQueued::NAME, payload, Envelope::default())
-                    .await
-                    .map_err(|error| (job_id, error))
-            }
-            Err(error) => Err((None, error)),
-        };
-        if let Err((job_id, error)) = sent {
-            xynolog_logging::warn(
-                "job:queued not sent",
-                json!({ "component": "dispatcher", "jobId": job_id, "error": error.to_string() }),
-            );
-        }
-    }
-}
-
-/// Answer each frame of `commands` as it comes, on a task of its own.
-pub async fn answer_each<Q: JobQueue, V: Vocabulary>(
+/// Take each frame of `commands` as it comes, and answer it on a task of its
+/// own, so none waits for the gateway to have taken the answer before.
+pub async fn answer_each<Q: JobQueue, A: Archivist>(
     transport: Arc<dyn Transport>,
     commands: Vec<Frames>,
-    handlers: Arc<Handlers<Q, V>>,
+    handlers: Arc<Handlers<Q, A>>,
 ) {
     let mut frames = futures::stream::select_all(commands);
     while let Some(delivered) = frames.next().await {
@@ -83,13 +52,13 @@ pub async fn answer_each<Q: JobQueue, V: Vocabulary>(
                 continue;
             }
         };
-        let handlers = handlers.clone();
+        let trace = frame.trace.clone();
+        let owed = handlers.take_in(frame);
         let transport = transport.clone();
-        // In the trace the frame arrived in, so the replies are too.
+        // In the trace the frame arrived in, so the reply is too.
         tokio::spawn(async move {
-            let trace = frame.trace.clone();
             xynolog::trace::continuing(trace.as_ref(), async {
-                for reply in handlers.handle(frame).await {
+                if let Some(reply) = owed.await {
                     send(transport.as_ref(), reply).await;
                 }
             })
