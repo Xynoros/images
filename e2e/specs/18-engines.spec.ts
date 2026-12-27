@@ -40,9 +40,9 @@ const STAMP = `${Date.now().toString(36)}`;
  *    stated is the stated-vs-actual discrepancy this check exists to surface.
  *
  * Auth note: the e2e harness's only user is the seeded admin. The load-bearing
- * property is that the channel needs no ADMIN gate (the Browser's bus handlers
- * consult no roles — nothing admin-shaped exists on this path), so the admin
- * session exercises exactly what a non-admin one would. A true non-admin
+ * property is that the channel needs no ADMIN gate (the Archivist's bus
+ * handlers consult no roles — nothing admin-shaped exists on this path), so the
+ * admin session exercises exactly what a non-admin one would. A true non-admin
  * session becomes worth wiring when there is something admin-only to withhold.
  *
  * Self-seeding: creates its own resource for the delegated job. Slow: the
