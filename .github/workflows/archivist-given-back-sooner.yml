@@ -1,0 +1,127 @@
+# What it brings and costs that the Archivist gives memory back after 0.1
+# seconds. A measurement: it runs on this branch alone, holds nothing to a
+# bound, and is not to be merged.
+name: The Archivist's memory given back sooner, measured
+
+on:
+  push:
+    branches: [2026-12-26-memory_given_back_sooner_measured]
+
+permissions:
+  contents: read
+
+env:
+  MAIN: 6528a553
+  # It tells its allocator itself, from inside: 100 ms.
+  CHANGE: 1d95519c
+
+concurrency:
+  group: archivist-given-back-sooner
+  cancel-in-progress: true
+
+jobs:
+  sdk:
+    uses: xynolog/sdk/.github/workflows/upstream.yml@c16347b9ef52e3a5644f40ac190b0410aa38882e
+    with:
+      languages: rust
+      release: false
+
+  build:
+    needs: sdk
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          submodules: true
+          fetch-depth: 0
+      - uses: ./.github/actions/sign-in-to-ghcr
+      - uses: actions/download-artifact@v8
+        with:
+          name: sdk-artifacts
+          path: ${{ runner.temp }}/sdk-artifacts
+      - name: Build the Archivist
+        env:
+          SDK_ARTIFACTS: ${{ runner.temp }}/sdk-artifacts
+        run: start-time/build.sh "$RUNNER_TEMP/built" "main=$MAIN" "change=$CHANGE"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: archivist-given-back-sooner
+          path: ${{ runner.temp }}/built
+          retention-days: 5
+
+  measure:
+    name: ${{ matrix.name }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        # outside-N is main, with its allocator told from outside to give back after N ms.
+        include:
+          - name: starts on long histories, given 2 GB
+            builds: main outside-100 change
+            asks: memory.py --log 5x50000 --log 10x50000 --runs 8 --limit 2g
+          - name: starts on long histories, memory enough
+            builds: main outside-100 change
+            asks: memory.py --log 5x50000 --log 10x50000 --runs 5
+          - name: starts on 50,000 short histories, memory
+            builds: main change
+            asks: memory.py --log 50000x5 --runs 6
+          - name: starts on 50,000 short histories, time
+            builds: main change
+            asks: measure.py --starts-alone --log 50000x5 --states settled,cold,copied --runs 6 --out results.json
+          - name: what requests and uploads cost
+            builds: main outside-100 change
+            asks: cost.py --runs 6
+          - name: one request after the other, no pause, given 2 GB
+            builds: outside-100 change
+            asks: killed.py --runs 8 --gap 0
+          - name: one request after the other, a pause of 0.2 s, given 2 GB
+            builds: main outside-100 change
+            asks: killed.py --runs 8 --gap 0.2
+          - name: reads at once, given 2 GB
+            builds: main outside-0 change
+            asks: together.py --limit 2g --asked reads
+          - name: mixed requests at once, given 2 GB
+            builds: main outside-0 change
+            asks: together.py --limit 2g --asked mixed
+          - name: reads at once, memory enough
+            builds: main outside-0 change
+            asks: together.py --asked reads --runs 4
+          - name: mixed requests at once, memory enough
+            builds: main outside-0 change
+            asks: together.py --asked mixed --runs 4
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8
+        with:
+          name: archivist-given-back-sooner
+          path: ${{ runner.temp }}/built
+      - name: Measure
+        shell: bash
+        env:
+          BUILT: ${{ runner.temp }}/built
+        run: |
+          uname -a; nproc; free -m
+          . /etc/os-release; docker pull --quiet "ubuntu:$VERSION_ID"
+          chmod +x "$BUILT"/*
+          for name in ${{ matrix.builds }}; do
+            case "$name" in
+              outside-*) program="$BUILT/main@dirty_decay_ms:${name#outside-},muzzy_decay_ms:0" ;;
+              *) program="$BUILT/$name" ;;
+            esac
+            builds+=(--archivist "$name=$program")
+          done
+          python3 start-time/${{ matrix.asks }} "${builds[@]}" --work "$RUNNER_TEMP/work" 2>&1 | tee "$RUNNER_TEMP/said.txt"
+          { echo "### ${{ matrix.name }}"; echo; grep '^|\|^$' "$RUNNER_TEMP/said.txt"; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: given-back-sooner ${{ strategy.job-index }}
+          path: ${{ runner.temp }}/said.txt
+          if-no-files-found: ignore
