@@ -86,9 +86,10 @@ if [ "$SERVICE" != smelter ]; then
   exit 0
 fi
 
-# The program's stamp names the PDFium it has loaded. An answer begins with
-# its length, in bytes that are no text.
-answer=$("$RT" run --rm --entrypoint /usr/local/bin/xynolog-pdfium "$IMAGE" stamp 2>&1 | tr -d '\000') || true
+# The program's stamp names the PDFium it has loaded. It is run as the Smelter
+# runs it, with no variable set. An answer begins with its length, in bytes
+# that are no text.
+answer=$("$RT" run --rm --entrypoint /usr/bin/env "$IMAGE" -i /usr/local/bin/xynolog-pdfium stamp 2>&1 | tr -d '\000') || true
 stamp=$(echo "$answer" | sed -n 's/^.*\(pdfium-[0-9].*\)$/\1/p')
 if [ -z "$stamp" ]; then
   echo "✗ $IMAGE has no xynolog-pdfium program that says which PDFium it has:"
