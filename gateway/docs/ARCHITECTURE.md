@@ -82,7 +82,7 @@ each way. Every error is an `ErrorResponse`. Handlers:
 |---|---|
 | [routes/meta.rs](../src/routes/meta.rs) | `GET /api/health`, `GET /`, `GET /api/openapi.json`, `GET /.well-known/oauth-protected-resource`, `GET /api/status`, `GET /api/users/me` |
 | [routes/tokens.rs](../src/routes/tokens.rs) | `POST /api/tokens/media` |
-| [routes/content.rs](../src/routes/content.rs) | `POST /resources`, `POST /resources/{id}/representations`, `GET /resources/{id}`, `GET /api/resources/{id}`, `GET /resources/{id}/jsonld`, `GET /resources/{id}/annotations`, `GET /resources/{id}/anchored-text`, `PUT /conversations/{conversationId}/turns/{turnId}`, `POST /given-texts`, `GET /conversations/{conversationId}`, `GET /conversations/{conversationId}/runs/{runId}` |
+| [routes/content.rs](../src/routes/content.rs) | `POST /resources`, `POST /resources/{id}/representations`, `GET /resources/{id}`, `GET /api/resources/{id}`, `GET /resources/{id}/jsonld`, `GET /resources/{id}/annotations`, `PUT /conversations/{conversationId}/turns/{turnId}`, `POST /given-texts`, `GET /conversations/{conversationId}`, `GET /conversations/{conversationId}/runs/{runId}` |
 | [routes/bus.rs](../src/routes/bus.rs) | `POST /bus/emit` |
 | [routes/stream.rs](../src/routes/stream.rs) | `POST /bus/subscribe` |
 
@@ -222,11 +222,10 @@ client-credentials grant, kept until shortly before it expires:
 | Client calls the gateway | The gateway calls the Archivist |
 |---|---|
 | `POST /resources` | `POST /resources`, the multipart body streamed unchanged, naming the caller in `Xynolog-Principal` and `Xynolog-Roles`, with the upload's `Idempotency-Key`; the Archivist's 422 comes back as `unprocessable`, and its 409, for a file whose place is taken, as a 409 with the Archivist's message and no `code` |
-| `POST /resources/{id}/representations` | the same path, in the same way |
+| `POST /resources/{id}/representations` | the same path, in the same way; the Archivist's 403, for an anchored text whose job is not the caller's or gives the resource none, comes back with its message |
 | `GET /resources/{id}`, `GET /api/resources/{id}` | `GET /resources/{id}/content`, with the client's `checksum`, `Range` and `If-Range` when it sends them; the 200, 206 or 416 is streamed back unchanged |
 | `GET /resources/{id}/jsonld` | `GET /resources/{id}/jsonld` |
 | `GET /resources/{id}/annotations` | `GET /resources/{id}/annotations`, streamed back unread |
-| `GET /resources/{id}/anchored-text` | `GET /resources/{id}/anchored-text`, streamed back unread |
 | `PUT /conversations/{conversationId}/turns/{turnId}`, `POST /given-texts` | the same path, the multipart body streamed unchanged, naming the caller in `Xynolog-Principal`; neither takes an `Idempotency-Key`, and the Archivist's 409, for a turn the conversation cannot take, comes back with its message |
 | `GET /conversations/{conversationId}`, `GET /conversations/{conversationId}/runs/{runId}` | the same path, streamed back unread; the Archivist's 404 says whether it is the conversation or the run that is not there |
 | `POST /bus/subscribe` with a watermark | `GET /events/resources/{resourceId}?fromSequence=N`, held to `ArchivistEventsResponse`, an answer at a time until the stream's `lastSequence` |
@@ -239,12 +238,10 @@ next part of one that streams within `readSeconds` of being asked for. No
 bound is put on a whole answer, nor on sending an upload: an upload's answer
 begins within `readSeconds` of its last byte. A call whose wait runs out has
 failed, as one that got no answer has; an answer already streaming back to the
-client when it stops ends that response unfinished. The waits nest:
-`readSeconds` is longer than the Archivist holds a read of anchored text for
-the Smelter, and `connectSeconds` and `readSeconds` together are shorter than
-a client's `httpRequestTimeoutMs`, so the gateway has answered a read the
-Archivist did not before its client stops waiting. Protocol's compiler holds
-the order.
+client when it stops ends that response unfinished. `connectSeconds` and
+`readSeconds` together are shorter than a client's `httpRequestTimeoutMs`, so
+the gateway has answered a read the Archivist did not before its client stops
+waiting. Protocol's compiler holds the order.
 
 Reads and uploads go on clients of their own. A read (`GET`) that gets no
 answer — its connection was refused, or broke or closed before a response came

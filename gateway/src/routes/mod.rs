@@ -17,7 +17,7 @@ use xynolog_core::spec::{self, spec};
 
 type Route = (&'static str, &'static str, fn() -> MethodRouter<Arc<App>>);
 
-const ROUTES: [Route; 20] = [
+const ROUTES: [Route; 19] = [
     ("GET", "/", || get(meta::health)),
     ("GET", "/api/health", || get(meta::health)),
     ("GET", "/api/openapi.json", || get(meta::openapi)),
@@ -37,9 +37,6 @@ const ROUTES: [Route; 20] = [
     }),
     ("GET", "/resources/{id}/annotations", || {
         get(content::annotations)
-    }),
-    ("GET", "/resources/{id}/anchored-text", || {
-        get(content::anchored_text)
     }),
     ("GET", "/api/resources/{id}", || get(content::media_pipe)),
     (

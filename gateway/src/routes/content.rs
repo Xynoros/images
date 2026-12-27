@@ -2,8 +2,7 @@
 //! more file for one, of a message or of a text a model is given, is
 //! forwarded to it whole; the pipe serves a representation's bytes verbatim,
 //! never negotiated or transcoded; the JSON-LD description is its answer, and
-//! so are a resource's anchored text, a conversation and a run of one, passed
-//! through unread.
+//! so are a conversation and a run of one, passed through unread.
 
 use crate::app::App;
 use crate::archivist::Upload;
@@ -363,21 +362,4 @@ pub async fn conversation_run(
     use opentelemetry::context::FutureExt;
     let held = app.archivist.conversation(&id, Some(&run_id));
     Ok(live(held.with_context(caller_trace(&headers)).await?))
-}
-
-/// `GET /resources/{id}/anchored-text`: the Archivist's answer, as it
-/// arrives. An answer of `not-yet` becomes the text: never cached.
-pub async fn anchored_text(
-    State(app): State<Arc<App>>,
-    Authenticated(_): Authenticated,
-    ResourcePath(id): ResourcePath,
-    headers: HeaderMap,
-) -> Result<Response, ApiError> {
-    use opentelemetry::context::FutureExt;
-    let body = app
-        .archivist
-        .anchored_text(&id)
-        .with_context(caller_trace(&headers))
-        .await?;
-    Ok(live(body))
 }
