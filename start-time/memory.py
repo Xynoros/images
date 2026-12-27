@@ -11,6 +11,7 @@ the Archivist runs in a container that is given so much memory, and no swap.
 import argparse
 import json
 import os
+import platform
 import shutil
 import statistics
 from pathlib import Path
@@ -26,7 +27,8 @@ def under(limit, work, programs):
     return (
         "docker", "run", "--rm", "--network", "host", "--memory", limit, "--memory-swap", limit,
         "--user", f"{os.getuid()}:{os.getgid()}", "--env", "XYNOLOG_OIDC_CLIENT_ID", "--env", "XYNOLOG_OIDC_CLIENT_SECRET",
-        "--volume", f"{work}:{work}", "--volume", f"{programs}:{programs}:ro", "ubuntu:24.04",
+        "--volume", f"{work}:{work}", "--volume", f"{programs}:{programs}:ro", "--volume", "/etc/ssl/certs:/etc/ssl/certs:ro",
+        f"ubuntu:{platform.freedesktop_os_release()['VERSION_ID']}",
     )
 
 

@@ -339,14 +339,15 @@ def start(program, work, root, state, port, gateway, under=(), while_healthy=lam
         status = Path(f"/proc/{process.pid}/status").read_text()
         said["memory"] = (next(int(line.split()[1]) // 1024 for line in status.splitlines() if line.startswith("VmHWM")), {})
     # strace lets what it runs go on without it, so the Archivist is stopped, and strace ends after it.
-    archivist = process.pid
-    if under and under[0] == "strace":
-        archivist = int(subprocess.run(["pgrep", "-P", str(process.pid)], check=True, capture_output=True, text=True).stdout.split()[0])
-    os.kill(archivist, signal.SIGTERM)
-    process.wait(60)
+    if process.poll() is None:
+        archivist = process.pid
+        if under and under[0] == "strace":
+            archivist = int(subprocess.run(["pgrep", "-P", str(process.pid)], check=True, capture_output=True, text=True).stdout.split()[0])
+        os.kill(archivist, signal.SIGTERM)
+        process.wait(60)
     listener.join(5)
     if healthy is None:
-        raise SystemExit("The Archivist did not become healthy:\n" + "\n".join(lines[-40:]))
+        raise SystemExit("\n".join(["The Archivist did not become healthy:", *lines[-40:], f"It ended with {process.returncode}"]))
     return healthy, said, lines
 
 

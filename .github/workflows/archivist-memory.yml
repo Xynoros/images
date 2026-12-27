@@ -80,7 +80,7 @@ jobs:
           BUILT: ${{ runner.temp }}/built
         run: |
           free -m
-          docker pull --quiet ubuntu:24.04
+          . /etc/os-release; docker pull --quiet "ubuntu:$VERSION_ID"
           chmod +x "$BUILT"/*
           for name in now one-event no-text; do builds+=(--archivist "$name=$BUILT/$name"); done
           python3 start-time/memory.py "${builds[@]}" ${{ matrix.asks }} --work "$RUNNER_TEMP/memory" | tee "$RUNNER_TEMP/said.txt"
