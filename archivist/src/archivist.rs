@@ -25,7 +25,7 @@ use xynolog::service_texts::{
 use xynolog::types::{ArchivistConfig, CommandErrorCode, Instrument, InvalidIdentifier};
 use xynolog_archivist_record::catalog::{Catalog, Page, Told};
 use xynolog_archivist_record::kb::Committed;
-use xynolog_archivist_record::log::NotAppended;
+use xynolog_archivist_record::log::{Events, NotAppended};
 use xynolog_archivist_record::record::Record;
 use xynolog_archivist_record::view;
 use xynolog_archivist_record::{Object, RecordError};
@@ -401,27 +401,31 @@ impl Archivist {
             .collect())
     }
 
-    /// Every event of a resource, oldest first.
-    pub fn events(&self, resource_id: &str) -> Result<Vec<Object>, Refusal> {
+    /// What `ask` makes of the events of a resource, oldest first. The record is
+    /// held while it does.
+    pub fn events<T>(
+        &self,
+        resource_id: &str,
+        ask: impl FnOnce(&mut Events) -> Result<T, RecordError>,
+    ) -> Result<T, Refusal> {
         Ok(tokio::task::block_in_place(|| {
-            self.record().resource_events(resource_id)
+            let record = self.record();
+            let mut events = record.resource_events(resource_id)?;
+            ask(&mut events)
         })?)
     }
 
-    /// A resource's view, or none, and every event of it, oldest first: read
-    /// together, for an append that hangs on them.
-    pub fn held_to_append(
+    /// A resource's view, or none, and what `ask` makes of its events, oldest
+    /// first: read together, for an append that hangs on them.
+    pub fn held_to_append<T>(
         &self,
         resource_id: &str,
-    ) -> Result<(Option<Object>, Vec<Object>), Refusal> {
+        ask: impl FnOnce(&mut Events) -> Result<T, RecordError>,
+    ) -> Result<(Option<Object>, T), Refusal> {
         Ok(tokio::task::block_in_place(|| {
             let mut record = self.record();
-            let events = record.resource_events_to_append(resource_id)?;
-            let view = match record.views.get(resource_id)? {
-                Some(view) => Some(view),
-                None => view::build(resource_id, &events),
-            };
-            Ok::<_, RecordError>((view, events))
+            let answer = record.ask_resource_to_append(resource_id, ask)?;
+            Ok::<_, RecordError>((record.view(resource_id)?, answer))
         })?)
     }
 
@@ -435,9 +439,9 @@ impl Archivist {
     ) -> Result<(Vec<Object>, u64), Refusal> {
         Ok(tokio::task::block_in_place(|| {
             let record = self.record();
-            let read = record.log.read_from(stream, from, at_most)?;
+            let events = record.log.read_from(stream, from, at_most)?;
             let last = record.log.last_sequence(stream)?;
-            Ok::<_, RecordError>((read.events, last))
+            Ok::<_, RecordError>((events, last))
         })?)
     }
 

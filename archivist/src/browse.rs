@@ -501,21 +501,23 @@ pub async fn events(
     let resource_id = required(request, "resourceId")?;
     let kind = text(request, "type");
     let user = text(request, "userId");
-    let recorded = archivist.events(resource_id)?;
-    if recorded.is_empty() {
-        return Err(Refusal::resource_not_found());
-    }
-    let mut events: Vec<Object> = recorded
-        .into_iter()
-        .filter(|e| user.is_none_or(|u| e.get("userId").and_then(Value::as_str) == Some(u)))
-        .filter(|e| kind.is_none_or(|k| e.get("type").and_then(Value::as_str) == Some(k)))
-        .collect();
-    if let Some(limit) = request
+    let limit = request
         .get("limit")
         .and_then(Value::as_u64)
-        .filter(|l| *l > 0)
-    {
-        events.truncate(limit as usize);
+        .filter(|limit| *limit > 0)
+        .map_or(usize::MAX, |limit| limit as usize);
+    let (is_there, events) = archivist.events(resource_id, |events| {
+        let mut is_there = false;
+        let asked = events.those(|event| {
+            is_there = true;
+            user.is_none_or(|user| text(event, "userId") == Some(user))
+                && kind.is_none_or(|kind| text(event, "type") == Some(kind))
+        });
+        let asked = asked.take(limit).collect::<Result<Vec<_>, _>>()?;
+        Ok((is_there, asked))
+    })?;
+    if !is_there {
+        return Err(Refusal::resource_not_found());
     }
     Ok(BrowseEventsResult {
         response: GetEventsResponse {
@@ -542,11 +544,9 @@ pub async fn annotation_history(
         };
         named.and_then(Value::as_str) == Some(annotation_id)
     };
-    let mut events: Vec<Object> = archivist
-        .events(resource_id)?
-        .into_iter()
-        .filter(about)
-        .collect();
+    let mut events = archivist.events(resource_id, |events| {
+        events.those(about).collect::<Result<Vec<_>, _>>()
+    })?;
     events.sort_by_key(|e| e["metadata"]["sequenceNumber"].as_u64().unwrap_or(0));
     Ok(BrowseAnnotationHistoryResult {
         response: GetAnnotationHistoryResponse {
