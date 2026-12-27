@@ -1,5 +1,7 @@
-# The worker image: the Worker's binary, built here from the repository, the
-# typst compiler it runs, and nothing of its source: no .rs, no Cargo files, no
+# The worker image: the Worker's binary and the program it reads a PDF with,
+# both built here from the repository; PDFium, the library that program links;
+# the `tesseract` program it reads a scanned page with; the typst compiler it
+# makes a PDF with; and nothing of their source: no .rs, no Cargo files, no
 # target/, no toolchain, no protocol/specs/ (the spec is compiled into the
 # binary), and no Node. Nothing is built, installed or fetched when the
 # container starts: the entrypoint execs the binary.
@@ -9,7 +11,7 @@
 # them all. There is no default: without one a FROM names no image and the
 # build stops, rather than building on an image nothing pinned.
 ARG RUST_BUILDER_IMAGE
-ARG RUNTIME_IMAGE
+ARG RUNTIME_WORKER_IMAGE
 ARG TYPST_IMAGE
 ARG SDK_ARTIFACT_BUNDLE
 
@@ -147,11 +149,41 @@ RUN cargo auditable build --release --locked -p xynolog-archivist -p xynolog-dis
     cp target/release/xynolog-archivist target/release/xynolog-dispatcher target/release/xynolog-gateway target/release/xynolog-librarian target/release/xynolog-weaver target/release/xynolog-worker / && \
     rm -rf target
 
+# PDFium, as packages/rust/pdfium/pdfium.json pins it for the architecture the
+# image is built for: fetched, held to its sha256 and unpacked whole at
+# /opt/pdfium by packages/rust/pdfium/fetch.sh, which the Rust workspace's tests
+# fetch it with too. The program below links it, and the image ships it.
+FROM chef AS pdfium
+COPY packages/rust/pdfium/pdfium.json packages/rust/pdfium/fetch.sh /pdfium/
+RUN sh /pdfium/fetch.sh /tmp /opt/pdfium
+
+# The program the Worker runs to open a PDF (packages/rust/pdfium). It loads
+# PDFium, a shared library, so it is linked against musl dynamically, where
+# every other binary here is static, and is built apart from them. Its
+# dependencies compile first, from the recipe, and it after, from the source,
+# both with crt-static off, so what the first compiled is what the second
+# links; pdfium-render's PDFIUM_DYNAMIC_LIB_PATH is where the link finds
+# PDFium. No --locked on the cook, for the reason the builder gives.
+FROM chef AS pdf-program
+ARG SDK_ARTIFACT_BUNDLE
+COPY .local/sdk-artifacts/${SDK_ARTIFACT_BUNDLE}/cargo-local /sdk/cargo-local
+COPY .local/sdk-artifacts/${SDK_ARTIFACT_BUNDLE}/cargo-local/config.toml /usr/local/cargo/config.toml
+COPY --from=pdfium /opt/pdfium /opt/pdfium
+COPY --from=planner /recipe.json /recipe.json
+WORKDIR /build/packages/rust
+ENV RUSTFLAGS="-C target-feature=-crt-static" \
+    PDFIUM_DYNAMIC_LIB_PATH=/opt/pdfium/lib
+RUN cargo chef cook --release -p xynolog-pdfium --recipe-path /recipe.json
+COPY --from=planner /build /build
+RUN cargo auditable build --release --locked -p xynolog-pdfium && \
+    cp target/release/xynolog-pdfium / && \
+    rm -rf target
+
 FROM ${TYPST_IMAGE} AS typst
 
-FROM ${RUNTIME_IMAGE}
+FROM ${RUNTIME_WORKER_IMAGE}
 # Alpine, with its fixes, and the packages the image has of it
-# (shared/runtime/Dockerfile).
+# (worker/runtime.Dockerfile).
 
 # The uid every service image runs as. The Worker mounts nothing: it reads a
 # resource's bytes, and hands what it makes over, through the gateway.
@@ -162,6 +194,13 @@ RUN addgroup --system --gid 1001 xynolog && \
 # process of the image's user, once they run. That user may run their files and
 # not read them, so Linux does it from their first moment on.
 COPY --from=builder --chmod=0711 /xynolog-worker /usr/local/bin/xynolog-worker
+
+# PDFium whole: its library, where musl's loader finds it, and beside it the
+# VERSION that the program which loads it says, and the license texts of PDFium
+# and of what is built into it.
+COPY --from=pdfium /opt/pdfium /opt/pdfium
+RUN ln -s /opt/pdfium/lib/libpdfium.so /usr/lib/libpdfium.so
+COPY --from=pdf-program /xynolog-pdfium /usr/local/bin/xynolog-pdfium
 
 # Typst renderer for PDF generation. Pinned to the
 # version whose PDF text-layer geometry was measured — the recorded citation
@@ -199,7 +238,9 @@ EXPOSE 24100
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
   CMD wget -q -O /dev/null http://localhost:24100/health || exit 1
 
-ENV SUPERVISE_NAME=worker \
+# PATH is where the Worker finds `tesseract`. It finds no other program by it.
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    SUPERVISE_NAME=worker \
     SUPERVISE_PROBE=http://localhost:24100/health
 ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/boot.sh"]
 # --config names where the launcher mounts the Worker's document; the
