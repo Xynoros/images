@@ -1,8 +1,7 @@
 # The Alpine packages the service suites' test images add to the services'
 # images (Dockerfile, beside this one), as a repository of package files that
-# apk installs from with no network: git, and GMP, which the harness links, for
-# every suite, and what the Smelter runs with, for the Librarian's. One that is
-# missing here fails the test image's build, by its name.
+# apk installs from with no network: git, and GMP, which the harness links. One
+# that is missing here fails the test image's build, by its name.
 #
 # ci-images.json builds it once for each change of the base's digest or of
 # shared/runtime/alpine-packages.date, as it does the runtime images these are
@@ -14,7 +13,7 @@ FROM ${ALPINE_IMAGE} AS fetched
 RUN architecture="$(apk --print-arch)" && \
     mkdir -p "/packages/$architecture" && \
     apk fetch --no-cache --recursive --output "/packages/$architecture" \
-      git gmp libgcc tesseract-ocr tesseract-ocr-data-eng && \
+      git gmp && \
     apk index --rewrite-arch "$architecture" \
       --output "/packages/$architecture/APKINDEX.tar.gz" "/packages/$architecture"/*.apk
 

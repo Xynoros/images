@@ -79,7 +79,7 @@ cache="${XDG_CACHE_HOME:-$HOME/.cache}/xynolog-images/rust"
 mkdir -p "$cache/registry" "$cache/target" "$cache/target-alpine" "$cache/pdfium"
 
 # The crates tested only in the second container.
-alpine_only=(xynolog-smelter xynolog-pdfium xynolog-tesseract xynolog-supervisor)
+alpine_only=(xynolog-pdfium xynolog-tesseract xynolog-supervisor)
 
 # in_toolchain <commands> [argument ...]: runs the commands, in bash, in the
 # toolchain's container, at packages/rust in a copy of the checkout, with the

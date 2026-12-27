@@ -24,11 +24,6 @@
       "inputs": ["shared/runtime/alpine-packages.date"],
       "images": {"ALPINE_IMAGE": "alpine"}
     },
-    "runtime-smelter": {
-      "dockerfile": "smelter/runtime.Dockerfile",
-      "inputs": ["shared/runtime/alpine-packages.date"],
-      "images": {"ALPINE_IMAGE": "alpine"}
-    },
     "rust-builder": {
       "dockerfile": "packages/rust/builder.Dockerfile",
       "inputs": [],
@@ -63,7 +58,7 @@
   },
   "elsewhere": {
     "gateway/bench/load.sh": "A benchmark a person runs, on a machine of 12 CPUs. CI does not.",
-    "smelter/tools/fixtures/scripts/make-legible-scan.py": "Its description says how a person makes the fixture again. CI reads the fixture.",
+    "worker/tools/fixtures/scripts/make-legible-scan.py": "Its description says how a person makes the fixture again. CI reads the fixture.",
     "tests/service-suites/Dockerfile": "It installs packages from the files of tests/service-suites/packages.Dockerfile, with no network.",
     "tests/stack/smoke-stack.sh": "It runs the end-to-end suite against a stack a person starts. CI does not."
   }

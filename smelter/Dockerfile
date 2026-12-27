@@ -1,25 +1,22 @@
-# The smelter image: the Smelter's binary and the program it reads a PDF with,
-# both built here from the repository, with PDFium, the library that program
-# links, and the `tesseract` program it reads a scanned page with, beside them;
-# and nothing of their source: no .rs, no
-# Cargo files, no target/, no toolchain, no protocol/specs/ (the spec is
-# compiled into the binary), and no Node. Nothing is built, installed or
-# fetched when the container starts: the entrypoint execs the binary.
+# The smelter image: the Smelter's binary, built here from the repository, and
+# nothing of its source: no .rs, no Cargo files, no target/, no toolchain, no
+# protocol/specs/ (the spec is compiled into the binary), and no Node. Nothing
+# is built, installed or fetched when the container starts: the entrypoint
+# execs the binary.
 #
 # Built from the repository root. Each image it is built from is an argument
 # named for its entry in ci-images.json, and scripts/image_arguments.py prints
 # them all. There is no default: without one a FROM names no image and the
 # build stops, rather than building on an image nothing pinned.
 ARG RUST_BUILDER_IMAGE
-ARG RUNTIME_SMELTER_IMAGE
+ARG RUNTIME_IMAGE
 ARG SDK_ARTIFACT_BUNDLE
 
 # The toolchain (chef), the workspace's source with cargo-chef's recipe of it
 # (planner), and the supervisor (supervisor) are the same in each Rust
 # service's Dockerfile; so is the builder of each image whose builder builds
-# the same binaries (lint:rust-images). The gateway's, the Archivist's, the
-# dispatcher's, the Weaver's, the Librarian's and the Worker's build their six
-# binaries in one compile, and the Smelter's builds its own.
+# the same binaries (lint:rust-images). All seven build the seven binaries, in
+# one compile.
 # An image built after, or beside, another reuses what they share instead of
 # compiling it again.
 # The toolchain is packages/rust/builder.Dockerfile's, at the channel
@@ -128,64 +125,38 @@ RUN cargo auditable build --release --locked -p xynolog-supervisor && \
     cp target/release/xynolog-supervisor / && \
     rm -rf target
 
-# PDFium, as packages/rust/pdfium/pdfium.json pins it for the architecture the
-# image is built for: fetched, held to its sha256 and unpacked whole at
-# /opt/pdfium by packages/rust/pdfium/fetch.sh, which the Rust workspace's tests
-# fetch it with too. The builder links the PDF program against it, and the image
-# ships it.
-FROM chef AS pdfium
-COPY packages/rust/pdfium/pdfium.json packages/rust/pdfium/fetch.sh /pdfium/
-RUN sh /pdfium/fetch.sh /tmp /opt/pdfium
-
-# The Smelter's own builder (lint:rust-images), which builds its binary and the
-# program it runs to read a PDF (packages/rust/pdfium). That program loads
-# PDFium, a shared library, so the two are linked against musl dynamically,
-# where the other images' binaries are static. The dependencies compile
-# first, from the recipe, and the binaries after, from the source, both
-# with crt-static off, so what the first compiled is what the second links;
-# pdfium-render's PDFIUM_DYNAMIC_LIB_PATH is where the link finds PDFium. The
-# registry and target/ stay in the layers, which is what a build cache keeps;
-# the last step removes target/ once the binaries are out of it.
+# The dependencies compile first, from the recipe, and the binaries after,
+# from the source. The registry and target/ stay in the layers, which is what
+# a build cache keeps; the last step removes target/ once the binaries are out
+# of it.
 FROM chef AS builder
 ARG SDK_ARTIFACT_BUNDLE
 COPY .local/sdk-artifacts/${SDK_ARTIFACT_BUNDLE}/cargo-local /sdk/cargo-local
 COPY .local/sdk-artifacts/${SDK_ARTIFACT_BUNDLE}/cargo-local/config.toml /usr/local/cargo/config.toml
-COPY --from=pdfium /opt/pdfium /opt/pdfium
 COPY --from=planner /recipe.json /recipe.json
 WORKDIR /build/packages/rust
-ENV RUSTFLAGS="-C target-feature=-crt-static" \
-    PDFIUM_DYNAMIC_LIB_PATH=/opt/pdfium/lib
 # No --locked: cargo-chef 0.1.78 writes each member's lockfile entry as 0.0.1
 # and leaves its manifest, which names no version, at cargo's 0.0.0, so the
 # skeleton's lockfile is never current. The build below is --locked against
 # the repository's Cargo.lock.
-RUN cargo chef cook --release -p xynolog-smelter -p xynolog-pdfium --recipe-path /recipe.json
+RUN cargo chef cook --release -p xynolog-archivist -p xynolog-dispatcher -p xynolog-gateway -p xynolog-librarian -p xynolog-smelter -p xynolog-weaver -p xynolog-worker --recipe-path /recipe.json
 COPY --from=planner /build /build
-RUN cargo auditable build --release --locked -p xynolog-smelter -p xynolog-pdfium && \
-    cp target/release/xynolog-smelter target/release/xynolog-pdfium / && \
+RUN cargo auditable build --release --locked -p xynolog-archivist -p xynolog-dispatcher -p xynolog-gateway -p xynolog-librarian -p xynolog-smelter -p xynolog-weaver -p xynolog-worker && \
+    cp target/release/xynolog-archivist target/release/xynolog-dispatcher target/release/xynolog-gateway target/release/xynolog-librarian target/release/xynolog-smelter target/release/xynolog-weaver target/release/xynolog-worker / && \
     rm -rf target
 
-FROM ${RUNTIME_SMELTER_IMAGE}
+FROM ${RUNTIME_IMAGE}
 # Alpine, with its fixes, and the packages the image has of it
-# (smelter/runtime.Dockerfile).
+# (shared/runtime/Dockerfile).
 
-# The uid every service image runs as. The Smelter mounts nothing: the
-# anchored-text store is the Archivist's, kept over its HTTP surface.
+# The uid every service image runs as. The Smelter mounts no piece of the
+# knowledge base, and no state.
 RUN addgroup --system --gid 1001 xynolog && \
     adduser --system --uid 1001 --ingroup xynolog --home /home/xynolog xynolog
 
-# PDFium whole: its library, where musl's loader finds it, and beside it the
-# VERSION the reader's stamp reads, and the license texts of PDFium and of
-# what is built into it.
-COPY --from=pdfium /opt/pdfium /opt/pdfium
-RUN ln -s /opt/pdfium/lib/libpdfium.so /usr/lib/libpdfium.so
-# The service and its supervisor hide what they are started with from every other
-# process of the image's user, once they run. That user may run their files and
-# not read them, so Linux does it from their first moment on.
-COPY --from=builder --chmod=0711 /xynolog-smelter /usr/local/bin/xynolog-smelter
-COPY --from=builder /xynolog-pdfium /usr/local/bin/xynolog-pdfium
+COPY --from=builder /xynolog-smelter /usr/local/bin/xynolog-smelter
 COPY LICENSE smelter/NOTICE /home/xynolog/
-COPY --from=supervisor --chmod=0711 /xynolog-supervisor /usr/local/bin/supervise
+COPY --from=supervisor /xynolog-supervisor /usr/local/bin/supervise
 COPY shared/boot.sh /usr/local/bin/boot.sh
 
 USER xynolog

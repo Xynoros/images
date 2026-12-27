@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Write the PDF fixtures of the Smelter's extraction cases into a Protocol checkout, in the directory its table names as `fixtures`.
+"""Write the PDF fixtures of the Worker's extraction cases into a Protocol checkout, in the directory its table names as `fixtures`.
 
-    python3 smelter/tools/fixtures/scripts/make-pdf-fixtures.py <Protocol checkout>
+    python3 worker/tools/fixtures/scripts/make-pdf-fixtures.py <Protocol checkout>
 
 Name the Protocol checkout you will commit the fixtures in.
 
 Each fixture is written object by object with the standard library alone, and is the same bytes on every run and on
 every machine: no date, no random identifier, and no compression but the deflate written here, so that no build of
-zlib decides a byte. The checkout's specs/src/smelter/extraction-cases.json states what a reader must find in each. Text is drawn in
+zlib decides a byte. The checkout's specs/src/worker/extraction-cases.json states what a reader must find in each. Text is drawn in
 Helvetica, a standard font that needs no font file, and every page is US Letter (612 by 792 points).
 
     single-line.pdf     one line of text on one page
@@ -25,7 +25,7 @@ Helvetica, a standard font that needs no font file, and every page is US Letter 
     encrypted.pdf       a page of text behind the standard security handler (RC4, 40 bits): it asks for a password
 
 legible-scan.pdf, in the same directory, is not made here: its pixels are words, and words need a typeface.
-smelter/tools/fixtures/scripts/make-legible-scan.py makes it.
+worker/tools/fixtures/scripts/make-legible-scan.py makes it.
 """
 
 from __future__ import annotations
@@ -425,7 +425,7 @@ def main(arguments: Sequence[str]) -> None:
     if len(arguments) != 1:
         sys.exit("usage: make-pdf-fixtures.py <Protocol checkout>")
     protocol = Path(arguments[0])
-    table = protocol / "specs/src/smelter/extraction-cases.json"
+    table = protocol / "specs/src/worker/extraction-cases.json"
     if not table.is_file():
         sys.exit(f"There is no extraction table at {table}: name a Protocol checkout")
     directory = protocol / json.loads(table.read_bytes())["fixtures"]
