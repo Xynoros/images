@@ -350,7 +350,9 @@ impl Record {
                 let mut built = view::empty(id);
                 view::apply(&mut built, events);
                 crate::memory::said("the view is built");
-                read.insert(views.save_if_changed(id, &built, view)?);
+                let path = views.path(id)?;
+                crate::write_large_if_changed(&path, &built)?;
+                read.insert(path);
                 crate::memory::said("the view is compared or written, and its text let go");
                 held.extend(places_of(id, &built));
                 gathering.add(id, &built);

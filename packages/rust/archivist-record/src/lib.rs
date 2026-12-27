@@ -116,6 +116,55 @@ pub(crate) fn write_if_changed(path: &Path, text: &str, found: Found) -> Result<
     write_whole(path, text)
 }
 
+/// What a writer is given, held against what a file has, a piece at a time.
+struct Same {
+    file: std::io::BufReader<std::fs::File>,
+}
+
+impl std::io::Write for Same {
+    fn write(&mut self, given: &[u8]) -> std::io::Result<usize> {
+        let mut held = vec![0; given.len()];
+        std::io::Read::read_exact(&mut self.file, &mut held)?;
+        if held == given {
+            return Ok(given.len());
+        }
+        Err(std::io::Error::other("it differs"))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Write `document` at `path` as [`write_if_changed`] does, and hold no text of
+/// it: for a measurement.
+pub(crate) fn write_large_if_changed(path: &Path, document: &Object) -> Result<(), RecordError> {
+    let held = std::fs::File::open(path).is_ok_and(|file| {
+        let mut same = Same {
+            file: std::io::BufReader::with_capacity(1 << 16, file),
+        };
+        let mut given = std::io::BufWriter::with_capacity(1 << 16, &mut same);
+        let same_so_far = serde_json::to_writer_pretty(&mut given, document).is_ok()
+            && std::io::Write::flush(&mut given).is_ok();
+        // What is left in it after a difference is not written when it goes.
+        let _ = given.into_parts();
+        same_so_far && std::io::BufRead::fill_buf(&mut same.file).is_ok_and(|left| left.is_empty())
+    });
+    if held {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| failed("cannot create", parent, e))?;
+    }
+    let beside = path.with_extension("json.large.tmp");
+    let file = std::fs::File::create(&beside).map_err(|e| failed("cannot write", &beside, e))?;
+    let mut into = std::io::BufWriter::with_capacity(1 << 16, file);
+    serde_json::to_writer_pretty(&mut into, document)
+        .map_err(|e| failed("cannot write", &beside, e))?;
+    std::io::Write::flush(&mut into).map_err(|e| failed("cannot write", &beside, e))?;
+    std::fs::rename(&beside, path).map_err(|e| failed("cannot write", path, e))
+}
+
 /// A document as the record writes one: JSON indented by two spaces.
 pub(crate) fn indented(document: &Object) -> String {
     serde_json::to_string_pretty(document).expect("a JSON value serializes")
