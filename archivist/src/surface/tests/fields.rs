@@ -31,7 +31,7 @@ async fn recorded(sent: &[(&str, &str)]) -> Result<(bool, Object), String> {
         ("format", "text/markdown"),
     ];
     let form = read(&[&every, sent].concat()).await;
-    recording(&form.fields, PERSON, Vec::new())
+    recording(&form.fields, PERSON)
 }
 
 #[tokio::test]
@@ -138,6 +138,7 @@ async fn each_field_of_an_upload_is_where_its_command_holds_it() {
         ("originatedFrom", &origin_sent),
         ("instrument", &instrument_sent),
         ("jobId", "job-1"),
+        ("attempt", "2"),
         ("isDraft", "true"),
         ("archiveOriginal", "true"),
     ];
@@ -155,6 +156,7 @@ async fn each_field_of_an_upload_is_where_its_command_holds_it() {
         "originatedFrom": origin,
         "instrument": instrument,
         "jobId": "job-1",
+        "attempt": 2,
         "isDraft": true,
     });
     assert_eq!(Value::Object(command), new);
@@ -182,6 +184,7 @@ async fn a_text_left_blank_is_as_one_not_sent() {
         "sourceResourceId",
         "generationPrompt",
         "jobId",
+        "attempt",
         "isDraft",
         "cloneToken",
         "archiveOriginal",

@@ -8,7 +8,7 @@ use std::fmt;
 use std::time::Duration;
 
 use xynolog::types::{
-    Annotation, AnnotationId, ConversationId, Profile, ResourceDescriptor, ResourceId,
+    Agent, Annotation, AnnotationId, ConversationId, ResourceDescriptor, ResourceId,
     SmeltSettledOutcome, UserId,
 };
 use xynolog_service::follower::RecordUnread;
@@ -63,11 +63,11 @@ impl std::error::Error for ProfilesUnread {}
 /// What the knowledge base's principals are called: the name each one's
 /// issuer last gave it.
 pub trait Profiles: Send + Sync {
-    /// The profile of each of `dids` that has one, by its DID.
+    /// Each of `dids` that has a profile, by the name it states.
     fn of(
         &self,
         dids: &[UserId],
-    ) -> impl Future<Output = Result<BTreeMap<String, Profile>, ProfilesUnread>> + Send;
+    ) -> impl Future<Output = Result<Vec<Agent>, ProfilesUnread>> + Send;
 }
 
 /// Why a wait ended without what it was for.

@@ -4,7 +4,7 @@
 use super::super::{Attributed, given, said};
 use super::{Kb, PERSON, multipart, object};
 use crate::browse::{self, RunRead};
-use crate::content::{checksum, named_by};
+use crate::content::checksum;
 use crate::conversations::{GivenText, NoText};
 use crate::{archivist, bus};
 use axum::body::Bytes;
@@ -26,6 +26,7 @@ use xynolog::service_texts::{
 };
 use xynolog::types::{ConversationId, GivenTextKind, RunId};
 use xynolog_archivist_record::shard::shard_path;
+use xynolog_core::ids::resource_named_by;
 use xynolog_core::streams::StreamName;
 use xynolog_protocol_data::{
     ArchivistConversationFileCasesGivenTextKind, archivist_conversation_file_cases,
@@ -161,7 +162,7 @@ fn a_file_made_for_a_conversation_is_named_and_kept_as_the_table_says() {
     let protocol = Path::new(env!("CARGO_MANIFEST_DIR")).join("../protocol");
     let cases = archivist_conversation_file_cases(&protocol).expect("the table is read");
     for case in &cases.messages {
-        let id = named_by([&case.conversation_id, &case.turn_id]);
+        let id = resource_named_by([&case.conversation_id, &case.turn_id]);
         assert_eq!(id.as_str(), case.resource_id, "{}", case.why);
     }
     let runtime = tokio::runtime::Runtime::new().expect("a runtime is made");
@@ -224,7 +225,7 @@ async fn a_message_is_stored_and_recorded_once_and_only_its_own_upload_puts_its_
         ("instrument", r#"[{"name":"A pen"}]"#),
     ];
     let id = kb.said(("c", "q"), &fields, b"asked\n").await;
-    assert_eq!(id, named_by(["c", "q"]).as_str());
+    assert_eq!(id, resource_named_by(["c", "q"]).as_str());
     let uri = kb.message_uri("c", &id);
     let place = kb.path(&uri);
     let at_place = || std::fs::read(&place).expect("the message is there");
@@ -316,7 +317,7 @@ async fn an_upload_that_waits_for_what_another_holds_keeps_nobody_from_the_worki
     let alone = timeout(at_once, kb.archivist.files.write()).await;
     drop(alone.expect("a text that waits does not share the tree"));
     drop((conversation, resource));
-    assert_eq!(message.await, named_by(["c", "q"]).as_str());
+    assert_eq!(message.await, resource_named_by(["c", "q"]).as_str());
     assert_eq!(given.await, text);
 }
 
@@ -359,7 +360,7 @@ async fn a_message_that_does_not_follow_or_cannot_be_stored_leaves_nothing() {
     ] {
         assert_eq!(kb.say(PERSON, turn, fields, b"said\n").await.0, status);
     }
-    let uri = kb.message_uri("c", named_by(["c", "a"]).as_str());
+    let uri = kb.message_uri("c", resource_named_by(["c", "a"]).as_str());
     let place = kb.path(&uri);
     std::fs::create_dir_all(place.join("in the way")).expect("it is made");
     let there = kb.beside(&uri);

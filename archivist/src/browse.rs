@@ -18,12 +18,11 @@ use xynolog::types::{
     BrowseKbResult, BrowseProfilesResult, BrowseProfilesResultResponse, BrowseResourceResult,
     BrowseResourceResultResponse, BrowseResourcesResult, BrowseTagSchemasResult, ConversationId,
     ConversationRun, ConversationRunDetail, ConversationRunState, ConversationSummary,
-    ConversationTurn, DirEntry, DirEntryType, DirectoryEntry, Engine, EngineEntry, FileEntry,
+    ConversationTurn, DirEntry, DirEntryType, DirectoryEntry, EngineEntry, FileEntry,
     FileEntryType, GetAnnotationHistoryResponse, GetAnnotationResponse, GetAnnotationsResponse,
     GetEntityTypesResponse, GetEventsResponse, GetResourceResponse, GetTagSchemasResponse,
-    JobFilter, KbDescription, ListConversationsResponse, ListResourcesResponse, MarkJobFilter,
-    MarkJobFilterParams, ResourceId, RunEnd, RunId, RunStartedPayload, ToolCallMade,
-    ToolCallResult, ToolCallsMade, TurnAddedPayload, YieldJobFilter, YieldJobFilterParams,
+    KbDescription, ListConversationsResponse, ListResourcesResponse, ResourceId, RunEnd, RunId,
+    RunStartedPayload, ToolCallMade, ToolCallResult, ToolCallsMade, TurnAddedPayload, UserId,
 };
 use xynolog_archivist_record::agents::did_to_agent;
 use xynolog_archivist_record::catalog::Told;
@@ -412,28 +411,28 @@ pub fn resource_annotations(
     }))
 }
 
-/// The profiles of the principals asked after, by DID. One with no profile
-/// is left out.
+/// The principals asked after, or everybody, each named by its profile. One with
+/// no profile is left out.
 pub async fn profiles(
     archivist: &Archivist,
     request: &Object,
 ) -> Result<BrowseProfilesResult, Refusal> {
-    let Some(dids) = request.get("dids").and_then(Value::as_array) else {
-        return Err(Refusal::from("dids is required"));
+    let asked: Option<Vec<UserId>> = match request.get("dids") {
+        Some(dids) => Some(read_as(dids.clone(), "dids")?),
+        None => None,
     };
-    let profiles = tokio::task::block_in_place(|| archivist.record().projections.profiles())?;
-    let asked: Object = dids
-        .iter()
-        .filter_map(Value::as_str)
-        .filter_map(|did| {
-            profiles
-                .get(did)
-                .map(|profile| (did.to_owned(), profile.clone()))
-        })
-        .collect();
+    let is_asked_after = |did: &str| {
+        let asked = asked.as_ref();
+        asked.is_none_or(|asked| asked.iter().any(|asked| asked.as_str() == did))
+    };
+    let names = tokio::task::block_in_place(|| archivist.record().projections.profiles())?;
+    let agents = names
+        .keys()
+        .filter(|did| is_asked_after(did))
+        .map(|did| named(json!(did_to_agent(did)), &names, "a principal"));
     Ok(BrowseProfilesResult {
         response: BrowseProfilesResultResponse {
-            profiles: read_as(Value::Object(asked), "a principal's profile")?,
+            profiles: agents.collect::<Result<_, _>>()?,
         },
     })
 }
@@ -585,58 +584,30 @@ pub async fn tag_schemas(
     })
 }
 
-/// The knowledge base's engines: each once, in the order it is first named,
-/// with the jobs it is used for, each named as a claim would name it. The
+/// The knowledge base's engines: each once, in the order it is first named. The
 /// order is the engines document's own: a `mark` job of each motivation it
 /// names, a `yield` job of each thing it names, then each actor. An engine is a provider and a
 /// model, not a principal: it carries no identity of its own.
 pub async fn engines(archivist: &Archivist, _: &Object) -> Result<BrowseEnginesResult, Refusal> {
     let unreadable = |error: serde_json::Error| Refusal::from(error.to_string());
     let engines = &archivist.config.engines;
-    let mut uses: Vec<(Engine, Option<JobFilter>)> = Vec::new();
-    let marking = serde_json::to_value(&engines.jobs.mark).map_err(unreadable)?;
-    for (motivation, engine) in marking.as_object().into_iter().flatten() {
-        let motivation =
-            serde_json::from_value(Value::String(motivation.clone())).map_err(unreadable)?;
-        let filter = MarkJobFilter::new(MarkJobFilterParams { motivation });
-        uses.push((read_as(engine.clone(), "an engine")?, Some(filter.into())));
-    }
-    let yielding = serde_json::to_value(&engines.jobs.r#yield).map_err(unreadable)?;
-    for (yields, engine) in yielding.as_object().into_iter().flatten() {
-        let yields = serde_json::from_value(Value::String(yields.clone())).map_err(unreadable)?;
-        let filter = YieldJobFilter::new(YieldJobFilterParams::new(yields));
-        uses.push((read_as(engine.clone(), "an engine")?, Some(filter.into())));
-    }
-    let actors = serde_json::to_value(&engines.actors).map_err(unreadable)?;
-    for engine in actors
-        .as_object()
-        .into_iter()
-        .flat_map(|actors| actors.values())
-    {
-        uses.push((read_as(engine.clone(), "an engine")?, None));
-    }
-
-    let mut entries: Vec<(Engine, Vec<JobFilter>)> = Vec::new();
-    for (engine, job) in uses {
-        let at = match entries.iter().position(|(held, _)| *held == engine) {
-            Some(at) => at,
-            None => {
-                entries.push((engine, Vec::new()));
-                entries.len() - 1
+    let named = [
+        serde_json::to_value(&engines.jobs.mark),
+        serde_json::to_value(&engines.jobs.r#yield),
+        serde_json::to_value(&engines.actors),
+    ];
+    let mut entries: Vec<EngineEntry> = Vec::new();
+    for named in named {
+        for engine in named.map_err(unreadable)?.as_object().into_iter().flatten() {
+            let engine = read_as(engine.1.clone(), "an engine")?;
+            let entry = EngineEntry { engine };
+            if !entries.contains(&entry) {
+                entries.push(entry);
             }
-        };
-        entries[at].1.extend(job);
+        }
     }
     Ok(BrowseEnginesResult {
-        response: BrowseEnginesResultResponse {
-            engines: entries
-                .into_iter()
-                .map(|(engine, jobs)| EngineEntry {
-                    engine,
-                    jobs: (!jobs.is_empty()).then_some(jobs),
-                })
-                .collect(),
-        },
+        response: BrowseEnginesResultResponse { engines: entries },
     })
 }
 

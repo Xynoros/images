@@ -2,6 +2,7 @@
 //! holds the record, so a command's events for a stream are on the disk, their
 //! views changed and their facts queued before the next append is begun.
 
+use crate::commands::named_by_its_job;
 use crate::content::Content;
 use crate::locks::Locks;
 use serde::Serialize;
@@ -259,10 +260,13 @@ impl Archivist {
     }
 
     /// Hold what a command that takes a file into the record names: its
-    /// resource, and then the place of its file, as an upload holds them.
+    /// resource, or the one that the job it is for makes, and then the place of
+    /// its file, as an upload holds them.
     pub async fn hold_named(&self, command: &Object) -> Vec<OwnedMutexGuard<()>> {
         let mut held = Vec::new();
-        if let Some(resource_id) = text(command, "resourceId") {
+        let made = named_by_its_job(command);
+        let resource_id = made.as_deref().or_else(|| text(command, "resourceId"));
+        if let Some(resource_id) = resource_id {
             held.push(self.resources.hold(resource_id).await);
         }
         if let Some(uri) = text(command, "storageUri")
@@ -278,22 +282,19 @@ impl Archivist {
         locked(&self.record)
     }
 
+    /// What `act` makes of the record, which is held from before it is looked at
+    /// until `act` is done: nothing comes between what an append hangs on and the
+    /// append. All that `act` asks of the record, it asks of the one it is given.
+    pub fn holding<T, E>(&self, act: impl FnOnce(&mut Record) -> Result<T, E>) -> Result<T, E> {
+        tokio::task::block_in_place(|| act(&mut self.record()))
+    }
+
     /// Append events of one stream: put them on the disk, change the views,
     /// stage what changed, and queue the fact of each, carrying its annotation
     /// when its type calls for one. A resource's view is read for it, and may be
     /// large: whoever looked at it before drops theirs first.
     pub fn append(&self, events: Vec<Object>) -> Result<(), Refusal> {
-        self.append_and(events, |_| ())
-    }
-
-    /// Append events as [`Archivist::append`] does, and answer what `ask` makes of
-    /// them as they are stored.
-    pub fn append_and<T>(
-        &self,
-        events: Vec<Object>,
-        ask: impl FnOnce(&[Object]) -> T,
-    ) -> Result<T, Refusal> {
-        tokio::task::block_in_place(|| self.append_to(&mut self.record(), events, ask))
+        self.holding(|record| self.append_to(record, events, |_| ()))
     }
 
     /// Append an event of the vocabulary or of a principal, unless it says
@@ -301,24 +302,29 @@ impl Archivist {
     /// the record held once, so that of two alike sent at once, one is
     /// appended. Answers whether it was.
     pub fn append_unless_repeated(&self, event: Object) -> Result<bool, Refusal> {
-        tokio::task::block_in_place(|| {
-            let mut record = self.record();
+        self.holding(|record| {
             if record.repeats(&event)? {
                 return Ok(false);
             }
-            self.append_to(&mut record, vec![event], |_| ())?;
+            self.append_to(record, vec![event], |_| ())?;
             Ok(true)
         })
     }
 
-    /// Append to the record while it is held. Where the disk may not have what
-    /// the log holds the process ends, before anything reads the record again.
-    fn append_to<T>(
+    /// Append to the record while it is held, and answer what `ask` makes of the
+    /// events as they are stored. A resource that the record does not
+    /// hold has no log, and only the event that makes the resource begins one.
+    /// Where the disk may not have what the log holds the process ends, before
+    /// anything reads the record again.
+    pub fn append_to<T>(
         &self,
         record: &mut Record,
         events: Vec<Object>,
         ask: impl FnOnce(&[Object]) -> T,
     ) -> Result<T, Refusal> {
+        if record.is_of_none_held(&events)? {
+            return Err(Refusal::resource_not_found());
+        }
         let appended = match record.append(events) {
             Ok(appended) => appended,
             Err(NotAppended::Refused(why)) => return Err(why.into()),
@@ -426,20 +432,6 @@ impl Archivist {
             let record = self.record();
             let mut events = record.resource_events(resource_id)?;
             ask(&mut events)
-        })?)
-    }
-
-    /// A resource's view, or none, and what `ask` makes of its events, oldest
-    /// first: read together, for an append that hangs on them.
-    pub fn held_to_append<T>(
-        &self,
-        resource_id: &str,
-        ask: impl FnOnce(&mut Events) -> Result<T, RecordError>,
-    ) -> Result<(Option<Object>, T), Refusal> {
-        Ok(tokio::task::block_in_place(|| {
-            let mut record = self.record();
-            let answer = record.ask_resource_to_append(resource_id, ask)?;
-            Ok::<_, RecordError>((record.view(resource_id)?, answer))
         })?)
     }
 

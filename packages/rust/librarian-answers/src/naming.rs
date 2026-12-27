@@ -6,6 +6,7 @@
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
+use xynolog::types::Agent;
 use xynolog_core::naming;
 
 use crate::reads::Profiles;
@@ -34,7 +35,13 @@ pub async fn named<T: Serialize + DeserializeOwned>(
     };
     let held = held
         .into_iter()
-        .map(|(did, profile)| Ok((did, serde_json::to_value(profile)?)))
+        .map(|agent| {
+            let did = match &agent {
+                Agent::AgentPerson(person) => person.id.clone(),
+                Agent::AgentSoftware(software) => software.id.clone(),
+            };
+            Ok((did, serde_json::to_value(agent)?))
+        })
         .collect::<Result<Map<String, Value>, serde_json::Error>>()?;
     naming::name(&mut said, &held);
     serde_json::from_value(said)

@@ -14,6 +14,7 @@ mod bus;
 mod commands;
 mod content;
 mod conversations;
+mod jobs;
 mod locks;
 mod representations;
 mod serve;

@@ -11,8 +11,8 @@ use xynolog::channels::{
 };
 use xynolog::errors::{BusRequestErrorCode, RequestFailure};
 use xynolog::types::{
-    Annotation, AnnotationId, BrowseAnnotationRequest, BrowseConversationsRequest,
-    BrowseProfilesRequest, BrowseResourceRequest, ConversationId, Profile, ResourceId, UserId,
+    Agent, Annotation, AnnotationId, BrowseAnnotationRequest, BrowseConversationsRequest,
+    BrowseProfilesRequest, BrowseResourceRequest, ConversationId, ResourceId, UserId,
 };
 use xynolog_service::follower::RecordUnread;
 
@@ -124,19 +124,19 @@ impl BusProfiles {
 impl Profiles for BusProfiles {
     /// More principals than one request may ask after are asked after in
     /// parts, in order.
-    async fn of(&self, dids: &[UserId]) -> Result<BTreeMap<String, Profile>, ProfilesUnread> {
-        let mut profiles = BTreeMap::new();
+    async fn of(&self, dids: &[UserId]) -> Result<Vec<Agent>, ProfilesUnread> {
+        let mut named = Vec::new();
         for part in dids.chunks(self.asked_at_once) {
             let asking = BrowseProfilesRequest {
-                dids: part.to_vec(),
+                dids: Some(part.to_vec()),
             };
             let answered = self
                 .bus
                 .request::<BrowseProfilesRequested>(&asking, None)
                 .await
                 .map_err(|failure| ProfilesUnread(failure.to_string()))?;
-            profiles.extend(answered.response.profiles);
+            named.extend(answered.response.profiles);
         }
-        Ok(profiles)
+        Ok(named)
     }
 }

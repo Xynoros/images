@@ -17,7 +17,6 @@ use xynolog::service_texts::{
     archivist_messages_refusals_storage_uri_outside,
     archivist_messages_refusals_storage_uri_scheme,
 };
-use xynolog::types::ResourceId;
 use xynolog_archivist_record::disk;
 use xynolog_archivist_record::names::Place;
 use xynolog_archivist_staging::Staging;
@@ -91,13 +90,6 @@ pub fn checksum(bytes: &[u8]) -> String {
     let mut context = Context::new(&SHA256);
     context.update(bytes);
     hex(context.finish().as_ref())
-}
-
-/// The id of the resource that two strings name: the first half of the
-/// checksum of the two, as compact JSON.
-pub fn named_by(names: [&str; 2]) -> ResourceId {
-    let named = serde_json::to_vec(&names).expect("two strings serialize");
-    ResourceId::new(&checksum(&named)[..32]).expect("32 hexadecimal digits are a ResourceId")
 }
 
 /// `value` as canonical JSON: the members of each object in the order of their
@@ -207,6 +199,42 @@ fn as_what_it_is_in_the_way(target: &Path) -> InTheWay {
     match std::fs::symlink_metadata(target) {
         Ok(there) if there.is_file() && there.len() == 0 => InTheWay::Empty,
         _ => InTheWay::Another,
+    }
+}
+
+/// A file that is written, and is not at its place yet. One that is never put
+/// there is taken out again.
+pub struct Ready {
+    root: PathBuf,
+    uri: String,
+    place: PathBuf,
+    staging: Arc<dyn Staging>,
+    target: PathBuf,
+    /// Where it is written, unless its place has the same bytes already.
+    beside: Option<PathBuf>,
+}
+
+impl Ready {
+    /// Put it at its place, whatever is there, and stage it.
+    pub fn put(mut self) -> Result<(), String> {
+        let named = match &self.beside {
+            Some(beside) => std::fs::rename(beside, &self.target),
+            None => disk::flush_file(&self.target),
+        };
+        named
+            .inspect(|()| self.beside = None)
+            .and_then(|()| disk::flush_name(&self.root, &self.target))
+            .map_err(|e| format!("cannot store {}: {e}", self.uri))?;
+        self.staging.stage(&self.place);
+        Ok(())
+    }
+}
+
+impl Drop for Ready {
+    fn drop(&mut self) {
+        if let Some(beside) = &self.beside {
+            let _ = std::fs::remove_file(beside);
+        }
     }
 }
 
@@ -368,6 +396,15 @@ impl Content {
     /// is replaced: no sender names such a place, so a crash left it, or a hand
     /// changed it. Whoever reads there finds the one or the other whole.
     pub async fn keep(&self, uri: &str, bytes: &[u8], checksum: &str) -> Result<(), String> {
+        let ready = self.ready(uri, bytes, checksum).await?;
+        tokio::task::spawn_blocking(move || ready.put())
+            .await
+            .unwrap_or_else(|error| Err(format!("cannot store {uri}: {error}")))
+    }
+
+    /// Have a file of `bytes`, whose checksum is `checksum`, ready to be put at
+    /// `uri`, as [`Content::keep`] puts one there.
+    pub async fn ready(&self, uri: &str, bytes: &[u8], checksum: &str) -> Result<Ready, String> {
         let target = self.resolve(uri)?;
         let is_there = self
             .checksum_at(uri)
@@ -377,21 +414,14 @@ impl Content {
             true => None,
             false => Some(written_beside(uri, &target, bytes).await?),
         };
-        let root = self.root.clone();
-        let kept = tokio::task::spawn_blocking(move || {
-            match &beside {
-                Some(beside) => std::fs::rename(beside, &target).inspect_err(|_| {
-                    let _ = std::fs::remove_file(beside);
-                })?,
-                None => disk::flush_file(&target)?,
-            }
-            disk::flush_name(&root, &target)
-        });
-        kept.await
-            .unwrap_or_else(|error| Err(error.into()))
-            .map_err(|e| format!("cannot store {uri}: {e}"))?;
-        self.staging.stage(self.place(uri)?.path());
-        Ok(())
+        Ok(Ready {
+            root: self.root.clone(),
+            uri: uri.to_owned(),
+            place: self.place(uri)?.path().to_owned(),
+            staging: self.staging.clone(),
+            target,
+            beside,
+        })
     }
 
     /// Take out the file of this checksum that [`Content::store_new`] put at

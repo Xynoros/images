@@ -6,7 +6,7 @@
 
 use crate::archivist::{Archivist, Refusal, display, read_as, recorded, text};
 use crate::commands::sender;
-use crate::content::{canonical, checksum, named_by};
+use crate::content::{canonical, checksum};
 use axum::body::Bytes;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -36,6 +36,7 @@ use xynolog_archivist_record::agents::{Attribution, attribution, did_to_agent};
 use xynolog_archivist_record::conversation::{Conversation, End, Entry, Run};
 use xynolog_archivist_record::shard::shard_path;
 use xynolog_archivist_record::{Object, RecordError};
+use xynolog_core::ids::resource_named_by;
 
 /// `command`, as the type Protocol states a command on the channel `C` is.
 fn sent_on<C: Channel>(command: &Object) -> Result<C::Payload, Refusal>
@@ -588,7 +589,7 @@ pub async fn put_message(
         instrument,
     } = message;
     let checksum = tokio::task::block_in_place(|| checksum(&bytes));
-    let resource_id = named_by([conversation_id.as_str(), turn_id.as_str()]);
+    let resource_id = resource_named_by([conversation_id.as_str(), turn_id.as_str()]);
     let _alone = archivist.conversations.hold(&conversation_id).await;
     let _files = archivist.files.read().await;
 

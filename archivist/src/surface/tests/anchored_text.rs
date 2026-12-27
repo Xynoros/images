@@ -1,24 +1,31 @@
 //! A resource's anchored text: where it is put, what is recorded and answered of
 //! it, what is sent again, and what is refused.
 
-use super::super::{Attributed, Sent, added, keyed_id, recorded, said};
+use super::super::{Attributed, Sent, added, recorded, said};
 use super::unread::asked;
-use super::{DRAWING, Kb, PDF, PERSON, PLACE, STROKES, by_hand, multipart, object, sent, upload};
+use super::{DRAWING, Kb, PDF, PERSON, PLACE, STROKES, by_hand, multipart, sent, upload};
 use crate::archivist::representations;
-use crate::bus;
 use crate::content::checksum;
+use crate::jobs::testing::{over, taken};
 use axum::http::StatusCode;
 use axum::response::Response;
 use serde_json::{Value, json};
-use xynolog::channels::{Channel, JobAssign, YieldUpdate};
-use xynolog::roles::XYNOLOG_WORKER_ROLE;
-use xynolog::service_texts::archivist_layout_chosen_files_anchored_text_path;
+use xynolog::channels::{Channel, YieldUpdate};
+use xynolog::service_texts::{
+    archivist_layout_chosen_files_anchored_text_path,
+    archivist_messages_http_representation_text_attempt_not_open as not_open,
+    archivist_messages_http_representation_text_half_cited as half_cited,
+    archivist_messages_http_representation_text_not_the_holder as not_the_holder,
+    archivist_messages_http_representation_text_of_another_job as not_for_this,
+    archivist_messages_http_representation_text_unassigned as unassigned,
+};
+use xynolog::types::{JobId, UserId};
 use xynolog_archivist_record::Object;
 use xynolog_archivist_record::shard::shard_path;
+use xynolog_core::ids::resource_of_job;
 
 const WORKER: &str = "did:web:kb.example:agents:xynolog-worker";
 const ANOTHER: &str = "did:web:kb.example:users:bea%40kb.example";
-const DISPATCHER: &str = "did:web:kb.example:agents:xynolog-dispatcher";
 const TEXT: &str = "application/vnd.xynolog.anchored-text+json";
 const LETTER: &str = "file://letter.pdf";
 const FIRST: &[u8] = b"%PDF-1.7 a letter";
@@ -54,17 +61,16 @@ async fn answer(response: Response) -> (StatusCode, Value) {
     (status, body.expect("the body is JSON"))
 }
 
-/// What `sender`, who holds `roles`, is answered that adds `text` to `resource`.
+/// What `sender` is answered that adds `text` to `resource`.
 async fn add(
     kb: &Kb,
-    (sender, roles): (&str, &[&str]),
+    sender: &str,
     resource: &str,
     fields: &[(&str, &str)],
     text: &[u8],
 ) -> (StatusCode, Value) {
     let sent = Sent {
         principal: sender.to_owned(),
-        roles: roles.iter().map(|role| (*role).to_owned()).collect(),
         key: "an addition".to_owned(),
         request: multipart(fields, &[("file", text)]),
     };
@@ -79,7 +85,7 @@ async fn is_added(
     fields: &[(&str, &str)],
     text: &[u8],
 ) -> Value {
-    let (status, body) = add(kb, (person, &[]), resource, fields, text).await;
+    let (status, body) = add(kb, person, resource, fields, text).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     body["representation"].clone()
 }
@@ -98,20 +104,11 @@ async fn renew(kb: &Kb, resource: &str, bytes: &[u8]) {
     renewed.expect("it has new bytes");
 }
 
-/// Assign `job`, with the members `more` holds, to the worker.
-async fn assign(kb: &Kb, resource: &str, job: &str, more: Value) {
-    let mut assigned = json!({
-        "_userId": DISPATCHER,
-        "resourceId": resource,
-        "jobId": job,
-        "holder": WORKER,
-        "requester": DISPATCHER,
-    });
-    for (name, value) in more.as_object().expect("an object") {
-        assigned[name] = value.clone();
-    }
-    let answered = bus::handle(&kb.archivist, JobAssign::NAME, &object(assigned)).await;
-    assert!(answered.is_none(), "an assignment is not answered");
+/// `WORKER` takes `job`, which gives its resource an anchored text: the attempt.
+async fn reading(kb: &Kb, resource: &str, job: &str) -> String {
+    let does = json!({ "jobType": "yield", "yields": "anchored-text" });
+    let attempt = taken(&kb.archivist, resource, job, WORKER, does).await;
+    attempt.to_string()
 }
 
 /// The place of the text of `content` that `resource` has.
@@ -146,21 +143,15 @@ fn a_text_is_put_at_its_place_and_recorded_with_what_was_said_of_it() {
     by_hand(async {
         let kb = Kb::new();
         let resource = kb.shown_as(PDF, LETTER, FIRST).await;
-        assign(
-            &kb,
-            &resource,
-            "job-1",
-            json!({ "jobType": "yield", "yields": "anchored-text" }),
-        )
-        .await;
+        let attempt = reading(&kb, &resource, "job-1").await;
         let (content, text) = (checksum(FIRST), saying("Hello"));
         let more = [
             ("jobId", "job-1"),
+            ("attempt", &attempt),
             ("language", "en"),
             ("instrument", READER),
         ];
-        let worker = (WORKER, [XYNOLOG_WORKER_ROLE].as_slice());
-        let (status, body) = add(&kb, worker, &resource, &of(&content, &more), &text).await;
+        let (status, body) = add(&kb, WORKER, &resource, &of(&content, &more), &text).await;
         assert_eq!(status, StatusCode::OK, "{body}");
 
         let events = kb.events_of(&resource);
@@ -259,7 +250,7 @@ fn a_text_takes_the_place_of_the_one_it_names_and_of_no_other() {
         let refused = async |more: &[(&str, &str)], has: &str| {
             let before = state(&kb, &resource);
             let fields = of(&content, more);
-            let (status, body) = add(&kb, (ANOTHER, &[]), &resource, &fields, &second).await;
+            let (status, body) = add(&kb, ANOTHER, &resource, &fields, &second).await;
             assert_eq!(status, StatusCode::CONFLICT, "{more:?}");
             let why = format!("This content has another anchored text: {has}");
             assert_eq!(body, json!({ "error": why }), "{more:?}");
@@ -300,7 +291,7 @@ fn a_text_of_a_content_the_display_had_before_is_kept_and_not_shown() {
         let again = is_added(&kb, ANOTHER, &resource, &of(&earlier, &[]), &late).await;
         assert_eq!(again, of_earlier);
         let another = of(&earlier, &[]);
-        let (status, _) = add(&kb, (PERSON, &[]), &resource, &another, &saying("No")).await;
+        let (status, _) = add(&kb, PERSON, &resource, &another, &saying("No")).await;
         assert_eq!(status, StatusCode::CONFLICT);
         assert_eq!(state(&kb, &resource), before);
 
@@ -309,19 +300,22 @@ fn a_text_of_a_content_the_display_had_before_is_kept_and_not_shown() {
     });
 }
 
-/// Whether the job may give the resource a text is told before anything is told
-/// of the text.
+/// Whether its sender may write for the job is told before anything is told of
+/// the text.
 #[test]
-fn a_text_cites_a_job_of_its_sender_s_that_gives_the_resource_one() {
+fn a_text_for_a_job_is_taken_from_the_holder_of_one_that_gives_the_resource_one() {
     by_hand(async {
         let kb = Kb::new();
         let source = kb.resource("file://a.png", b"a picture").await;
-        assign(&kb, &source, "job-made", json!({ "jobType": "yield" })).await;
+        let does = json!({ "jobType": "yield", "yields": "resource" });
+        let making = taken(&kb.archivist, &source, "job-made", WORKER, does.clone()).await;
+        let making = making.to_string();
         let made = [
             ("storageUri", LETTER),
             ("format", PDF),
             ("sourceResourceId", source.as_str()),
             ("jobId", "job-made"),
+            ("attempt", &making),
         ];
         let made = Sent {
             principal: WORKER.to_owned(),
@@ -329,62 +323,93 @@ fn a_text_cites_a_job_of_its_sender_s_that_gives_the_resource_one() {
         };
         let answer = recorded(&kb.archivist, made).await;
         assert_eq!(answer.status(), StatusCode::OK);
-        let resource = keyed_id(WORKER, LETTER).to_string();
-        for (job, more) in [
-            (
-                "job-text",
-                json!({ "jobType": "yield", "yields": "anchored-text" }),
-            ),
-            (
-                "job-summary",
-                json!({ "jobType": "yield", "yields": "resource" }),
-            ),
+        let resource = resource_of_job(&"job-made".parse().expect("an id"));
+        reading(&kb, &resource, "job-text").await;
+        over(&kb.archivist, &resource, "job-text", "job:failed").await;
+        let text = reading(&kb, &resource, "job-text").await;
+        assert_eq!(text, "2");
+        for (job, does) in [
+            ("job-summary", does),
             ("job-mark", json!({ "jobType": "mark" })),
         ] {
-            assign(&kb, &resource, job, more).await;
+            taken(&kb.archivist, &resource, job, WORKER, does).await;
         }
 
         let content = checksum(FIRST);
-        let worker = (WORKER, [XYNOLOG_WORKER_ROLE].as_slice());
-        let person = (PERSON, [].as_slice());
-        let unknown = format!(
-            "The log of {resource} holds no assignment of job job-none, and the job did not make it"
-        );
-        let held = |job: &str| format!("Job {job}'s recorded holder is {WORKER}, not {PERSON}");
-        for (sender, job, why) in [
+        let id = |id: &str| id.parse::<JobId>().expect("an id");
+        let worker: UserId = WORKER.parse().expect("a user's id");
+        let held = |job: &str| not_the_holder(&id(job), &worker, PERSON);
+        let (precondition, bad) = (StatusCode::PRECONDITION_FAILED, StatusCode::BAD_REQUEST);
+        for (sender, job, attempt, status, why) in [
+            (WORKER, Some("job-text"), None, bad, half_cited()),
+            (WORKER, None, Some("1"), bad, half_cited()),
             (
-                worker,
-                None,
-                "A worker cites the job an anchored text is for".to_owned(),
+                WORKER,
+                Some("job-none"),
+                Some("1"),
+                precondition,
+                unassigned(&resource, &id("job-none")),
             ),
-            (worker, Some("job-none"), unknown.clone()),
-            (person, Some("job-none"), unknown),
-            (person, Some("job-text"), held("job-text")),
-            (person, Some("job-made"), held("job-made")),
             (
-                worker,
+                PERSON,
+                Some("job-text"),
+                Some("2"),
+                precondition,
+                held("job-text"),
+            ),
+            (
+                PERSON,
+                Some("job-made"),
+                Some("1"),
+                precondition,
+                held("job-made"),
+            ),
+            (
+                WORKER,
+                Some("job-text"),
+                Some("1"),
+                precondition,
+                not_open("1", &id("job-text")),
+            ),
+            (
+                WORKER,
+                Some("job-text"),
+                Some("3"),
+                precondition,
+                not_open("3", &id("job-text")),
+            ),
+            (
+                WORKER,
                 Some("job-summary"),
-                "Job job-summary yields no anchored text".to_owned(),
+                Some("1"),
+                bad,
+                not_for_this(&id("job-summary"), &resource),
             ),
             (
-                worker,
+                WORKER,
                 Some("job-mark"),
-                "Job job-mark yields no anchored text".to_owned(),
+                Some("1"),
+                bad,
+                not_for_this(&id("job-mark"), &resource),
             ),
         ] {
             let before = state(&kb, &resource);
-            let more: Vec<_> = job.map(|job| ("jobId", job)).into_iter().collect();
+            let mut more: Vec<_> = job.map(|job| ("jobId", job)).into_iter().collect();
+            more.extend(attempt.map(|attempt| ("attempt", attempt)));
             let refused = add(&kb, sender, &resource, &of(&content, &more), b"no text").await;
-            assert_eq!(refused, (StatusCode::FORBIDDEN, json!({ "error": why })));
+            assert_eq!(refused, (status, json!({ "error": why })));
             assert_eq!(state(&kb, &resource), before, "{why}");
         }
 
         let mut replaced = None;
-        for (job, word) in [("job-made", "Made"), ("job-text", "Read")] {
-            let mut more = vec![("jobId", job)];
+        for (job, attempt, word) in [
+            ("job-made", making.as_str(), "Made"),
+            ("job-text", &text, "Read"),
+        ] {
+            let mut more = vec![("jobId", job), ("attempt", attempt)];
             more.extend(replaced.as_deref().map(|text| ("replaces", text)));
             let text = saying(word);
-            let (status, body) = add(&kb, worker, &resource, &of(&content, &more), &text).await;
+            let (status, body) = add(&kb, WORKER, &resource, &of(&content, &more), &text).await;
             assert_eq!(status, StatusCode::OK, "{job}: {body}");
             replaced = Some(checksum(&text));
         }
@@ -458,13 +483,13 @@ fn a_text_that_is_none_or_none_of_the_resource_s_is_not_taken() {
             ),
         ] {
             let before = state(&kb, resource);
-            let (status, body) = add(&kb, (PERSON, &[]), resource, &fields, bytes).await;
+            let (status, body) = add(&kb, PERSON, resource, &fields, bytes).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{what}: {body}");
             let said = body["error"].as_str().expect("it says why");
             assert!(said.contains(why), "{what}: {said}");
             assert_eq!(state(&kb, resource), before, "{what}");
         }
-        let nowhere = add(&kb, (PERSON, &[]), "none", &of(&content, &[]), &text).await;
+        let nowhere = add(&kb, PERSON, "none", &of(&content, &[]), &text).await;
         assert_eq!(nowhere.0, StatusCode::NOT_FOUND);
     });
 }
@@ -544,14 +569,14 @@ fn an_added_file_is_answered_with_when_it_was_added_and_by_whom() {
             ("format", DRAWING),
             ("rel", "source"),
         ];
-        let (_, first) = add(&kb, (ANOTHER, &[]), &resource, &fields, STROKES).await;
+        let (_, first) = add(&kb, ANOTHER, &resource, &fields, STROKES).await;
         let held = kb.archivist.held_view(&resource).expect("it is read");
         let held = held.expect("it has a view");
         let held = representations(&held).find(|held| held["mediaType"] == DRAWING);
         assert_eq!(first["representation"], json!(held));
         assert_eq!(first["representation"]["generator"]["@id"], ANOTHER);
         assert!(first["representation"]["created"].is_string());
-        let (_, again) = add(&kb, (PERSON, &[]), &resource, &fields, STROKES).await;
+        let (_, again) = add(&kb, PERSON, &resource, &fields, STROKES).await;
         assert_eq!(again, first);
     });
 }

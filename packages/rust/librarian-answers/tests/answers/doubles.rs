@@ -13,9 +13,9 @@ use xynolog::client::{ClientOptions, ClientTiming, XynologClient};
 use xynolog::testing::{FaultyTransport, InMemoryContent};
 use xynolog::transport::Transport;
 use xynolog::types::{
-    AnchoredTextFieldsFormat, Annotation, AnnotationId, Binary, ConversationId, InferenceLimits,
-    InferenceProvider, Motivation, Profile, ResourceDescriptor, ResourceId, ResourceRepresentation,
-    SmeltSettledOutcome, UserId,
+    Agent, AnchoredTextFieldsFormat, Annotation, AnnotationId, Binary, ConversationId,
+    InferenceLimits, InferenceProvider, Motivation, ResourceDescriptor, ResourceId,
+    ResourceRepresentation, SmeltSettledOutcome, UserId,
 };
 use xynolog_graph::store::{
     EntityTypeCount, GraphConnection, GraphError, GraphReader, Reference, ResourceListing,
@@ -317,7 +317,7 @@ pub const ADA: &str = "did:web:kb.example:users:ada";
 /// says why.
 #[derive(Default)]
 pub struct HeldProfiles {
-    pub held: BTreeMap<String, Profile>,
+    pub held: Vec<Agent>,
     pub unread: Option<&'static str>,
     pub asked: Asked<Vec<UserId>>,
 }
@@ -326,28 +326,28 @@ impl HeldProfiles {
     /// Ada has a profile, and nobody else has.
     pub fn of_ada() -> HeldProfiles {
         HeldProfiles {
-            held: BTreeMap::from([(ADA.to_owned(), called("Ada Lovelace"))]),
+            held: vec![called(ADA, "Ada Lovelace")],
             ..HeldProfiles::default()
         }
     }
 }
 
-/// The profile of a principal that gave this name.
-pub fn called(name: &str) -> Profile {
-    read(&json!({"name": name, "since": "2026-01-01T00:00:00.000Z"}))
+/// The person `did` is, by this name.
+pub fn called(did: &str, name: &str) -> Agent {
+    read(&json!({"@type": "Person", "@id": did, "name": name}))
 }
 
 impl Profiles for HeldProfiles {
-    async fn of(&self, dids: &[UserId]) -> Result<BTreeMap<String, Profile>, ProfilesUnread> {
+    async fn of(&self, dids: &[UserId]) -> Result<Vec<Agent>, ProfilesUnread> {
         self.asked.of(dids.to_vec()).await;
         if let Some(why) = self.unread {
             return Err(ProfilesUnread(why.to_owned()));
         }
-        let held = dids.iter().filter_map(|did| {
-            let profile = self.held.get(did.as_str())?;
-            Some((did.to_string(), profile.clone()))
-        });
-        Ok(held.collect())
+        let is_asked_after = |agent: &&Agent| {
+            let stated = wire(agent);
+            dids.iter().any(|did| stated["@id"] == did.as_str())
+        };
+        Ok(self.held.iter().filter(is_asked_after).cloned().collect())
     }
 }
 
@@ -566,6 +566,10 @@ impl InferenceClient for Model {
             }),
             None => Err(StructuredReadError::new("nothing states the limits", "end_turn").into()),
         }
+    }
+
+    async fn known_limits(&self) -> Limits {
+        unreachable!("nobody waits to know its limits")
     }
 
     async fn holds_to_a_schema(&self) -> Result<(), InferenceError> {

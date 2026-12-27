@@ -236,7 +236,6 @@ impl Drop for Kb {
 fn sent(key: &str, fields: &[(&str, &str)], files: &[(&str, &[u8])]) -> Sent {
     Sent {
         principal: PERSON.to_owned(),
-        roles: Vec::new(),
         key: key.to_owned(),
         request: multipart(fields, files),
     }
