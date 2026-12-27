@@ -1,8 +1,8 @@
 # Containers and rebuild flow
 
-The e2e harness drives a stack of **containers**, through the
-gateway's. This doc describes how to rebuild the images used by
-the test stack from this repository.
+The specs drive a stack of **containers**, through the gateway. This doc
+describes how to rebuild the images used by the test stack from this
+repository.
 
 ## The moving parts
 
@@ -68,8 +68,9 @@ container ls | grep -E 'xynolog-.+-gateway'    # inspection only
 
 > Useful for *seeing* what is running. Do **not** feed these IPs to the e2e
 > suite — they change on every restart, and pointing the suite at the gateway
-> container also breaks `19-worker-vitals`, which expects the worker `local`'s `:24100`
-> on the same host as the gateway. Use `http://localhost:4000`, through the
+> container also breaks `test_19_worker_vitals`, which expects the worker
+> `local`'s `:24100` on the same host as the gateway. Use
+> `http://localhost:4000`, through the
 > [bridge](../README.md#container-networking-reaching-the-host).
 
 ## Building the `:local` images
@@ -107,21 +108,6 @@ The `ollama-gemma` Inference document avoids the API-key requirement if
 you only need to exercise non-inference paths.
 
 `xynolog start` stops and recreates the running containers, so their IPs
-change. **That is exactly why e2e should not use them** — its bridge goes to
-the host bridge address, `192.168.64.1`, which is
-stable across restarts. See
-[running.md](running.md#running-from-a-container-recommended-on-macos).
-
-## Playwright image tag must match `@playwright/test`
-
-The container invocation must use a tag matching the installed
-`@playwright/test`. Derive it (`PW=$(node -p "require('./node_modules/@playwright/test/package.json').version")`)
-rather than hardcoding. When the library is upgraded, pull the
-matching image:
-
-```sh
-container image pull mcr.microsoft.com/playwright:v<version>-noble
-```
-
-A mismatch produces a "please update docker image as well" error at
-test startup.
+change. **That is exactly why e2e should not use them** — its
+[bridge](../README.md#container-networking-reaching-the-host) goes to the host
+bridge address, `192.168.64.1`, which is stable across restarts.

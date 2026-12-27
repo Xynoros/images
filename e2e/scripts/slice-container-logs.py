@@ -13,14 +13,14 @@ Each ``--containers`` entry is a full container name or a bare product,
 as ``container_names.py`` resolves it.
 
 Why a host-side post-process? Apple Container's CLI is not reachable
-from inside the Playwright container that runs the tests, so per-test
-log capture has to happen outside the test process. Running this after
-a Playwright run gives every test (passing or failing) a set of
-per-container log slices alongside its other artifacts.
+from inside the container that runs the specs, so per-test log capture
+has to happen outside the test process. Running this after ``e2e/run.sh``
+gives every test it left evidence of a set of per-container log slices
+alongside that.
 
 Usage::
 
-    # After `npx playwright test`
+    # After e2e/run.sh
     python3 e2e/scripts/slice-container-logs.py
 
     # Override the test-results root or container list
@@ -41,10 +41,9 @@ Limitations
   unstructured stdout) are skipped — they show up in the verbatim
   ``<container>.full.log`` capture if ``--keep-full`` is passed.
 
-Implemented in Python (not Node) because the host runs ``container
-logs`` directly — the script can't move into a container without
-losing access to the host's container CLI, and Python 3 ships with
-macOS while Node does not.
+The host's own Python runs it, since the host runs ``container logs``:
+the script can't move into a container without losing access to the
+host's container CLI, and Python 3 ships with macOS.
 """
 
 # `from __future__ import annotations` lets the script keep modern
@@ -67,7 +66,7 @@ def parse_args() -> argparse.Namespace:
     here = Path(__file__).resolve().parent
     default_results_dir = here.parent / "test-results"
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--results-dir", type=Path, default=default_results_dir, help="Playwright test-results root (default: e2e/test-results)")
+    p.add_argument("--results-dir", type=Path, default=default_results_dir, help="Where the specs' results are (default: e2e/test-results)")
     p.add_argument(
         "--containers",
         default="gateway,worker,smelter",
@@ -149,7 +148,7 @@ def main() -> int:
 
     test_dirs = list_test_dirs(args.results_dir)
     if not test_dirs:
-        sys.stderr.write(f"[slice-logs] no test directories under {args.results_dir} — did you run `npx playwright test` first?\n")
+        sys.stderr.write(f"[slice-logs] no test directories under {args.results_dir} — did you run e2e/run.sh first?\n")
         return 1
 
     print(f"[slice-logs] results-dir: {args.results_dir}")

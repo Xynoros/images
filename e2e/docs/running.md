@@ -1,26 +1,25 @@
-# Running tests
+# Running the specs
+
+[`run.sh`](../run.sh) runs them in a container, against a stack that is up.
+Bringing the stack up is covered in [containers.md](containers.md). This doc
+covers invocation only.
 
 ## Requirements
 
-- A running gateway with a known user account, reachable from where
-  Playwright runs, and the issuer it signs in at.
-- The suite installed ([README](../README.md#quick-start)): the SDK's packages
-  in `.sdk/`, then `npm ci`.
-
-Bringing the stack up is covered in
-[containers.md](containers.md). This doc covers invocation only.
+- A running gateway with a known user account.
+- The Python SDK the stack's images were built with: `SDK_REPO` names an SDK
+  checkout at that commit, or `SDK_ARTIFACTS` an SDK artifact bundle.
 
 ## Environment variables
 
-Tests read three env vars. Two are required (no defaults, on purpose —
-we don't want tests to silently use a fallback account); one has a
-local-dev default.
+Three are required. They have no defaults, on purpose: no run signs in as
+someone, or writes to a knowledge base, that nobody named.
 
-| Var | Default | Purpose |
-|---|---|---|
-| `E2E_EMAIL` | (required) | User to sign in as. |
-| `E2E_PASSWORD` | (required) | Password for that user. |
-| `E2E_GATEWAY_URL` | `http://localhost:4000` | The gateway of the knowledge base under test. |
+| Var | Purpose |
+|---|---|
+| `E2E_GATEWAY_URL` | The gateway of the knowledge base under test, such as `http://localhost:4000`. |
+| `E2E_EMAIL` | User to sign in as. |
+| `E2E_PASSWORD` | Password for that user. |
 
 `XYNOLOG_BUS_LOG` turns on [the wire log](bus-logging.md), and three more
 configure [the Jaeger evidence](jaeger.md#configuration).
@@ -29,98 +28,68 @@ The user must exist in the stack's issuer. The stack flow in
 [containers.md](containers.md#restarting-the-stack-on-new-images) creates
 `admin@example.com` / `password` with `xynolog useradd`.
 
-## Running from a container (recommended on macOS)
+## Invocation
 
-The dev stack runs in Apple containers on the `192.168.64.0/24` bridge. What
-a person opens listens on the Mac's loopback, which no container reaches; what
-the containers dial listens on the **host bridge address, `192.168.64.1`**,
-which is stable across restarts. The gateway takes a second
-port there for containers, `:14000`. The suite reaches the stack
-through `e2e-localhost-bridge.mjs`, which forwards the container's
-`localhost:4000`, `:8080` and `:24100` to where a container reaches
-each, so the suite asks for the gateway and the worker's health at
-`http://localhost:*` (see the
-[README](../README.md#container-networking-reaching-the-host)).
-
-**Do not use the containers' own IPs** (from `container ls`). Two things
-break:
-
-- A stale address fails every test at its sign-in with
-  `connect EHOSTUNREACH` — and container IPs change on *every* stack restart.
-- `19-worker-vitals` derives the health endpoint of the worker `local` as
-  `<gateway-host>:24100`, which is only true when the published ports share a
-  host. Aim it at the gateway container and you get `ECONNREFUSED`.
-
-`--network host` is not an option either — a Docker flag; Apple's `container`
-rejects it with `Error: network host not found`.
-
-**Run all tests:**
+The arguments are pytest's, and a path is one below `e2e/`:
 
 ```sh
-PW=$(node -p "require('./node_modules/@playwright/test/package.json').version")
+# Every spec but the slow ones
+e2e/run.sh
 
-container run --rm \
-  -v "$(git rev-parse --show-toplevel):/workspace" \
-  -w /workspace/e2e \
-  -e E2E_EMAIL=admin@example.com \
-  -e E2E_PASSWORD=password \
-  -e E2E_GATEWAY_URL=http://localhost:4000 \
-  -e CI=1 \
-  "mcr.microsoft.com/playwright:v$PW-noble" \
-  sh -c 'node e2e-localhost-bridge.mjs & sleep 1; npm test'
+# One spec
+e2e/run.sh specs/test_02_open_resource.py
+
+# The tests with these words in their names
+e2e/run.sh -k finds_it
+
+# The slow ones of one spec, which run only when a -m names them
+e2e/run.sh -m slow specs/test_21_large_document.py
+
+# Up to the first failure
+e2e/run.sh -x
+
+# Those that failed in the last run
+e2e/run.sh --last-failed
+
+# What there is, and nothing run
+e2e/run.sh --collect-only --quiet
 ```
 
-> **`npm test`, not `npx playwright test`.** The `pretest` hook runs
-> `tsc --noEmit` first: skip it and an SDK signature change
-> surfaces as a runtime `TypeError` minutes into a run instead of a
-> file:line in seconds. `npm test` also excludes `@slow`.
->
-> **Derive the image tag, never hardcode it.** It must match the installed
-> library exactly.
+`make e2e` runs the same script against a knowledge base it makes, and gives it
+what `E2E_ARGS` holds.
 
-**Run one spec:** append the spec path as the last argument:
-
-```sh
-… npm test -- specs/02-open-resource.spec.ts
-```
-
-**Run one test within a spec:** add `-g '<title substring>'`:
-
-```sh
-… npm test -- -g 'a rectangle quotes the map'
-```
-
-**Repeat to catch flakes:** add `--repeat-each 5`. A deterministic
+**Repeat to catch flakes:** add `--count=5`. A deterministic
 test passes 5/5; one that races SSE fails a
 fraction of the time. Use this any time a test "works on my machine"
 but fails elsewhere, or before claiming a flake is fixed.
 
 ```sh
-… npm test -- specs/02-open-resource.spec.ts --repeat-each 5
+e2e/run.sh specs/test_02_open_resource.py --count=5
 ```
 
-## Running from the host
+A run writes its report to `e2e/test-results/`, in place of the last run's: see
+[debugging.md](debugging.md#the-report).
 
-If you have Node installed locally:
+## How it reaches the stack
+
+At `localhost`, under each container runtime: under Docker and Podman the
+container is on the host's network, and under Apple `container` a
+[bridge](../README.md#container-networking-reaching-the-host) forwards the
+container's `localhost` to the host. A container's own IP won't do, for the
+reasons the [quick start](../README.md#quick-start) gives.
+
+## An environment on the host
+
+For an editor, or for `--pdb`, with [uv](https://docs.astral.sh/uv/) installed:
 
 ```sh
+e2e/sync.sh "$(bash build-tools/prepare-sdk-artifacts.sh python)"
 cd e2e
-npx playwright install chromium    # one-time download, for the login page
-
-export E2E_EMAIL=admin@example.com
-export E2E_PASSWORD=password
-
-npm test
-
-# Without timeouts, up to the first failure, and stopping in Playwright's
-# inspector at each step of a sign-in:
-npm run test:debug
-
-# Playwright's test runner UI:
-npm run test:ui
+.venv/bin/pytest specs --pdb
 ```
 
-From the **host** (not a container), `http://localhost:4000` works directly —
-the stack publishes that port, and
-the default in the table above already points there, so no env override and no
-bridge is needed.
+A plain `uv sync` or `uv run` there takes the SDK out again: `uv.lock` doesn't
+have it.
+
+On a Mac under Apple `container` everything a spec asks for is at the host's
+own `localhost` but the worker's health, so `test_19_worker_vitals` fails there.

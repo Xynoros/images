@@ -1,9 +1,10 @@
-"""container_names.py: the containers a ``--containers`` list names, on a machine with several workers."""
+"""`scripts/container_names.py`: the containers a `--containers` list names, on a machine with several workers."""
 
 import subprocess
 
-import container_names
 import pytest
+
+from scripts import container_names
 
 RUNNING = """\
 ID                                    IMAGE                                  STATE
