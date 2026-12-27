@@ -13,6 +13,8 @@ mod following_cases;
 pub mod job_id;
 pub mod jobs;
 mod known;
+#[cfg(test)]
+mod log_cases;
 pub mod look;
 pub mod rules;
 mod steward;

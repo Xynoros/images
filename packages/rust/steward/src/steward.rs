@@ -36,9 +36,8 @@ use xynolog::timing::ClientTiming;
 use xynolog::transport::Transport;
 use xynolog::types::{
     Agent, AttributedEvent, BrowseEventsRequest, BrowseResourceRequest, BrowseResourcesRequest,
-    ConnectionState, JobAskCommand, JobCompletedPayload, JobFailedPayload, JobId, JobListRequest,
-    JobRule, JobStoredResult, ResourceClonedPayload, ResourceCreatedPayload, ResourceId,
-    StoredEventResponse, UserId,
+    ConnectionState, JobAskCommand, JobId, JobListRequest, JobRule, JobStoredResult,
+    ResourceClonedPayload, ResourceCreatedPayload, ResourceId, StoredEventResponse, UserId,
 };
 
 /// How many resources, and how many jobs, one page of a list is asked for.
@@ -574,27 +573,26 @@ impl Steward {
             return Ok((first, waits));
         }
         let id_of = |number| job_id(&rule.name, id, &content.checksum, number);
+        let held = |job: &JobId| {
+            let known = self.known();
+            let job = known.jobs.get(job)?;
+            Some(Stands::held(job, &content.checksum))
+        };
         // By the queue alone, as far as it goes; and then by the log, which is
         // read where the queue does not have a job.
-        let by = |told: Option<&[Told]>| {
-            does(rule, Timestamp::now(), id_of, |job| {
-                let held = self
-                    .known()
-                    .jobs
-                    .get(job)
-                    .map(|job| Stands::held(job, &content.checksum));
-                match (held, told) {
-                    (Some(stands), _) => Ok(Some(stands)),
-                    (None, Some(told)) => Ok(Stands::told(told, job, &content.checksum)),
-                    (None, None) => Err(()),
-                }
-            })
-        };
-        if let Ok(does) = by(None) {
+        let by_the_queue = does(rule, Timestamp::now(), id_of, |job| {
+            held(job).map(Some).ok_or(())
+        });
+        if let Ok(does) = by_the_queue {
             return Ok((first, does));
         }
-        let told = self.log_of(id).await?;
-        let does = by(Some(&told)).unwrap_or_else(|()| unreachable!("the log was read"));
+        let by_the_log = |events: &[AttributedEvent]| {
+            does(rule, Timestamp::now(), id_of, |job| match held(job) {
+                Some(stands) => Ok(Some(stands)),
+                None => Ok(Stands::told(&told_of(events, job)?, job, &content.checksum)),
+            })
+        };
+        let does = self.log_of(id, by_the_log).await?;
         Ok((first, does))
     }
 
@@ -655,28 +653,40 @@ impl Steward {
         .await
     }
 
-    /// What a resource's log tells of its jobs, a type of event at a time: its
-    /// other events, which can be many, are not asked for.
-    async fn log_of(&self, id: &ResourceId) -> Result<Vec<Told>, Failed> {
+    /// What `told` makes of the events of a resource's log that are of jobs.
+    /// They are read a type at a time: its other events, which can be many, are
+    /// not asked for.
+    async fn log_of<T>(
+        &self,
+        id: &ResourceId,
+        told: impl FnOnce(&[AttributedEvent]) -> Result<T, String>,
+    ) -> Result<T, Failed> {
+        let of_type = |event_type: Option<&str>| BrowseEventsRequest {
+            resource_id: id.clone(),
+            r#type: event_type.map(str::to_owned),
+            user_id: None,
+            limit: None,
+        };
         let types = [
             JobAssigned::NAME,
             JobCompleted::NAME,
             JobFailed::NAME,
             JobCancelled::NAME,
         ];
-        let reads = types.map(|event_type| async move {
-            let request = BrowseEventsRequest {
-                resource_id: id.clone(),
-                r#type: Some(event_type.to_owned()),
-                user_id: None,
-                limit: None,
-            };
-            self.read::<BrowseEventsRequested, Vec<Told>>(&request, Some(id), |answer| {
-                answer.response.events.iter().map(told_by).collect()
-            })
-            .await
+        let reads = types.map(|event_type| {
+            let request = of_type(Some(event_type));
+            async move {
+                self.read::<BrowseEventsRequested, _>(&request, Some(id), |answer| {
+                    Ok(answer.response.events)
+                })
+                .await
+            }
         });
-        Ok(try_join_all(reads).await?.concat())
+        let events = try_join_all(reads).await?.concat();
+        // The four are one read of the log, and it is that which fails where a
+        // line cannot be gone by.
+        let told = told(&events).map_err(Why::from);
+        self.settled::<BrowseEventsRequested, T>(&of_type(None), Some(id), told)
     }
 
     /// What `told` makes of the answer to a read, `of` a resource where it is
@@ -760,49 +770,53 @@ fn first_said(event: &AttributedEvent) -> Result<First, String> {
     })
 }
 
-/// What an event of a job tells of it.
-fn told_by(event: &AttributedEvent) -> Result<Told, String> {
-    #[derive(serde::Deserialize)]
-    struct OfAJob {
-        #[serde(rename = "jobId")]
-        job_id: JobId,
-    }
-    let ended = |how| -> Result<What, String> {
-        let at = event.timestamp.parse();
-        Ok(What::Ended {
-            at: at.map_err(|error: jiff::Error| error.to_string())?,
-            how,
+/// What `events` tell of the job `id`. A line of another job is passed over
+/// with nothing of it read but whose it is: a log is older than the software
+/// that reads it, and keeps jobs of kinds there are no more.
+fn told_of(events: &[AttributedEvent], id: &JobId) -> Result<Vec<Told>, String> {
+    events
+        .iter()
+        .filter(|event| event.payload.get("jobId") == Some(&json!(id)))
+        .map(|event| {
+            Ok(Told {
+                job_id: id.clone(),
+                sequence: event.metadata.sequence_number,
+                what: what_of(event)?,
+            })
         })
-    };
-    let what = match event.r#type.as_str() {
-        JobAssigned::NAME => What::Assigned,
+        .collect()
+}
+
+/// What an event of a job tells of it.
+fn what_of(event: &AttributedEvent) -> Result<What, String> {
+    let how = match event.r#type.as_str() {
+        JobAssigned::NAME => return Ok(What::Assigned),
         JobCompleted::NAME => {
-            let completed: JobCompletedPayload = payload_of(event)?;
-            let result: Option<JobStoredResult> = completed
-                .result
-                .map(|result| serde_json::from_value(Value::Object(result)))
-                .transpose()
-                .map_err(|error| format!("the result of {}: {error}", completed.job_id))?;
-            ended(End::Completed {
+            let result: Option<JobStoredResult> = member(event, "result")?;
+            End::Completed {
                 content_checksum: result.as_ref().and_then(content_of),
-            })?
-        }
-        JobFailed::NAME => {
-            let failed: JobFailedPayload = payload_of(event)?;
-            if failed.will_retry == Some(true) {
-                What::PutBack
-            } else {
-                ended(End::Failed(failed.failure_class))?
             }
         }
-        JobCancelled::NAME => ended(End::Cancelled)?,
+        JobFailed::NAME => {
+            if member(event, "willRetry")? == Some(true) {
+                return Ok(What::PutBack);
+            }
+            End::Failed(member(event, "failureClass")?)
+        }
+        JobCancelled::NAME => End::Cancelled,
         other => return Err(format!("a {other} was not asked for")),
     };
-    Ok(Told {
-        job_id: payload_of::<OfAJob>(event)?.job_id,
-        sequence: event.metadata.sequence_number,
-        what,
-    })
+    let at = event.timestamp.parse();
+    let at = at.map_err(|error| format!("the time of the event {}: {error}", event.id))?;
+    Ok(What::Ended { at, how })
+}
+
+/// What an event's payload has under `name`, or none where it has nothing.
+fn member<T: DeserializeOwned>(event: &AttributedEvent, name: &str) -> Result<Option<T>, String> {
+    let stated = event.payload.get(name);
+    let read = stated.map(|stated| serde_json::from_value(stated.clone()));
+    read.transpose()
+        .map_err(|error| format!("{name} of the {} event {}: {error}", event.r#type, event.id))
 }
 
 /// Each opening of a stream, the first and each after a drop.
