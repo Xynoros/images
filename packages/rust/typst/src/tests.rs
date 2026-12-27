@@ -223,7 +223,10 @@ async fn a_run_that_is_not_done_in_its_time_is_ended_and_its_source_is_as_one_re
 async fn a_compile_that_ends_badly_ends_itself_alone() {
     let stand_in = StandIn::new("ends-badly").await;
     // One script, written before any run begins: each source is what it does.
-    let mut typst = stand_in.does("read -r line < doc.typ\neval \"$line\"");
+    let typst = stand_in.does("read -r line < doc.typ\neval \"$line\"");
+    // The others have their whole time, so that none ends for it on a slow machine.
+    let mut hurried = TypstCompiler::running(typst.program.path.clone());
+    hurried.program.limits.time = Duration::from_secs(2);
     let itself = std::process::id();
     let beside = typst.compile("exec sleep 1\n").await;
     assert_eq!(
@@ -232,11 +235,10 @@ async fn a_compile_that_ends_badly_ends_itself_alone() {
             "`typst compile` exited well and printed no PDF".to_owned()
         ))
     );
-    typst.program.limits.time = Duration::from_secs(2);
     let (beside, crashed, endless, hungry, loud) = tokio::join!(
         typst.compile("read -r line < doc.typ; printf '%%PDF-BESIDE'; exec sleep 1\n"),
         typst.compile("kill -SEGV $$\n"),
-        typst.compile("while :; do :; done\n"),
+        hurried.compile("while :; do :; done\n"),
         typst.compile("x=0123456789abcdef; while :; do x=$x$x; done\n"),
         typst.compile("x=0123456789abcdef; x=$x$x$x$x; x=$x$x$x$x; x=$x$x$x$x; x=$x$x$x$x; while :; do echo $x; done\n"),
     );
