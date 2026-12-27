@@ -78,6 +78,7 @@ use xynolog::types::{
     MessageUpload, PrincipalDid, RepresentationNotFound, RepresentationNotFoundCode, ResourceId,
     RunId, TurnId,
 };
+use xynolog_archivist_record::log::Events;
 use xynolog_archivist_record::names::Place;
 use xynolog_archivist_record::{Object, ids};
 use xynolog_core::streams::StreamName;
@@ -1059,7 +1060,7 @@ async fn recorded(archivist: &Archivist, sent: Sent) -> Response {
         false => (None, Some(archivist.files.write().await)),
     };
     let made_by_this_upload: Result<bool, Unaddable> = async {
-        let made = archivist.events(&resource_id)?.into_iter().next();
+        let made = archivist.events(&resource_id, Events::first)?;
         if let Some(made) = &made
             && !commands::repeats(archivist, &command, is_clone, made)?
         {
@@ -1093,8 +1094,8 @@ async fn recorded(archivist: &Archivist, sent: Sent) -> Response {
                 // And an upload that shares the tree's files cannot tell that
                 // nobody has recorded its own. Sent again, it records what it
                 // left.
-                let recorded = archivist.events(&resource_id);
-                if alone.is_some() && recorded.is_ok_and(|events| events.is_empty()) {
+                let recorded = archivist.events(&resource_id, Events::first);
+                if alone.is_some() && recorded.is_ok_and(|first| first.is_none()) {
                     brought.take_back(archivist).await;
                 }
                 return Err(why.into());

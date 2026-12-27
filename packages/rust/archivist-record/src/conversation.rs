@@ -4,6 +4,7 @@
 
 use crate::{Object, RecordError};
 use serde_json::Value;
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use xynolog::channels::{
     Channel, ConversationRunEnded, ConversationRunStarted, ConversationToolReturned,
@@ -86,10 +87,12 @@ fn misfit(event: &Object, why: &str) -> RecordError {
 
 impl Conversation {
     /// What `events`, a conversation's from its first, add up to.
-    pub fn of(events: &[Object]) -> Result<Conversation, RecordError> {
+    pub fn of(
+        events: impl IntoIterator<Item = Result<impl Borrow<Object>, RecordError>>,
+    ) -> Result<Conversation, RecordError> {
         let mut conversation = Conversation::default();
         for event in events {
-            conversation.follow(event)?;
+            conversation.follow(event?.borrow())?;
         }
         Ok(conversation)
     }
@@ -213,9 +216,14 @@ impl Conversation {
 
 /// What the run `run_id` did, step by step, as `events`, those of its
 /// conversation, say.
-pub fn steps(events: &[Object], run_id: &RunId) -> Result<Vec<Step>, RecordError> {
+pub fn steps(
+    events: impl IntoIterator<Item = Result<impl Borrow<Object>, RecordError>>,
+    run_id: &RunId,
+) -> Result<Vec<Step>, RecordError> {
     let mut steps: Vec<Step> = Vec::new();
     for event in events {
+        let event = event?;
+        let event = event.borrow();
         let its_run = event
             .get("payload")
             .and_then(|payload| payload.get("runId"));
@@ -348,7 +356,7 @@ mod tests {
                 json!({ "name": "Sketches" }),
             ),
         ];
-        let conversation = Conversation::of(&events).expect("they fit");
+        let conversation = Conversation::of(events.iter().map(Ok)).expect("they fit");
 
         let turns: Vec<_> = conversation
             .turns()
@@ -412,7 +420,7 @@ mod tests {
                 "it has no `name`",
             ),
         ] {
-            let mut conversation = Conversation::of(&begun).expect("they fit");
+            let mut conversation = Conversation::of(begun.iter().map(Ok)).expect("they fit");
             let refused = conversation.follow(&next).expect_err(what).to_string();
             assert!(refused.contains(what), "{refused}");
             assert!(refused.contains("e-4"), "{refused}");
@@ -424,13 +432,13 @@ mod tests {
             returned(5, "r1", "a"),
             ended(5, "r1"),
         ] {
-            let mut conversation = Conversation::of(&over).expect("they fit");
+            let mut conversation = Conversation::of(over.iter().map(Ok)).expect("they fit");
             let refused = conversation.follow(&next).expect_err("the run is over");
             assert!(refused.to_string().contains("not open"), "{refused}");
         }
         let has_result = [&begun[..], &[returned(4, "r1", "a")]].concat();
-        let refused = Conversation::of(&[&has_result[..], &[returned(5, "r1", "a")]].concat())
-            .expect_err("the call has a result");
+        let twice = [&has_result[..], &[returned(5, "r1", "a")]].concat();
+        let refused = Conversation::of(twice.iter().map(Ok)).expect_err("the call has a result");
         assert!(
             refused.to_string().contains("a result already"),
             "{refused}"
@@ -439,14 +447,14 @@ mod tests {
 
     #[test]
     fn the_way_back_from_a_turn_is_the_turns_it_comes_after_and_itself() {
-        let conversation = Conversation::of(&[
+        let turns = [
             turn(1, "t1", None, None),
             turn(2, "t2", Some("t1"), None),
             turn(3, "t3", Some("t2"), None),
             turn(4, "beside", Some("t1"), None),
             turn(5, "apart", None, None),
-        ])
-        .expect("they fit");
+        ];
+        let conversation = Conversation::of(turns.iter().map(Ok)).expect("they fit");
         for (turn, is_on_it) in [
             ("t1", true),
             ("t2", true),
@@ -473,8 +481,8 @@ mod tests {
             called(7, "r1", &["c"]),
             returned(8, "r1", "b"),
         ];
-        Conversation::of(&events).expect("they fit");
-        let steps = steps(&events, &run_id("r1")).expect("they are read");
+        Conversation::of(events.iter().map(Ok)).expect("they fit");
+        let steps = steps(events.iter().map(Ok), &run_id("r1")).expect("they are read");
         let told: Vec<_> = steps
             .iter()
             .map(|step| {

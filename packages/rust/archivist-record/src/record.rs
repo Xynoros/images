@@ -5,10 +5,10 @@ use crate::ahead::{Found, ahead, found};
 use crate::catalog::{Catalog, Gathering};
 use crate::conversation::{self, Conversation, Step};
 use crate::index::UriIndex;
-use crate::log::{Appended, Log, NotAppended};
+use crate::log::{Appended, Events, Log, NotAppended};
 use crate::names::Ways;
 use crate::projections::Projections;
-use crate::view::{self, Views};
+use crate::view::{self, Changing, Views};
 use crate::{Object, RecordError};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -110,17 +110,16 @@ impl Record {
             [stream] => stream,
             _ => panic!("events of several streams are not appended together"),
         };
+        // As it is before the append: afterwards the log says more. Where it cannot
+        // be read the events are recorded all the same.
+        let before = match stream {
+            StreamName::Resource(id) => self.view(id),
+            _ => Ok(None),
+        };
         let appended = self.log.append(stream, events)?;
         match stream {
             StreamName::Resource(id) => {
-                let mut view = match self.views.get(id)? {
-                    Some(view) => view,
-                    None => {
-                        let mut earlier = self.log.read(stream)?.events;
-                        earlier.truncate(earlier.len().saturating_sub(appended.events.len()));
-                        view::build(id, &earlier).unwrap_or_else(|| view::empty(id))
-                    }
-                };
+                let mut view = before?.unwrap_or_else(|| view::empty(id));
                 let before = view::places(&view);
                 let held = view.contains_key("lastSequence");
                 view::apply(&mut view, &appended.events);
@@ -140,7 +139,7 @@ impl Record {
                         }
                         held
                     }
-                    None => Conversation::of(&self.log.read(stream)?.events)?,
+                    None => Conversation::of(self.log.events(stream)?)?,
                 };
                 self.conversations.insert(id.clone(), conversation);
             }
@@ -158,28 +157,33 @@ impl Record {
     /// tag schema equal to the one under its id, or the name a principal
     /// already has. It would change nothing.
     pub fn repeats(&mut self, event: &Object) -> Result<bool, RecordError> {
-        let recorded = self.log.read_to_append(&stream_of(event)?)?.events;
-        let last = recorded
-            .iter()
-            .rev()
-            .find(|held| held.get("type") == event.get("type") && subject(held) == subject(event));
-        Ok(last.is_some_and(|last| last.get("payload") == event.get("payload")))
+        self.log.ask_to_append(&stream_of(event)?, |recorded| {
+            let mut repeats = false;
+            for held in recorded {
+                let held = held?;
+                if held.get("type") == event.get("type") && subject(&held) == subject(event) {
+                    repeats = held.get("payload") == event.get("payload");
+                }
+            }
+            Ok(repeats)
+        })
     }
 
     /// Every event of a resource, oldest first.
-    pub fn resource_events(&self, resource_id: &str) -> Result<Vec<Object>, RecordError> {
+    pub fn resource_events(&self, resource_id: &str) -> Result<Events, RecordError> {
         let id = ResourceId::new(resource_id).map_err(NoStream::from)?;
-        Ok(self.log.read(&StreamName::Resource(id))?.events)
+        self.log.events(&StreamName::Resource(id))
     }
 
-    /// Every event of a resource, oldest first, for an append that hangs on
-    /// them.
-    pub fn resource_events_to_append(
+    /// What `ask` makes of every event of a resource, oldest first, for an
+    /// append that hangs on them.
+    pub fn ask_resource_to_append<T>(
         &mut self,
         resource_id: &str,
-    ) -> Result<Vec<Object>, RecordError> {
+        ask: impl FnOnce(&mut Events) -> Result<T, RecordError>,
+    ) -> Result<T, RecordError> {
         let id = ResourceId::new(resource_id).map_err(NoStream::from)?;
-        Ok(self.log.read_to_append(&StreamName::Resource(id))?.events)
+        self.log.ask_to_append(&StreamName::Resource(id), ask)
     }
 
     /// The conversation `id`: one with no turn, when it has no stream.
@@ -187,12 +191,13 @@ impl Record {
         static NONE: LazyLock<Conversation> = LazyLock::new(Conversation::default);
         if !self.conversations.contains_key(id) {
             let stream = StreamName::Conversation(id.clone());
-            let events = self.log.read_to_append(&stream)?.events;
-            if events.is_empty() {
+            let read = self
+                .log
+                .ask_to_append(&stream, |events| Conversation::of(events))?;
+            if read == *NONE {
                 return Ok(&NONE);
             }
-            self.conversations
-                .insert(id.clone(), Conversation::of(&events)?);
+            self.conversations.insert(id.clone(), read);
         }
         Ok(&self.conversations[id])
     }
@@ -200,7 +205,7 @@ impl Record {
     /// What the run `run_id` of the conversation `id` did, step by step.
     pub fn steps(&self, id: &ConversationId, run_id: &RunId) -> Result<Vec<Step>, RecordError> {
         let stream = StreamName::Conversation(id.clone());
-        conversation::steps(&self.log.read(&stream)?.events, run_id)
+        conversation::steps(self.log.events(&stream)?, run_id)
     }
 
     /// Every conversation that has a turn and can be read, in no order.
@@ -219,9 +224,12 @@ impl Record {
         } = self;
         let fetch = |stream: &StreamName| log.fetch(stream);
         ahead(&streams, fetch, |stream, fetched| {
-            let read = log.read_fetched(stream, fetched).and_then(|read| {
-                unread.notes.extend(read.unread);
-                Conversation::of(&read.events)
+            let read = fetched.and_then(|mut events| {
+                let conversation = Conversation::of(&mut events);
+                // A line that is no event is noted wherever it is.
+                events.by_ref().for_each(drop);
+                unread.notes.append(&mut events.unread);
+                conversation
             });
             match (stream, read) {
                 (StreamName::Conversation(id), Ok(conversation))
@@ -242,11 +250,36 @@ impl Record {
     pub fn view(&self, resource_id: &str) -> Result<Option<Object>, RecordError> {
         match self.views.get(resource_id)? {
             Some(view) => Ok(Some(view)),
-            None => Ok(view::build(
-                resource_id,
-                &self.resource_events(resource_id)?,
-            )),
+            None => {
+                let id = ResourceId::new(resource_id).map_err(NoStream::from)?;
+                let mut events = self.resource_events(&id)?;
+                Record::built(&self.log, &id, &mut events)
+            }
         }
+    }
+
+    /// The view that `events`, those of the resource's stream from its first, add
+    /// up to in sequence order: none where there are none. Each is let go once it
+    /// is applied. Where one comes after a later one, as when two histories were
+    /// joined by hand, all are read again and held, to be put in order.
+    fn built(
+        log: &Log,
+        id: &ResourceId,
+        events: &mut Events,
+    ) -> Result<Option<Object>, RecordError> {
+        let mut view = Changing::of(view::empty(id));
+        let mut any = false;
+        for event in events.by_ref() {
+            let event = event?;
+            if !view.is_in_order(&event) {
+                *events = log.events(&StreamName::Resource(id.clone()))?;
+                let all = events.collect::<Result<Vec<_>, _>>()?;
+                return Ok(view::build(id, &all));
+            }
+            view.apply(&event);
+            any = true;
+        }
+        Ok(any.then(|| view.changed()))
     }
 
     /// Every resource that has a view, as a list tells of it. The views are read
@@ -279,16 +312,18 @@ impl Record {
 
     /// Make a resource's view what `events` add up to, where `found` is what its
     /// file holds, add the places of its files to those `held`, and gather it for
-    /// the catalog. Answers where its view is: with no events it has none.
+    /// the catalog. Answers where its view is: with no events it has none. Where
+    /// they cannot all be read, nothing is changed.
     fn rebuild_view(
+        log: &Log,
         views: &Views,
         id: &ResourceId,
-        events: &[Object],
+        events: &mut Events,
         found: Found,
         held: &mut BTreeMap<String, ResourceId>,
         gathering: &mut Gathering,
     ) -> Result<Option<PathBuf>, RecordError> {
-        let Some(view) = view::build(id, events) else {
+        let Some(view) = Record::built(log, id, events)? else {
             return Ok(None);
         };
         let path = views.save_if_changed(id, &view, found)?;
@@ -326,32 +361,39 @@ impl Record {
         } = self;
         let fetch = |stream: &StreamName| {
             let fetched = match stream {
-                StreamName::Conversation(_) => Ok(Some(Vec::new())),
+                StreamName::Conversation(_) => Ok(Events::default()),
                 _ => log.fetch(stream),
             };
             let view = match stream {
                 // That of a stream that fails is not compared with anything.
-                StreamName::Resource(id) if fetched.is_ok() => views.path(id).ok(),
+                StreamName::Resource(id)
+                    if fetched.as_ref().is_ok_and(|events| !events.are_cut_short()) =>
+                {
+                    views.path(id).ok()
+                }
                 _ => None,
             };
             (fetched, view.map_or(Found::Nothing, |path| found(&path)))
         };
         ahead(&streams.names, fetch, |stream, (fetched, view)| {
-            let outcome = log.read_fetched(stream, fetched).and_then(|read| {
-                rebuilt.unread.notes.extend(read.unread);
-                match stream {
+            let outcome = fetched.and_then(|mut events| {
+                let outcome = match stream {
                     StreamName::Resource(id) => {
-                        let gathering = &mut gathering;
-                        Record::rebuild_view(views, id, &read.events, view, &mut held, gathering)
+                        let (events, gathering) = (&mut events, &mut gathering);
+                        Record::rebuild_view(log, views, id, events, view, &mut held, gathering)
                     }
                     StreamName::Vocabulary | StreamName::Principal(_) => {
-                        for event in &read.events {
-                            projections.apply(event)?;
-                        }
-                        Ok(None)
+                        // Read whole first: what half of a stream says may not be so.
+                        let all = events.by_ref().collect::<Result<Vec<_>, _>>();
+                        all.and_then(|all| {
+                            all.iter().try_for_each(|event| projections.apply(event))
+                        })
+                        .map(|()| None)
                     }
                     StreamName::Conversation(_) => Ok(None),
-                }
+                };
+                rebuilt.unread.notes.append(&mut events.unread);
+                outcome
             });
             let viewed = match outcome {
                 Ok(view) => {
@@ -435,6 +477,7 @@ mod tests {
         PERSISTED_EVENT_TYPES, PrincipalProfiled, Recorded, YieldCloned, YieldCreated, YieldMoved,
         YieldRepresentationAdded, YieldRepresentationRemoved, YieldTurnAdded, YieldUpdated,
     };
+    use xynolog::service_texts::archivist_layout_event_file_name;
 
     const ALICE: &str = "did:web:kb.example:users:alice%40kb.example";
     const BOB: &str = "did:web:kb.example:users:bob";
@@ -470,7 +513,7 @@ mod tests {
 
         fn file(&self, stream: &str) -> PathBuf {
             let stream = stream.parse().expect("a stream's name");
-            let first = xynolog::service_texts::archivist_layout_event_file_name(1);
+            let first = archivist_layout_event_file_name(1);
             self.record.log.stream_dir(&stream).join(first)
         }
 
@@ -765,7 +808,7 @@ mod tests {
     #[test]
     fn a_stream_that_cannot_be_read_costs_a_rebuild_no_other() {
         let alices = format!("principals/{ALICE}");
-        for (broken, left) in [
+        for (broken, number, left) in [
             (
                 "vocabulary",
                 json!({ "types": [], "schemas": [], "names": [[ALICE, "Alice"], [BOB, "Bob"]] }),
@@ -774,7 +817,10 @@ mod tests {
                 &alices,
                 json!({ "types": ["Person"], "schemas": [], "names": [[BOB, "Bob"]] }),
             ),
-        ] {
+        ]
+        .into_iter()
+        .flat_map(|(broken, left)| [(broken, 1, left.clone()), (broken, 2, left)])
+        {
             let mut kept = Kept::new();
             for event in [
                 entity_type(KB, "Person"),
@@ -784,16 +830,19 @@ mod tests {
             ] {
                 kept.append(&event);
             }
-            let file = kept.file(broken);
-            std::fs::remove_file(&file).expect("its file is taken away");
-            std::os::unix::fs::symlink(&file, &file).expect("a link to itself is made");
+            let first = kept.file(broken);
+            let file = first.with_file_name(archivist_layout_event_file_name(number));
+            if file == first {
+                std::fs::remove_file(&file).expect("its file is taken away");
+            }
+            made_unreadable(&file);
 
             assert_eq!(kept.record.log.misplaced().expect("looked for"), None);
             let rebuilt = kept.rebuilt();
-            assert_eq!(rebuilt.views, 1, "{broken}");
+            assert_eq!(rebuilt.views, 1, "{broken}, {number}");
             let failed = rebuilt.unread.failed;
-            assert_eq!(failed.len(), 1, "{broken}: {failed:?}");
-            assert_eq!(kept.projected(), left, "{broken}");
+            assert_eq!(failed.len(), 1, "{broken}, {number}: {failed:?}");
+            assert_eq!(kept.projected(), left, "{broken}, {number}");
         }
     }
 
@@ -893,7 +942,8 @@ mod tests {
             let record = &mut kept.record;
             record.append(types.map(tagged).to_vec()).expect("appended");
             let view = record.views.get("res-1").expect("read").expect("a view");
-            let events = record.resource_events("res-1").expect("read");
+            let events = record.resource_events("res-1").expect("found");
+            let events: Vec<_> = events.collect::<Result<_, _>>().expect("read");
             assert_eq!(Some(&view), view::build("res-1", &events).as_ref());
             assert_eq!(
                 view["resource"]["entityTypes"].as_array().map(Vec::len),
@@ -966,7 +1016,8 @@ mod tests {
             Some("res-1"),
             payload,
         ));
-        let events = kept.record.resource_events("res-1").expect("read");
+        let events = kept.record.resource_events("res-1").expect("found");
+        let events: Vec<_> = events.collect::<Result<_, _>>().expect("read");
         assert_eq!(Some(kept.viewed("res-1")), view::build("res-1", &events));
     }
 
@@ -1207,13 +1258,12 @@ mod tests {
 
         let (mut notes, mut failed, mut views) = (Vec::new(), Vec::new(), 0);
         for stream in &streams {
-            match kept.record.log.read(stream) {
-                Ok(read) => {
-                    notes.extend(read.unread);
-                    views += usize::from(matches!(stream, StreamName::Resource(_)));
-                }
+            let mut events = kept.record.log.events(stream).expect("it is found");
+            match events.by_ref().collect::<Result<Vec<_>, _>>() {
+                Ok(_) => views += usize::from(matches!(stream, StreamName::Resource(_))),
                 Err(error) => failed.push((stream.to_string(), error.to_string())),
             }
+            notes.append(&mut events.unread);
         }
         assert!(notes.len() > 5 && failed.len() > 5, "{notes:?} {failed:?}");
         let large_view = kept.record.views.path(large).expect("a path");
@@ -1232,6 +1282,102 @@ mod tests {
             let said = view["annotations"].to_string();
             assert!(said.contains(&long), "{large}");
         }
+    }
+
+    /// An event of `res-1` that adds an annotation whose text is of `length`.
+    fn annotated(id: &str, length: usize) -> Object {
+        let body = [json!({ "type": "TextualBody", "value": "x".repeat(length) })];
+        let annotation = json!({ "id": id, "motivation": "commenting", "body": body });
+        let added = json!({ "annotation": annotation });
+        event(MarkAdded::NAME, ALICE, Some("res-1"), added)
+    }
+
+    /// Read ahead and not: what comes before what cannot be read is in no view.
+    #[test]
+    fn a_history_that_cannot_be_read_to_its_end_leaves_the_view_as_it_was() {
+        for length in [1, LARGEST_AHEAD as usize] {
+            let mut kept = Kept::new();
+            kept.append(&created("res-1"));
+            let first = kept.file("resources/res-1");
+            let path = kept.record.views.path("res-1").expect("a path");
+            let before = std::fs::read(&path).expect("the view is read");
+            let listed_before = listed(&mut kept.record);
+            kept.append(&annotated("ann-1", length));
+            let whole = std::fs::read(&path).expect("the view is read");
+            std::fs::write(&path, &before).expect("the view is as it was");
+            let held = std::fs::read_to_string(&first).expect("its file is read");
+            std::fs::write(&first, format!("{held}no event\n")).expect("it is written");
+            let next = first.with_file_name(archivist_layout_event_file_name(2));
+            made_unreadable(&next);
+
+            let rebuilt = kept.rebuilt();
+            assert_eq!(rebuilt.views, 0);
+            let [(stream, why)] = &rebuilt.unread.failed[..] else {
+                panic!("one is not read: {:?}", rebuilt.unread.failed);
+            };
+            assert_eq!(stream, "resources/res-1");
+            assert!(why.contains(&next.display().to_string()), "{why}");
+            assert_eq!(rebuilt.unread.notes.len(), 1);
+            assert_eq!(std::fs::read(&path).expect("it is read"), before);
+            assert_eq!(listed(&mut kept.record), listed_before);
+
+            std::fs::remove_file(&next).expect("the link is taken away");
+            assert_eq!(kept.rebuilt().views, 1);
+            assert_eq!(std::fs::read(&path).expect("it is read"), whole);
+        }
+    }
+
+    /// As two histories that were joined by hand are.
+    #[test]
+    fn a_history_that_is_out_of_order_adds_up_to_what_it_does_in_order() {
+        let mut kept = Kept::new();
+        for event in [
+            created("res-1"),
+            annotated("ann-1", 1),
+            annotated("ann-2", 1),
+            annotated("ann-3", 1),
+        ] {
+            kept.append(&event);
+        }
+        let whole = kept.viewed("res-1");
+        let file = kept.file("resources/res-1");
+        let held = std::fs::read_to_string(&file).expect("its file is read");
+        let lines: Vec<&str> = held.lines().collect();
+        let joined = [lines[0], "no event", lines[3], lines[1], lines[2]].join("\n");
+        std::fs::write(&file, joined + "\n").expect("its file is written");
+
+        for name in ["ann-1", "ann-2", "ann-3"] {
+            assert!(whole["annotations"].to_string().contains(name), "{name}");
+        }
+        let path = kept.record.views.path("res-1").expect("a path");
+        std::fs::remove_file(&path).expect("the view is taken away");
+        let asked = kept.record.view("res-1").expect("the log is read");
+        assert_eq!(asked.as_ref(), Some(&whole));
+        let rebuilt = kept.rebuilt();
+        assert_eq!((rebuilt.views, rebuilt.unread.notes.len()), (1, 1));
+        assert_eq!(kept.viewed("res-1"), whole);
+    }
+
+    #[test]
+    fn an_event_is_recorded_though_neither_the_view_nor_the_history_can_be_read() {
+        let mut kept = Kept::new();
+        kept.append(&created("res-1"));
+        let first = kept.file("resources/res-1");
+        let next = first.with_file_name(archivist_layout_event_file_name(2));
+        std::fs::rename(&first, &next).expect("its file is the second");
+        made_unreadable(&first);
+        let path = kept.record.views.path("res-1").expect("a path");
+        std::fs::remove_file(&path).expect("the view is taken away");
+
+        let mut record = kept.found();
+        let refused = record.append(vec![annotated("ann-1", 1)]);
+        assert!(
+            matches!(refused, Err(NotAppended::Refused(_))),
+            "{refused:?}"
+        );
+        let recorded = std::fs::read_to_string(&next).expect("its file is read");
+        assert_eq!(recorded.lines().count(), 2);
+        assert!(!path.exists());
     }
 
     /// A copy of a view beside the views is no second resource.
