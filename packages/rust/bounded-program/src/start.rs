@@ -55,9 +55,9 @@ pub(crate) async fn start(mut command: Command) -> Result<(Child, Group, Starter
         .name("starts-a-program".to_owned())
         .spawn(move || {
             let _entered = runtime.enter();
-            let program = command.spawn().and_then(|mut program| {
+            let program = command.spawn().and_then(|program| {
                 let group = Group::of(&program);
-                limits::first_to_go(&mut program)?;
+                limits::first_to_go(&program)?;
                 Ok((program, group))
             });
             if starts.send(program).is_ok() {

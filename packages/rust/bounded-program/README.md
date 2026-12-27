@@ -46,7 +46,10 @@ things, each of which needs the others:
   sets `fs.suid_dumpable` to 1. That is a setting for debugging, and no
   container can change it.
 - **The program has no capability**, which would let it read them all the same,
-  and what it starts gains none.
+  and what it starts gains none. Where a container gives its processes
+  capabilities, as Apple's `container` does, this is what hides those that aren't
+  ours: a user with capabilities may read every file, so the file's mode hides
+  nothing there, and Linux lets no process without them read one that has them.
 - **It has no file open** but its standard three.
 - **It may ask the system for what is on a list** (`src/lockdown.rs`), and for
   nothing else: to read files, to compute, and to start threads. So it reaches no
@@ -57,9 +60,9 @@ things, each of which needs the others:
 
 What the service's user may read or write among the files, such a program may
 too. A process of that user's that doesn't hide is one it can read, and can write
-in unless the machine has Yama, as Ubuntu does. Another run is such a process: it
-holds no key, but it holds another document, and its answer. A service that lets
-one program run at a time has none beside it.
+in unless the machine has Yama, as Ubuntu does and Apple's `container` doesn't.
+Another run is such a process: it holds no key, but it holds another document,
+and its answer. A service that lets one program run at a time has none beside it.
 
 ## Its tests
 
