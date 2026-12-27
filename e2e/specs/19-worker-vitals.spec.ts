@@ -78,9 +78,9 @@ const JOBS = [
   'yield',
 ];
 
-/** An engine, as a key: `<provider> <model>`. */
+/** An engine, as a key: `<provider> <model>`, or what stands for one that reads files, which has none. */
 const engineKey = ({ engine }: EngineHealth): string =>
-  `${engine.provider} ${engine.model}`;
+  engine === undefined ? 'reads files' : `${engine.provider} ${engine.model}`;
 
 /** A vitals timestamp as epoch ms; the schema has already held it to `date-time`. */
 const epoch = (at: string | null): number | null =>

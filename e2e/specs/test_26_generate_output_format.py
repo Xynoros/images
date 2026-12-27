@@ -14,15 +14,17 @@ from xynolog.types import GenerationJobParams, SupportedMediaType
 
 from suite.documents import PHOTOSYNTHESIS, upload_copy
 from suite.generated import assert_generated_at
-from suite.jobs import done
+from suite.jobs import made
 from suite.sign_in import Client
 
 
 async def generated(client: Client, path: str, media_type: SupportedMediaType) -> ResourceId:
     """Have a resource made at `path`, in the format asked for."""
     context = await client.gather.resource(await upload_copy(client, PHOTOSYNTHESIS))
-    params = GenerationJobParams(context=context, title="e2e-spec-26", storage_uri=f"file://{path}", output_media_type=media_type)
-    return done(await client.yield_.delegate(params)).resource_id
+    params = GenerationJobParams(
+        yields="resource", context=context, title="e2e-spec-26", storage_uri=f"file://{path}", output_media_type=media_type
+    )
+    return made(await client.yield_.delegate(params)).resource_id
 
 
 @pytest.mark.model

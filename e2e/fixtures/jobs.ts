@@ -14,3 +14,14 @@ export function doneBy<Done extends object>({
   }
   return result;
 }
+
+/** The resource a completed generation made. */
+export function madeBy(
+  completion: components['schemas']['YieldJobCompleteCommand'],
+): components['schemas']['YieldJobDone'] {
+  const done = doneBy(completion);
+  if (!('resourceId' in done)) {
+    throw new Error(`the job yielded no resource: ${JSON.stringify(done)}`);
+  }
+  return done;
+}

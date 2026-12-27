@@ -28,7 +28,7 @@ def every_document() -> Sequence[Document]:
 
 
 def test_the_legible_scan_is_the_one_protocol_holds() -> None:
-    table = _ExtractionTable.model_validate_json((PROTOCOL / "specs/src/smelter/extraction-cases.json").read_bytes())
+    table = _ExtractionTable.model_validate_json((PROTOCOL / "specs/src/worker/extraction-cases.json").read_bytes())
     assert LEGIBLE_SCAN.content == (PROTOCOL / table.fixtures / table.heldBeside.legibleScan).read_bytes()
 
 

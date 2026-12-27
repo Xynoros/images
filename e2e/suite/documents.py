@@ -84,10 +84,10 @@ LEGIBLE_SCAN: Final = Document("Legible Scan PDF", "application/pdf", (_KEPT / "
 """A single scanned page that OCR reads: the words "RECOVERED FROM / THE
 PIXELS", drawn from a real typeface at 110 points and flattened to a grayscale
 image. No operator of it draws text, so OCR is the only way to read it, and it
-reads it reliably: measured against a live Smelter, at 95.8 % mean confidence
+reads it reliably: measured against the live reader, at 95.8 % mean confidence
 with no word of low confidence, "RECOVERED FROM\\nTHE PIXELS" on every ingest.
 
-`smelter/tools/fixtures/scripts/make-legible-scan.py` writes it."""
+`worker/tools/fixtures/scripts/make-legible-scan.py` writes it."""
 
 SCANNED_BARS: Final = Document("Scanned Smoke PDF", "application/pdf", (_KEPT / "scanned-bars.pdf").read_bytes())
 """A single scanned page (612 by 792) that OCR finds nothing in: its image is
@@ -100,8 +100,8 @@ and adds no made-up annotation."""
 
 TEXT_AND_SCAN: Final = Document("Hybrid Smoke PDF", "application/pdf", (_KEPT / "text-and-scan.pdf").read_bytes())
 """A page with a text layer, and a page that is only an image: one document
-that takes the Smelter down both ways of reading a page. The first page is read
-by its text layer, and the second goes to OCR. The Smelter's own tests hold how
+that takes the reader down both ways of reading a page. The first page is read
+by its text layer, and the second goes to OCR. The reader's own tests hold how
 the two are put together, against a recognizer that is played
 (`packages/rust/pdf-text/tests/extraction.rs`); this carries it through a stack.
 
