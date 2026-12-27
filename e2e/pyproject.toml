@@ -1,0 +1,68 @@
+# The end-to-end suite: specs/, which run against a booted stack; what they
+# share, in suite/; and tests/ of what suite/ holds, which need no stack and
+# are what a bare `pytest` runs. Not a package. sync.sh makes its environment,
+# and make test-python checks it as it checks each project. Ruff's settings are
+# the root project's, which it finds above this directory.
+[project]
+name = "xynolog-images-e2e"
+version = "0"
+requires-python = ">=3.12"
+# What the Python SDK requires, which sync.sh installs beside the lock and
+# holds this list to. The SDK states their versions: a bound written here would
+# be a second copy of its.
+dependencies = ["cryptography", "httpx", "opentelemetry-api", "pydantic"]
+
+[dependency-groups]
+dev = ["anyio", "mypy==2.5.0", "pyright==1.1.414", "ruff==0.17.8", "pytest==9.2.0"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+# A -m of the command line's own takes the place of this one.
+addopts = ["--strict-markers", "--strict-config", "--import-mode=importlib", "-ra", "-m", "not slow"]
+anyio_mode = "auto"
+xfail_strict = true
+# All of what a failed assertion compared: a run against a stack is not repeated to read the rest.
+verbosity_assertions = 2
+# How long each test took, beside it.
+console_output_style = "times"
+# What a long spec says of how far it is, as it says it.
+log_cli = true
+log_cli_level = "INFO"
+log_cli_format = "%(asctime)s %(message)s"
+log_cli_date_format = "%H:%M:%S"
+# Each test's own output is in the JUnit file, passed or failed: the bus log, when it is on.
+junit_logging = "all"
+markers = [
+  "slow: takes many minutes, so it runs only when -m names it",
+  "model: passes or fails on what the inference model returns",
+  "limit(seconds): how long the test may take, when a minute is not enough",
+]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["conftest.py", "suite", "specs", "tests"]
+mypy_path = "."
+explicit_package_bases = true
+strict = true
+plugins = ["pydantic.mypy"]
+disallow_any_explicit = true
+disallow_any_unimported = true
+warn_unreachable = true
+enable_error_code = ["explicit-override", "ignore-without-code", "possibly-undefined", "redundant-expr", "truthy-bool"]
+
+[tool.pydantic-mypy]
+init_typed = true
+init_forbid_extra = true
+warn_required_dynamic_aliases = true
+
+[tool.pyright]
+pythonVersion = "3.12"
+include = ["conftest.py", "suite", "specs", "tests"]
+typeCheckingMode = "strict"
+enableTypeIgnoreComments = false
+reportUnnecessaryTypeIgnoreComment = "error"
+reportImplicitOverride = "error"
