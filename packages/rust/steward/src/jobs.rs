@@ -3,8 +3,8 @@
 //! pauses).
 
 use jiff::Timestamp;
-use std::collections::BTreeMap;
-use xynolog::types::{FailureClass, JobId, ResourceId};
+use std::collections::{BTreeMap, BTreeSet};
+use xynolog::types::{FailureClass, Job, JobId, JobResult, JobStoredResult, JobType, ResourceId};
 
 /// How a job ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,6 +16,20 @@ pub enum End {
     },
     Failed(Option<FailureClass>),
     Cancelled,
+}
+
+/// The content a job that completed is about, as its result names it.
+pub fn content_of(result: &JobStoredResult) -> Option<String> {
+    match result {
+        JobStoredResult::JobResult(JobResult::AnchoredTextJobDone(done)) => {
+            done.content_checksum.clone()
+        }
+        JobStoredResult::JobResult(JobResult::JobDeclined(declined)) => {
+            declined.content_checksum.clone()
+        }
+        JobStoredResult::JobResult(JobResult::MarkJobDone(_) | JobResult::YieldJobDone(_))
+        | JobStoredResult::Empty(_) => None,
+    }
 }
 
 impl End {
@@ -60,6 +74,51 @@ pub struct HeldJob {
 }
 
 impl HeldJob {
+    /// A job as the queue tells of it. Why it cannot be gone by, where it says
+    /// that it ended at no time that can be read.
+    pub fn of(job: &Job) -> Result<HeldJob, jiff::Error> {
+        let ended = |at: &str, how| at.parse().map(|at| State::Ended { at, how });
+        let (metadata, params, state) = match job {
+            Job::JobPending(job) => (&job.metadata, &job.params, Ok(State::Pending)),
+            Job::JobRunning(job) => {
+                let stop_asked = job.cancel_requested_by.is_some();
+                (
+                    &job.metadata,
+                    &job.params,
+                    Ok(State::Running { stop_asked }),
+                )
+            }
+            Job::JobComplete(job) => {
+                let how = End::Completed {
+                    content_checksum: content_of(&job.result),
+                };
+                (&job.metadata, &job.params, ended(&job.completed_at, how))
+            }
+            Job::JobFailed(job) => {
+                let how = End::Failed(job.failure_class);
+                (&job.metadata, &job.params, ended(&job.completed_at, how))
+            }
+            Job::JobCancelled(job) => {
+                let how = End::Cancelled;
+                (&job.metadata, &job.params, ended(&job.completed_at, how))
+            }
+        };
+        Ok(HeldJob {
+            id: metadata.id.clone(),
+            revision: metadata.revision,
+            resource_id: params.resource_id.clone(),
+            rule: metadata.rule.map(|rule| rule.as_str().to_owned()),
+            is_mark: metadata.r#type == JobType::Mark,
+            state: state?,
+        })
+    }
+
+    /// Whether somebody asked for it, and it is about to want its resource's
+    /// text.
+    fn wants_a_text(&self) -> bool {
+        self.is_mark && self.rule.is_none() && self.state == State::Pending
+    }
+
     /// Whether it may still do what it is for: it is open as the queue takes
     /// it (JOBS.md § What a claim passes over).
     pub fn is_open(&self) -> bool {
@@ -84,11 +143,17 @@ pub enum AsksFor {
 #[derive(Debug, Default)]
 pub struct Jobs {
     held: BTreeMap<JobId, HeldJob>,
+    /// Of each resource, the jobs somebody asked for that want its text.
+    wanting: BTreeMap<ResourceId, BTreeSet<JobId>>,
 }
 
 impl Jobs {
     pub fn get(&self, id: &JobId) -> Option<&HeldJob> {
         self.held.get(id)
+    }
+
+    pub fn ids(&self) -> impl Iterator<Item = &JobId> {
+        self.held.keys()
     }
 
     /// Hold `job`, unless the copy held is as late. Whether it was taken.
@@ -98,6 +163,13 @@ impl Jobs {
             .get(&job.id)
             .is_none_or(|held| held.revision < job.revision);
         if is_later {
+            self.let_go_of(&job.id);
+            if job.wants_a_text() {
+                self.wanting
+                    .entry(job.resource_id.clone())
+                    .or_default()
+                    .insert(job.id.clone());
+            }
             self.held.insert(job.id.clone(), job);
         }
         is_later
@@ -105,7 +177,22 @@ impl Jobs {
 
     /// Let go of a job the queue has no longer. Whether it was held.
     pub fn let_go_of(&mut self, id: &JobId) -> bool {
-        self.held.remove(id).is_some()
+        let Some(job) = self.held.remove(id) else {
+            return false;
+        };
+        if let Some(wanting) = self.wanting.get_mut(&job.resource_id) {
+            wanting.remove(id);
+            if wanting.is_empty() {
+                self.wanting.remove(&job.resource_id);
+            }
+        }
+        true
+    }
+
+    /// Whether a job somebody asked for is pending on the resource, and wants
+    /// its text.
+    pub fn is_wanted(&self, resource_id: &ResourceId) -> bool {
+        self.wanting.contains_key(resource_id)
     }
 
     /// How much `rule` asks for, where it pauses after `pause_after_count`

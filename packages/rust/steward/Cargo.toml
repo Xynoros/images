@@ -7,11 +7,15 @@ description = "The Steward: it holds a knowledge base's record to its rules, and
 
 [dependencies]
 jiff = { workspace = true, features = ["std"] }
+futures.workspace = true
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
+tokio = { workspace = true, features = ["macros", "sync", "time"] }
 xynolog.workspace = true
+xynolog-logging.workspace = true
 
 [dev-dependencies]
 xynolog-protocol-data.workspace = true
-# `as_id`, for a fixture's ids.
+# `as_id`, for a fixture's ids, and the transport with no wire.
 xynolog = { workspace = true, features = ["testing"] }

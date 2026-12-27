@@ -11,13 +11,15 @@ use jiff::SignedDuration;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fmt;
-use xynolog::media_types::{TextSource, base_media_type, capabilities_of};
+use xynolog::media_types::{TextSource, base_media_type, text_source_of};
+use xynolog::resources::primary_representation;
 use xynolog::service_tables::{steward_rules, steward_words};
 use xynolog::types::{
-    AnchoredTextJobParams, DerivedTextMediaType, JobRule, JobType, JobYield, ResourceId,
-    StewardRulesRulesItem, StewardRulesRulesItemForWord as Person,
-    StewardRulesRulesItemHoldsWord as HeldWord, StewardRulesRulesItemWhereItemWord as Word,
-    StewardWords, StewardWordsPredicatesItemOfItem as Kind, YieldJobCreateCommand,
+    AnchoredTextJobParams, DerivedTextMediaType, JobRule, JobType, JobYield, RepresentationRel,
+    ResourceDescriptor, ResourceDescriptorRepresentations, ResourceId, StewardRulesRulesItem,
+    StewardRulesRulesItemForWord as Person, StewardRulesRulesItemHoldsWord as HeldWord,
+    StewardRulesRulesItemWhereItemWord as Word, StewardWords,
+    StewardWordsPredicatesItemOfItem as Kind, YieldJobCreateCommand,
 };
 
 /// What a resource's display holds now.
@@ -49,11 +51,26 @@ pub struct Facts {
     pub texts: BTreeSet<String>,
 }
 
-impl Content {
-    /// Where the text of its media type comes from. A type the registry has
-    /// no row for has none, `text/` or not: so the words have it.
-    fn text_source(&self) -> TextSource {
-        capabilities_of(&self.media_type).map_or(TextSource::None, |row| row.text_source)
+impl Facts {
+    /// What a resource's description says of it.
+    pub fn of(resource: &ResourceDescriptor) -> Facts {
+        let representations = match &resource.representations {
+            ResourceDescriptorRepresentations::Representation(only) => std::slice::from_ref(only),
+            ResourceDescriptorRepresentations::List(several) => several.as_slice(),
+        };
+        Facts {
+            resource_id: resource.id.clone(),
+            archived: resource.archived == Some(true),
+            display: primary_representation(resource).and_then(|display| {
+                let checksum = display.checksum.as_deref()?;
+                Some(Content::new(&display.media_type, checksum))
+            }),
+            texts: representations
+                .iter()
+                .filter(|held| held.rel == Some(RepresentationRel::AnchoredText))
+                .filter_map(|text| text.content_checksum.clone())
+                .collect(),
+        }
     }
 }
 
@@ -64,11 +81,11 @@ fn is_so(word: Word, facts: &Facts) -> bool {
         Word::Resource => true,
         Word::Archived => facts.archived,
         Word::Content => display.is_some(),
-        Word::Textual => display.is_some_and(|content| match content.text_source() {
+        Word::Textual => display.is_some_and(|content| match text_source_of(&content.media_type) {
             TextSource::Decode | TextSource::Derived => true,
             TextSource::None => false,
         }),
-        Word::Text => display.is_some_and(|content| match content.text_source() {
+        Word::Text => display.is_some_and(|content| match text_source_of(&content.media_type) {
             TextSource::Decode => true,
             TextSource::Derived => facts.texts.contains(&content.checksum),
             TextSource::None => false,

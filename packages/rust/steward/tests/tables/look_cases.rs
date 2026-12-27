@@ -182,10 +182,20 @@ fn it_does_about_a_resources_text_what_the_table_says() {
             Stated::Asks(stated) => Some(Does::Asks {
                 id: named[&stated.asks].clone(),
                 number: stated.asks["rule-".len()..].parse().expect("its number"),
+                before: None,
             }),
             Stated::Later(stated) => Some(Does::Later(named[&stated.later].clone())),
             Stated::GivesUp(stated) => Some(Does::GivesUp(named[&stated.gives_up].clone())),
         };
-        assert_eq!(done(case, rule, &table.now), expected, "{}", case.why);
+        let found = done(case, rule, &table.now).map(|does| match does {
+            // How the one before stands is for the log to say, and no case's.
+            Does::Asks { id, number, .. } => Does::Asks {
+                id,
+                number,
+                before: None,
+            },
+            other => other,
+        });
+        assert_eq!(found, expected, "{}", case.why);
     }
 }

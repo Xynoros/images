@@ -11,8 +11,13 @@ use xynolog::types::JobId;
 pub enum Does {
     /// That job is open: it looks again once it is open no longer.
     Waits(JobId),
-    /// It asks for that job, the rule's `number`th for the thing.
-    Asks { id: JobId, number: u64 },
+    /// It asks for that job, the rule's `number`th for the thing, and the one
+    /// before it stands so.
+    Asks {
+        id: JobId,
+        number: u64,
+        before: Option<Stands>,
+    },
     /// That job ended for a passing reason, and it is too soon to ask again.
     Later(JobId),
     /// It does not ask again. That job was the last.
@@ -55,6 +60,17 @@ pub enum Stands {
 }
 
 impl Stands {
+    /// How it stands, for a line of the log to say.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Stands::Open => "open",
+            Stands::OfAnother => "of-another-content",
+            Stands::Passing(_) => "passing",
+            Stands::Final => "final",
+            Stands::Lost => "lost",
+        }
+    }
+
     /// How a job the queue has stands, for the content of `checksum`.
     pub fn held(job: &HeldJob, checksum: &str) -> Stands {
         match &job.state {
@@ -127,10 +143,14 @@ pub fn does<E>(
 ) -> Result<Does, E> {
     let mut passing = 0;
     let mut number = 1;
+    let mut before = None;
     loop {
         let id = id_of(number);
-        match stands(&id)? {
-            None => return Ok(Does::Asks { id, number }),
+        let standing = stands(&id)?;
+        match &standing {
+            None => {
+                return Ok(Does::Asks { id, number, before });
+            }
             Some(Stands::Open) => return Ok(Does::Waits(id)),
             Some(Stands::Final) => return Ok(Does::GivesUp(id)),
             Some(Stands::Passing(at)) => {
@@ -138,12 +158,13 @@ pub fn does<E>(
                 if passing >= rule.retry_count {
                     return Ok(Does::GivesUp(id));
                 }
-                if now.duration_since(at) < rule.retry_every {
+                if now.duration_since(*at) < rule.retry_every {
                     return Ok(Does::Later(id));
                 }
             }
             Some(Stands::OfAnother | Stands::Lost) => {}
         }
+        before = standing;
         number += 1;
     }
 }

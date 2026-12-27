@@ -8,6 +8,9 @@
 #     async-nats only through its `nats` feature, which a crate must ask for,
 #     so with that feature it does: the one way in, and proof the check sees it.
 #     scripts/check-broker-boundary.mjs holds the source side.
+#   - xynolog-steward asks for a job over the bus, as anyone does: it links
+#     neither of the Dispatcher's crates, no HTTP or NATS crate and no -drivers
+#     crate.
 #   - xynolog-logging, the services' log lines, links no network crate: no
 #     HTTP crate, no NATS crate and no OTLP exporter, so a crate that may
 #     link none of those logs through it. xynolog-observability exports over
@@ -160,6 +163,8 @@ if [[ -z "$reached" ]]; then
   echo "xynolog-core's nats feature no longer reaches async-nats: the check above can no longer see the broker" >&2
   status=1
 fi
+refuse xynolog-steward 'xynolog-dispatcher-[a-z]+|reqwest|hyper|axum|h2|xynolog-http-[a-z]+|async-nats|xynolog-[a-z-]+-drivers'
+linkers_are xynolog-steward ''
 refuse xynolog-logging 'reqwest|hyper|h2|async-nats|opentelemetry-otlp'
 reached="$(linked xynolog-observability 'opentelemetry-otlp')"
 if [[ -z "$reached" ]]; then

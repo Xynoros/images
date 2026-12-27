@@ -88,6 +88,8 @@ COPY packages/rust/service-account/Cargo.toml packages/rust/service-account/
 COPY packages/rust/service-account/src packages/rust/service-account/src
 COPY packages/rust/smelter-follow/Cargo.toml packages/rust/smelter-follow/
 COPY packages/rust/smelter-follow/src packages/rust/smelter-follow/src
+COPY packages/rust/steward/Cargo.toml packages/rust/steward/
+COPY packages/rust/steward/src packages/rust/steward/src
 COPY packages/rust/supervisor/Cargo.toml packages/rust/supervisor/
 COPY packages/rust/supervisor/src packages/rust/supervisor/src
 COPY packages/rust/tesseract/Cargo.toml packages/rust/tesseract/
