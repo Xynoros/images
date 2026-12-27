@@ -25,7 +25,7 @@ const SOFTWARE: &str = "did:web:kb.example:agents:xynolog-worker";
 const SHOWN: &str = "file://a.png";
 
 /// What `kb` answers `command` on `channel` with: its result, or its failure.
-async fn asked(kb: &Kb, channel: &str, command: Value) -> Result<Value, Value> {
+pub(super) async fn asked(kb: &Kb, channel: &str, command: Value) -> Result<Value, Value> {
     let reply = bus::handle(&kb.archivist, channel, &object(command)).await;
     let reply = reply.expect("the command is answered");
     match reply.channel == operation(channel).expect("it is an operation").result {
@@ -47,7 +47,7 @@ async fn assign(kb: &Kb, resource: &str) {
     bus::handle(&kb.archivist, JobAssign::NAME, &object(assigned)).await;
 }
 
-fn annotation(id: &str, resource: &str) -> Value {
+pub(super) fn annotation(id: &str, resource: &str) -> Value {
     json!({
         "@context": "http://www.w3.org/ns/anno.jsonld",
         "type": "Annotation",
