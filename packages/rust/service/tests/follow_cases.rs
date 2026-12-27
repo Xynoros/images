@@ -16,13 +16,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use xynolog::channels::PERSISTED_EVENT_TYPES;
-use xynolog::protocol_data::{
+use xynolog::types::StoredEventResponse;
+use xynolog_core::streams::{StreamKind, StreamName};
+use xynolog_protocol_data::{
     FollowerFollowCases, FollowerFollowCasesBusRegistryKind, FollowerFollowCasesCasesItem,
     FollowerFollowCasesFold, FollowerFollowCasesHow, FollowerFollowCasesStepsItem,
     FollowerFollowCasesWithNoCursor, follower_follow_cases,
 };
-use xynolog::types::StoredEventResponse;
-use xynolog_core::streams::{StreamKind, StreamName};
 use xynolog_service::follower::{
     Cursors, Failure, Follower, Projection, Record, RecordUnread, Unfinished, WithNoCursor, log_of,
 };
@@ -59,6 +59,7 @@ fn followed(follows: FollowerFollowCasesBusRegistryKind) -> StreamKind {
         FollowerFollowCasesBusRegistryKind::Resource => StreamKind::Resource,
         FollowerFollowCasesBusRegistryKind::Vocabulary => StreamKind::Vocabulary,
         FollowerFollowCasesBusRegistryKind::Principal => StreamKind::Principal,
+        FollowerFollowCasesBusRegistryKind::Conversation => StreamKind::Conversation,
     }
 }
 

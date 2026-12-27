@@ -66,7 +66,7 @@ mod tests {
     use super::{name, principals};
     use serde_json::{Map, Value, json};
     use std::path::Path;
-    use xynolog::protocol_data::principals_naming_cases;
+    use xynolog_protocol_data::principals_naming_cases;
 
     /// A reply is named as protocol/specs/src/principals/naming-cases.json states it.
     #[test]

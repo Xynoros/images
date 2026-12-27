@@ -1,0 +1,26 @@
+# xynolog-bounded-program
+
+One run of a program for one document. A file somebody else made can crash the
+program that opens it, or have it run without end. So a service has such a
+program run here, once for each question, and what becomes of it is an answer
+and nothing else.
+
+**Not published.** It is a crate of this workspace.
+[`xynolog-tesseract`](../tesseract/README.md) and
+[`xynolog-typst`](../typst/README.md) run their programs through it, and
+`scripts/check-dependency-boundaries.sh` holds that no other crate does. It
+knows of no document and of no service: what to ask, how an answer is read and
+what a bad end means are its caller's.
+
+- **`Program::answer`** answers what the program printed, or `Unanswered`: it
+  was not started, it failed, or it was ended for its time or its output.
+- **A run is given** a directory of its own, which is removed however the run
+  ends, the files and the input its question comes with, and the variables its
+  `Program` states. It is told nothing of the service's environment.
+- **A run is held to** its `Limits`: a time, the memory it may name, and what it
+  may print. They are those of one process, so a program that starts others is
+  none to run here.
+- **A caller who stops waiting** ends the run.
+
+`src/limits.rs` is the only unsafe code. The tests have a shell in the place of
+the program. `make test-rust` runs them.

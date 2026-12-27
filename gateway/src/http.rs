@@ -6,6 +6,8 @@ use crate::principal::{Principal, holder_of, principal_from_token};
 use crate::refusals::Holder;
 use crate::signal::Unavailable;
 use axum::body::Body;
+use axum::extract::path::ErrorKind;
+use axum::extract::rejection::PathRejection;
 use axum::extract::{FromRequestParts, Path, Request};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
@@ -15,21 +17,27 @@ use futures::StreamExt;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::ops::RangeInclusive;
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Instant;
 use xynolog::errors::TransportErrorCode;
 use xynolog::service_texts::{
     gateway_messages_challenges_no_credential, gateway_messages_challenges_refused,
+    gateway_messages_messages_conversation_not_found,
     gateway_messages_messages_idempotency_key_length,
     gateway_messages_messages_idempotency_key_not_text, gateway_messages_messages_internal,
     gateway_messages_messages_no_credential, gateway_messages_messages_no_idempotency_key,
-    gateway_messages_messages_not_found, gateway_messages_messages_not_json,
-    gateway_messages_messages_refusal_rate, gateway_messages_messages_refused_media_token,
-    gateway_messages_messages_refused_token, gateway_messages_messages_resource_not_found,
+    gateway_messages_messages_not_an_id, gateway_messages_messages_not_found,
+    gateway_messages_messages_not_json, gateway_messages_messages_refusal_rate,
+    gateway_messages_messages_refused_media_token, gateway_messages_messages_refused_token,
+    gateway_messages_messages_resource_not_found, gateway_messages_messages_run_not_found,
     gateway_messages_messages_too_large,
 };
-use xynolog::types::{ErrorResponse, LimitRefusal, LimitRefusalCode, ResourceId};
+use xynolog::types::{
+    ConversationId, ErrorResponse, LimitRefusal, LimitRefusalCode, ResourceId, RunId, TurnId,
+};
 use xynolog_http_service::bearer_token;
 
 // ── Every response ───────────────────────────────────────────────────────
@@ -252,6 +260,22 @@ impl ApiError {
 
     pub fn not_found() -> ApiError {
         ApiError::new(StatusCode::NOT_FOUND, gateway_messages_messages_not_found())
+    }
+
+    /// The 404 for a conversation the knowledge base does not have.
+    pub fn no_conversation() -> ApiError {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            gateway_messages_messages_conversation_not_found(),
+        )
+    }
+
+    /// The 404 for a run its conversation does not have.
+    pub fn no_run() -> ApiError {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            gateway_messages_messages_run_not_found(),
+        )
     }
 
     /// The plane's 503, for a shared table its broker could not read or
@@ -532,7 +556,8 @@ impl FromRequestParts<Arc<App>> for Authenticated {
     }
 }
 
-/// `GET /api/resources/{id}`: a bearer, or the resource's own media token in `?token=`.
+/// `GET /api/resources/{id}`: a bearer, or in `?token=` the media token of the
+/// file the query's `checksum` names.
 pub enum MediaOrBearer {
     Media,
     Bearer(Principal),
@@ -545,13 +570,16 @@ impl FromRequestParts<Arc<App>> for MediaOrBearer {
         parts: &mut Parts,
         app: &Arc<App>,
     ) -> Result<Self, Self::Rejection> {
-        let media =
+        // Read as the handler reads it, so the file a token is held to is the
+        // file that is then served.
+        let query =
             axum::extract::Query::<std::collections::HashMap<String, String>>::try_from_uri(
                 &parts.uri,
             )
-            .ok()
-            .and_then(|q| q.0.get("token").cloned())
-            .filter(|t| !t.is_empty());
+            .map(|query| query.0)
+            .unwrap_or_default();
+        let media = query.get("token").filter(|token| !token.is_empty());
+        let checksum = query.get("checksum").map(String::as_str);
         let resource = parts
             .uri
             .path()
@@ -562,7 +590,7 @@ impl FromRequestParts<Arc<App>> for MediaOrBearer {
             let resource = percent_encoding::percent_decode_str(resource)
                 .decode_utf8_lossy()
                 .into_owned();
-            return match app.keys.verify_media(&token, &resource) {
+            return match app.keys.verify_media(token, &resource, checksum) {
                 Ok(()) => Ok(MediaOrBearer::Media),
                 Err(error) => {
                     xynolog_logging::warn(
@@ -572,7 +600,7 @@ impl FromRequestParts<Arc<App>> for MediaOrBearer {
                     Err(refused(
                         app,
                         &parts.headers,
-                        &token,
+                        token,
                         Unauthenticated::InvalidMediaToken,
                         &gateway_messages_messages_refused_media_token(),
                     ))
@@ -608,13 +636,105 @@ impl<S: Send + Sync> FromRequestParts<S> for ResourcePath {
     }
 }
 
+const CONVERSATION_ID: &str = "conversationId";
+const TURN_ID: &str = "turnId";
+const RUN_ID: &str = "runId";
+
+/// The path's parameters, each under the name its route gives it, or the name
+/// of one that is not UTF-8.
+async fn path_params<S: Send + Sync>(
+    parts: &mut Parts,
+    state: &S,
+) -> Result<HashMap<String, String>, String> {
+    match Path::from_request_parts(parts, state).await {
+        Ok(Path(params)) => Ok(params),
+        Err(PathRejection::FailedToDeserializePathParams(failed)) => match failed.into_kind() {
+            ErrorKind::InvalidUtf8InPathParam { key } => Err(key),
+            other => Err(other.to_string()),
+        },
+        Err(other) => Err(other.to_string()),
+    }
+}
+
+/// The id that is the parameter `name`, or `name` when what is there is not
+/// one.
+fn id_in<I: FromStr>(params: &HashMap<String, String>, name: &str) -> Result<I, String> {
+    params
+        .get(name)
+        .and_then(|text| text.parse().ok())
+        .ok_or_else(|| name.to_owned())
+}
+
+/// The turn an upload's path names, of its conversation. A parameter that is
+/// no id is a 400 that says which.
+pub struct TurnPath(pub ConversationId, pub TurnId);
+
+impl<S: Send + Sync> FromRequestParts<S> for TurnPath {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let named = path_params(parts, state).await.and_then(|params| {
+            Ok(TurnPath(
+                id_in(&params, CONVERSATION_ID)?,
+                id_in(&params, TURN_ID)?,
+            ))
+        });
+        named.map_err(|name| ApiError::bad_request(gateway_messages_messages_not_an_id(&name)))
+    }
+}
+
+/// The conversation a read's path names. What is no id names none: a 404.
+pub struct ConversationPath(pub ConversationId);
+
+impl<S: Send + Sync> FromRequestParts<S> for ConversationPath {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        path_params(parts, state)
+            .await
+            .and_then(|params| id_in(&params, CONVERSATION_ID))
+            .map(ConversationPath)
+            .map_err(|_| ApiError::no_conversation())
+    }
+}
+
+/// The run a read's path names, of its conversation. What is no id names
+/// none: a 404 that says which of the two is not there.
+pub struct RunPath(pub ConversationId, pub RunId);
+
+impl<S: Send + Sync> FromRequestParts<S> for RunPath {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let named = path_params(parts, state).await.and_then(|params| {
+            Ok(RunPath(
+                id_in(&params, CONVERSATION_ID)?,
+                id_in(&params, RUN_ID)?,
+            ))
+        });
+        named.map_err(|name| {
+            if name == RUN_ID {
+                ApiError::no_run()
+            } else {
+                ApiError::no_conversation()
+            }
+        })
+    }
+}
+
 /// Paths the gateway guards whatever the method, declared or not: a request
 /// there is authenticated before it is told the route does not exist.
 fn guarded(path: &str) -> bool {
     path == "/api/status"
-        || ["/bus", "/resources", "/api/resources"]
-            .iter()
-            .any(|p| path == *p || path.starts_with(&format!("{p}/")))
+        || [
+            "/bus",
+            "/resources",
+            "/api/resources",
+            "/conversations",
+            "/given-texts",
+        ]
+        .iter()
+        .any(|p| path == *p || path.starts_with(&format!("{p}/")))
 }
 
 /// Anything the spec does not declare: 404, after authentication where the path is guarded.
@@ -641,27 +761,32 @@ mod tests {
     use xynolog_logging::testing::{logged_by, logging};
 
     const RESOURCE: &str = "res-1";
+    const FILE: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
-    /// `RESOURCE`'s media token in each request it can arrive in, and what the
-    /// request is answered. A token that opens its resource is answered 503:
-    /// the Archivist, asked for the bytes, takes no connection.
-    fn carrying(token: &str) -> [(String, StatusCode); 5] {
+    /// The media token of `RESOURCE`'s `FILE` in each request it can arrive in,
+    /// and what the request is answered. A token that opens its file is
+    /// answered 503: the Archivist, asked for the bytes, takes no connection.
+    fn carrying(token: &str) -> [(String, StatusCode); 6] {
         [
             (
-                format!("/api/resources/{RESOURCE}?token={token}"),
+                format!("/api/resources/{RESOURCE}?checksum={FILE}&token={token}"),
                 StatusCode::SERVICE_UNAVAILABLE,
             ),
             // The parameter's name is read percent-decoded.
             (
-                format!("/api/resources/{RESOURCE}?%74oken={token}"),
+                format!("/api/resources/{RESOURCE}?checksum={FILE}&%74oken={token}"),
                 StatusCode::SERVICE_UNAVAILABLE,
             ),
             (
-                format!("/api/resources/another?token={token}"),
+                format!("/api/resources/{RESOURCE}?token={token}"),
                 StatusCode::UNAUTHORIZED,
             ),
             (
-                format!("/resources/{RESOURCE}?token={token}"),
+                format!("/api/resources/another?checksum={FILE}&token={token}"),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                format!("/resources/{RESOURCE}?checksum={FILE}&token={token}"),
                 StatusCode::UNAUTHORIZED,
             ),
             (format!("/nowhere?token={token}"), StatusCode::NOT_FOUND),
@@ -673,7 +798,11 @@ mod tests {
         logging();
         xynolog::bus_log::capture();
         let app = app(Arc::new(InProcessPlane::new())).await;
-        let token = app.keys.media_token(RESOURCE).expect("a media token");
+        let token = app
+            .keys
+            .media_token(RESOURCE, FILE)
+            .expect("a media token")
+            .token;
         for (uri, status) in carrying(&token) {
             let request = Request::get(&uri)
                 .header(header::USER_AGENT, "a-browser")
@@ -698,7 +827,11 @@ mod tests {
         // The token those requests carried was another process's. Every media
         // token begins with the same header, so that is what is looked for.
         let app = app(Arc::new(InProcessPlane::new())).await;
-        let token = app.keys.media_token(RESOURCE).expect("a media token");
+        let token = app
+            .keys
+            .media_token(RESOURCE, FILE)
+            .expect("a media token")
+            .token;
         let (header, _) = token.split_once('.').expect("a JSON Web Token");
 
         let lines = logged_by("http::tests::requests_carrying_a_media_token_are_answered");

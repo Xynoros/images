@@ -19,3 +19,4 @@ tokio = { workspace = true, features = ["rt", "time", "macros"] }
 [dev-dependencies]
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["rt", "time", "macros", "test-util"] }
+xynolog-protocol-data.workspace = true

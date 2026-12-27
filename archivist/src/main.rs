@@ -13,6 +13,7 @@ mod browse;
 mod bus;
 mod commands;
 mod content;
+mod conversations;
 mod locks;
 mod representations;
 mod serve;
@@ -37,7 +38,7 @@ use xynolog::timing::TransportTiming;
 use xynolog::transport::{GatewayOperations, Transport};
 use xynolog::types::{ArchivistConfig, KbDid};
 use xynolog_archivist_record::log::Log;
-use xynolog_archivist_record::record::Record;
+use xynolog_archivist_record::record::{Record, Unread};
 use xynolog_archivist_record::{Object, kb};
 use xynolog_archivist_staging::{Bounds, staging_for};
 use xynolog_core::config::{self, Document};
@@ -160,34 +161,36 @@ async fn serve(
     let mut record = Record::new(&root, Path::new(&document.state_home));
     // The process before this one may have ended between a write and its flush.
     tokio::task::block_in_place(|| record.log.flush()).map_err(|e| e.to_string())?;
+    // Nothing but its stream holds a conversation, so none is there until it is read.
+    let unread =
+        tokio::task::block_in_place(|| record.read_conversations()).map_err(|e| e.to_string())?;
+    log_unreplayed(&unread);
     if !document.skip_rebuild {
+        log_passed_over(&unread);
         xynolog_logging::info(
             "Rebuilding materialized views from the event log",
             json!({ "component": "archivist" }),
         );
         let rebuilt =
             tokio::task::block_in_place(|| record.rebuild()).map_err(|e| e.to_string())?;
-        for (stream, why) in &rebuilt.failed {
-            xynolog_logging::error(
-                "A stream of the event log was not replayed",
-                json!({ "component": "archivist", "stream": stream, "error": why }),
-            );
-        }
-        for note in &rebuilt.notes {
-            xynolog_logging::warn(
-                "The event log holds something that is not an event",
-                json!({ "component": "archivist", "what": note }),
-            );
-        }
+        log_unreplayed(&rebuilt.unread);
+        log_passed_over(&rebuilt.unread);
         xynolog_logging::info(
             "Views rebuilt",
-            json!({ "component": "archivist", "views": rebuilt.views, "reaped": rebuilt.reaped.len(), "failed": rebuilt.failed.len() }),
+            json!({ "component": "archivist", "views": rebuilt.views, "reaped": rebuilt.reaped.len(), "failed": rebuilt.unread.failed.len() }),
         );
     } else {
         for entry in tokio::task::block_in_place(|| record.index.load()) {
             xynolog_logging::warn(
                 "Part of the storage-uri index cannot be read",
                 json!({ "component": "archivist", "what": entry }),
+            );
+        }
+        // Each list tries again, and is refused until they can be read.
+        if let Err(error) = tokio::task::block_in_place(|| record.catalog().map(drop)) {
+            xynolog_logging::error(
+                "The views cannot be read",
+                json!({ "component": "archivist", "error": error.to_string() }),
             );
         }
     }
@@ -295,6 +298,25 @@ async fn serve(
     xynolog_logging::info("Shutting down", json!({ "component": "archivist" }));
     staging.dispose().await;
     Ok(())
+}
+
+fn log_unreplayed(unread: &Unread) {
+    for (stream, why) in &unread.failed {
+        xynolog_logging::error(
+            "A stream of the event log was not replayed",
+            json!({ "component": "archivist", "stream": stream, "error": why }),
+        );
+    }
+}
+
+/// Said only when the views are rebuilt.
+fn log_passed_over(unread: &Unread) {
+    for note in &unread.notes {
+        xynolog_logging::warn(
+            "The event log holds something that is not an event",
+            json!({ "component": "archivist", "what": note }),
+        );
+    }
 }
 
 /// The knowledge base the gateway at `gateway` serves: the `resource` of its

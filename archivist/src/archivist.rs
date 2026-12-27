@@ -17,10 +17,13 @@ use tokio::sync::{OwnedMutexGuard, RwLock};
 use xynolog::channels::{Channel, MarkAdded, MarkBodyUpdated, Recorded};
 use xynolog::service_texts::{
     archivist_messages_refusals_annotated_resource_not_found,
-    archivist_messages_refusals_annotation_not_found,
-    archivist_messages_refusals_resource_not_found,
+    archivist_messages_refusals_annotation_not_found, archivist_messages_refusals_call_not_found,
+    archivist_messages_refusals_conversation_not_found,
+    archivist_messages_refusals_message_not_found, archivist_messages_refusals_resource_not_found,
+    archivist_messages_refusals_run_not_found, archivist_messages_refusals_turn_not_found,
 };
 use xynolog::types::{ArchivistConfig, CommandErrorCode, Instrument, InvalidIdentifier};
+use xynolog_archivist_record::catalog::{Catalog, Page, Told};
 use xynolog_archivist_record::kb::Committed;
 use xynolog_archivist_record::log::NotAppended;
 use xynolog_archivist_record::record::Record;
@@ -44,17 +47,20 @@ pub struct Archivist {
     /// The resources being given a file, by id: an upload sent again while the
     /// first is recorded waits for it, and a resource gains one file at a time.
     pub resources: Locks,
+    /// The conversations being added to, by id: what is sent of one, by command
+    /// and by upload, is handled one at a time.
+    pub conversations: Locks,
     /// The places in the working tree a file is being stored at or taken into
     /// the record from, each by what all its names have in common. Whoever
-    /// holds a resource too holds it first.
+    /// holds a resource too has taken the resource before them.
     pub places: Locks,
     /// The working tree's files. Whoever stores one, or takes one into the
     /// record, shares them. An upload that takes its files out again when it is
     /// refused has them alone, from before it stores the first until it can no
     /// longer be refused, so that nobody has recorded one of those it takes
     /// out. Holding their places keeps that for the names we know a place by,
-    /// and a disk may have others. Whoever holds a resource or a place holds
-    /// it first.
+    /// and a disk may have others. Whoever holds a resource, a conversation or
+    /// a place too has taken those before the files.
     pub files: RwLock<()>,
     pub content: Content,
     pub staging: Arc<dyn Staging>,
@@ -95,6 +101,28 @@ impl Refusal {
 
     pub fn annotation_not_found() -> Refusal {
         Refusal::not_found(archivist_messages_refusals_annotation_not_found())
+    }
+
+    /// A conversation that has no turn.
+    pub fn conversation_not_found() -> Refusal {
+        Refusal::not_found(archivist_messages_refusals_conversation_not_found())
+    }
+
+    pub fn run_not_found(run_id: &str) -> Refusal {
+        Refusal::not_found(archivist_messages_refusals_run_not_found(run_id))
+    }
+
+    pub fn turn_not_found(turn_id: &str) -> Refusal {
+        Refusal::not_found(archivist_messages_refusals_turn_not_found(turn_id))
+    }
+
+    /// The resource a turn says its message is.
+    pub fn message_not_found() -> Refusal {
+        Refusal::not_found(archivist_messages_refusals_message_not_found())
+    }
+
+    pub fn call_not_found(run_id: &str, call_id: &str) -> Refusal {
+        Refusal::not_found(archivist_messages_refusals_call_not_found(run_id, call_id))
     }
 }
 
@@ -221,6 +249,7 @@ impl Archivist {
             kb,
             record: Mutex::new(record),
             resources: Locks::default(),
+            conversations: Locks::default(),
             places: Locks::default(),
             files: RwLock::new(()),
             staging,
@@ -297,7 +326,7 @@ impl Archivist {
             .find(|event| annotation_changed(event).is_some())
             .and_then(|event| event.get("resourceId")?.as_str());
         let view = match annotated {
-            Some(resource_id) => record.views.get(resource_id)?,
+            Some(resource_id) => record.view(resource_id)?,
             None => None,
         };
         let annotations = view
@@ -316,11 +345,60 @@ impl Archivist {
         Ok(())
     }
 
-    /// A resource's view as held, or none.
+    /// A resource's view, as `Record::view` has it. None for a resource with no
+    /// events.
     pub fn held_view(&self, resource_id: &str) -> Result<Option<Object>, Refusal> {
         Ok(tokio::task::block_in_place(|| {
-            self.record().views.get(resource_id)
+            self.record().view(resource_id)
         })?)
+    }
+
+    /// What `ask` finds in the catalog. When there is no telling every resource,
+    /// that is logged.
+    fn catalog<T>(&self, ask: impl FnOnce(&Catalog) -> T) -> Result<T, Refusal> {
+        let answer = tokio::task::block_in_place(|| self.record().catalog().map(ask));
+        answer.map_err(|error| {
+            xynolog_logging::error(
+                "The views cannot be read",
+                json!({ "component": "archivist", "error": error.to_string() }),
+            );
+            error.into()
+        })
+    }
+
+    /// A part of the list of resources, as `Catalog::page` has it.
+    pub fn page(
+        &self,
+        archived: Option<bool>,
+        entity_type: Option<&str>,
+        made_for_conversation: Option<bool>,
+        offset: u64,
+        limit: u64,
+    ) -> Result<Page, Refusal> {
+        self.catalog(|catalog| {
+            catalog.page(archived, entity_type, made_for_conversation, offset, limit)
+        })
+    }
+
+    /// Of each of `uris` that the index says a resource has a file at, what
+    /// there is to tell of that resource. The record is let go after each, so
+    /// that a directory of many files holds nobody up.
+    pub fn told_of<'a>(
+        &self,
+        uris: impl Iterator<Item = &'a String>,
+    ) -> Result<HashMap<String, Told>, Refusal> {
+        let holder = |uri: &'a String| match self.record().index.resolve(uri) {
+            Ok(holder) => Some(Ok((uri, holder?))),
+            Err(error) => Some(Err(error)),
+        };
+        let holders: Vec<(&String, String)> =
+            tokio::task::block_in_place(|| uris.filter_map(holder).collect::<Result<_, _>>())?;
+        let ids = holders.iter().map(|(_, holder)| holder.clone()).collect();
+        let told = self.catalog(|catalog| catalog.told(&ids))?;
+        Ok(holders
+            .into_iter()
+            .filter_map(|(uri, holder)| Some((uri.clone(), told.get(&holder)?.clone())))
+            .collect())
     }
 
     /// Every event of a resource, oldest first.
@@ -330,8 +408,8 @@ impl Archivist {
         })?)
     }
 
-    /// A resource's view as held, or none, and every event of it, oldest
-    /// first: read together, for an append that hangs on them.
+    /// A resource's view, or none, and every event of it, oldest first: read
+    /// together, for an append that hangs on them.
     pub fn held_to_append(
         &self,
         resource_id: &str,
@@ -339,7 +417,11 @@ impl Archivist {
         Ok(tokio::task::block_in_place(|| {
             let mut record = self.record();
             let events = record.resource_events_to_append(resource_id)?;
-            Ok::<_, RecordError>((record.views.get(resource_id)?, events))
+            let view = match record.views.get(resource_id)? {
+                Some(view) => Some(view),
+                None => view::build(resource_id, &events),
+            };
+            Ok::<_, RecordError>((view, events))
         })?)
     }
 
@@ -453,6 +535,14 @@ mod tests {
                 Refusal::annotated_resource_not_found("{resourceId}"),
             ),
             ("annotation-not-found", Refusal::annotation_not_found()),
+            ("conversation-not-found", Refusal::conversation_not_found()),
+            ("run-not-found", Refusal::run_not_found("{runId}")),
+            ("turn-not-found", Refusal::turn_not_found("{turnId}")),
+            ("message-not-found", Refusal::message_not_found()),
+            (
+                "call-not-found",
+                Refusal::call_not_found("{runId}", "{callId}"),
+            ),
         ])
         .into_iter()
         .map(|(name, refusal)| (name.to_owned(), (refusal.code, refusal.message)))

@@ -1,0 +1,18 @@
+[package]
+name = "xynolog-typst"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+description = "The Worker's PDFs: the `typst` program, run to compile a source, and to say where each cited claim of it ended. No unsafe code, and no library of Typst's is linked."
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+xynolog.workspace = true
+xynolog-bounded-program.workspace = true
+
+[dev-dependencies]
+# The pinned creation time, as a PDF states it.
+jiff = { workspace = true, features = ["std"] }
+tokio = { workspace = true, features = ["process", "rt", "macros", "sync", "time", "test-util"] }
+xynolog-protocol-data.workspace = true

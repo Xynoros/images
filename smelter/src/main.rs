@@ -37,6 +37,8 @@ use xynolog_core::config::{self, Document};
 use xynolog_http_transport::agent::AgentToken;
 use xynolog_http_transport::service_account::{Credential, SecretCredential, ServiceToken};
 use xynolog_observability::telemetry;
+use xynolog_pdf_text::extraction::PdfExtractor;
+use xynolog_pdfium::PdfiumReader;
 use xynolog_service::archivist::Archivist;
 use xynolog_service::connect::connected;
 use xynolog_service::follower::Cursors;
@@ -45,12 +47,10 @@ use xynolog_service::knowledge_base::{confirmed, confirming_channels, log_confir
 use xynolog_service::stopping::told_to_stop;
 use xynolog_service::stream;
 use xynolog_service_account::service_account;
-use xynolog_smelter_extraction::extraction::PdfExtractor;
 use xynolog_smelter_follow::anchored::{self, AnchoredTextStore};
 use xynolog_smelter_follow::index_stamp::{hold_to, stamp_of};
 use xynolog_smelter_follow::smelter::{Kit, Parts, Smelter, channels, points_held};
-use xynolog_smelter_pdfium::PdfiumReader;
-use xynolog_smelter_tesseract::TesseractEngine;
+use xynolog_tesseract::TesseractEngine;
 use xynolog_text::Chunking;
 use xynolog_vectors::embedding::EmbeddingProvider;
 use xynolog_vectors::store::Dimensions;
@@ -61,6 +61,9 @@ use xynolog_vectors_drivers::factory::{
 // jemalloc, whose count of what is in use the heap gauge reads.
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
+/// Where the image has the OCR engine's program.
+const TESSERACT: &str = "/usr/bin/tesseract";
 
 const DOCUMENT: Document = Document {
     service: "smelter",
@@ -190,7 +193,8 @@ async fn serve(started: Started) -> Result<(), String> {
     // The anchored text's stamp is read from what is installed: a Smelter with no PDFium or no OCR engine to ask
     // says so here, before it follows anything.
     let reader = PdfiumReader::new().map_err(|e| e.to_string())?;
-    let engine = TesseractEngine::new().await.map_err(|e| e.to_string())?;
+    let engine = TesseractEngine::running(PathBuf::from(TESSERACT));
+    let engine = engine.await.map_err(|e| e.to_string())?;
     let extractor = PdfExtractor::new(reader, engine);
     let anchored_stamp = anchored::stamp_of(&extractor);
 

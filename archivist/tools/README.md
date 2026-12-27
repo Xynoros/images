@@ -1,24 +1,11 @@
 # Archivist maintenance tools
 
-`cleanup-missing-storage-events.ts` is a manual filesystem maintenance tool for
-resource event streams whose storage file is missing. Without `--confirm` it reports
-candidates; `--confirm` deletes their streams. It is not part of builds or startup.
-
-It takes a Protocol checkout first, then the knowledge base's root, and reads where
-the streams are filed from that checkout's `archivist/layout.json` and
-`archivist/shard-cases.json` ([layout.ml](https://github.com/xynolog/protocol/blob/main/definitions/tables/archivist/layout.ml),
-[shard_cases.ml](https://github.com/xynolog/protocol/blob/main/definitions/tables/archivist/shard_cases.ml)).
-Name the Protocol the knowledge base's Archivist was built with: the builds check it out at `protocol/`.
-
-The tool replays creation, move, and archive events. Review its report against the
-knowledge base before requesting deletion, especially for resources with multiple
-representations, which this older tool does not enumerate.
-
-## `convert-instruments.rs`
+## `convert-instruments.sh`
 
 A program, run by hand, that brings an event log to the shape
 [ARCHIVIST.md](https://github.com/xynolog/protocol/blob/main/contract/ARCHIVIST.md) gives it. The
-rest of a knowledge base reads no other. It is an example target of `xynolog-archivist-record` and
+rest of a knowledge base reads no other. It is an example target of `xynolog-archivist-record`,
+[`convert-instruments.rs`](../../packages/rust/archivist-record/examples/convert-instruments.rs), and
 reads the log with the Archivist's own code. It is in no image, starts nothing and runs no git.
 
 It changes the three events that make something, `yield:created`, `yield:cloned` and `mark:added`:
@@ -83,5 +70,6 @@ What it reports, by file and line:
   spelled otherwise and still has to change is not converted either.
 
 It is deleted once the logs it was written for are converted, with what is there only for it: its
-script, its two entries in [archivist/record/Cargo.toml](../record/Cargo.toml), and the `pub` of
-`event_in`, `files` and `failed` in that crate.
+script, its two entries in
+[packages/rust/archivist-record/Cargo.toml](../../packages/rust/archivist-record/Cargo.toml), and the
+`pub` of `event_in`, `files` and `failed` in that crate.

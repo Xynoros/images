@@ -1,0 +1,231 @@
+//! One run of a program for one document, within bounds.
+//!
+//! A file somebody else made can crash the program that opens it, or have it
+//! run without end. So a service opens no such file itself: it has a program
+//! do it, once for each question about a document, and what becomes of that
+//! program is an answer here and nothing else. [`Program`] is the program and
+//! what each run of it may use. [`Asked`] is one question.
+//! [`Program::answer`] is what the program printed, or how the run ended
+//! ([`Unanswered`]).
+//!
+//! What the question means, how its answer is read, and what is made of a run
+//! that ended badly are the caller's: nothing here knows of any document.
+//!
+//! **What a run is given.** A directory of its own, which holds the files the
+//! question comes with and is removed however the run ends. Its input, on its
+//! standard input. The variables its [`Program`] states, and none of the
+//! service's.
+//!
+//! **What a run is held to.** Its [`Limits`]. A run over its time or its
+//! output is ended. The memory a program asks for over its limit is refused
+//! it, and most programs end themselves for that. A caller who stops waiting
+//! for a run ends it.
+//!
+//! The limits are those of the one process that is started, and it is that
+//! process that is ended. A program that starts others is none to run here.
+//!
+//! The limits are Linux's to hold. Where a system does not take them the
+//! program is not started, which is [`Unanswered::NotStarted`].
+
+#![deny(unsafe_code)]
+
+mod limits;
+
+use std::ffi::OsString;
+use std::fs::DirBuilder;
+use std::io::{Error, ErrorKind};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::PathBuf;
+use std::process::{ExitStatus, Stdio};
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::process::{Child, ChildStdin, Command};
+use uuid::Uuid;
+
+/// A program that is run for one document at a time, and what each run of it
+/// may use.
+#[derive(Debug, Clone)]
+pub struct Program {
+    /// Where it is, as a whole path: it is looked for nowhere else, and is
+    /// told of no path to look on.
+    pub path: PathBuf,
+    /// Every variable it is told, by name.
+    pub variables: Vec<(&'static str, &'static str)>,
+    pub limits: Limits,
+}
+
+/// What one run may use.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// From when the program is started to when it has ended.
+    pub time: Duration,
+    /// Every byte of memory it can name, in bytes: what it holds, its own
+    /// code and the libraries it loads included.
+    pub memory: u64,
+    /// What it prints, in bytes, on its standard output and on its standard
+    /// error each. No file it writes is larger either.
+    pub output: u64,
+}
+
+/// One question about one document.
+#[derive(Debug, Default)]
+pub struct Asked<'a> {
+    pub arguments: &'a [&'a str],
+    /// The files in the run's directory when it begins, by name. The program
+    /// begins in that directory.
+    pub files: Vec<(&'static str, Vec<u8>)>,
+    /// What it reads on its standard input. A program that ends without
+    /// having read all of it has said, by how it ended, all it will.
+    pub input: Vec<u8>,
+}
+
+/// Why a run has no answer.
+#[derive(Debug)]
+pub enum Unanswered {
+    /// No directory was made for it, or the question's files were not written
+    /// there.
+    NoDirectory(Error),
+    /// The program was not started: [`ErrorKind::NotFound`] is that there is
+    /// none where it is said to be. It is not started either where it cannot
+    /// be held to its limits.
+    NotStarted(Error),
+    /// It ended with a failure, by itself or by a signal, having said `said`
+    /// on its standard error.
+    Failed { status: ExitStatus, said: Vec<u8> },
+    /// It had not ended in its time, and was ended.
+    OutOfTime,
+    /// It printed more than it may, and was ended.
+    TooMuchOutput,
+    /// It was started, and what it was given or printed was lost on the way.
+    /// It was ended.
+    Lost(Error),
+}
+
+impl Program {
+    /// What the program prints on its standard output, asked `asked`, where it
+    /// ends well.
+    pub async fn answer(&self, asked: Asked<'_>) -> Result<Vec<u8>, Unanswered> {
+        let mut named = self.path.file_name().unwrap_or_default().to_owned();
+        named.push(format!("-{}", Uuid::new_v4()));
+        // Let go of after the program, which is dropped first and ended by it.
+        let directory = Directory::holding(named, asked.files)
+            .await
+            .map_err(Unanswered::NoDirectory)?;
+        let mut command = Command::new(&self.path);
+        command
+            .args(asked.arguments)
+            .current_dir(&directory.0)
+            .env_clear()
+            .envs(self.variables.iter().copied())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        limits::on(&mut command, &self.limits);
+        let mut program = command.spawn().map_err(Unanswered::NotStarted)?;
+        let run = follow(&mut program, asked.input, self.limits.output);
+        let ended = match tokio::time::timeout(self.limits.time, run).await {
+            Ok(ended) => ended,
+            Err(_) => Err(Unanswered::OutOfTime),
+        };
+        if ended.is_err() {
+            program.kill().await.map_err(Unanswered::Lost)?;
+        }
+        let Printed {
+            status,
+            output,
+            said,
+        } = ended?;
+        if status.success() {
+            Ok(output)
+        } else {
+            Err(Unanswered::Failed { status, said })
+        }
+    }
+}
+
+/// How a program that ended by itself did, and all it printed.
+struct Printed {
+    status: ExitStatus,
+    output: Vec<u8>,
+    said: Vec<u8>,
+}
+
+/// Hands `program` its input and reads what it prints, until it has ended. It
+/// is written to while it is read, so a program that prints before it has
+/// read all of its input waits for neither. The first thing to go wrong ends
+/// the following, and not the program.
+async fn follow(program: &mut Child, input: Vec<u8>, most: u64) -> Result<Printed, Unanswered> {
+    let stdin = program.stdin.take().expect("its input is a pipe");
+    let stdout = program.stdout.take().expect("its output is a pipe");
+    let stderr = program.stderr.take().expect("its error is a pipe");
+    let ended = async { program.wait().await.map_err(Unanswered::Lost) };
+    let ((), output, said, status) = tokio::try_join!(
+        hand(stdin, input),
+        printed(stdout, most),
+        printed(stderr, most),
+        ended
+    )?;
+    Ok(Printed {
+        status,
+        output,
+        said,
+    })
+}
+
+/// Writes all of `input`, and ends it.
+async fn hand(mut stdin: ChildStdin, input: Vec<u8>) -> Result<(), Unanswered> {
+    match stdin.write_all(&input).await {
+        Err(error) if error.kind() != ErrorKind::BrokenPipe => Err(Unanswered::Lost(error)),
+        _ => Ok(()),
+    }
+}
+
+/// All that is printed on `from`, which is at most `most` bytes.
+async fn printed(from: impl AsyncRead + Unpin, most: u64) -> Result<Vec<u8>, Unanswered> {
+    let mut all = Vec::new();
+    from.take(most.saturating_add(1))
+        .read_to_end(&mut all)
+        .await
+        .map_err(Unanswered::Lost)?;
+    if all.len() as u64 > most {
+        return Err(Unanswered::TooMuchOutput);
+    }
+    Ok(all)
+}
+
+/// A directory made for one run. It is removed when this is dropped, and so
+/// however the run ends.
+struct Directory(PathBuf);
+
+impl Directory {
+    /// A new directory named `named`, that nobody but its user can look into
+    /// and that holds `files`.
+    async fn holding(
+        named: OsString,
+        files: Vec<(&'static str, Vec<u8>)>,
+    ) -> Result<Directory, Error> {
+        let path = std::env::temp_dir().join(named);
+        // Made and written in one piece of work off the task's thread. A caller who stops waiting for it leaves the directory
+        // to be dropped with the work's answer.
+        tokio::task::spawn_blocking(move || {
+            DirBuilder::new().mode(0o700).create(&path)?;
+            let directory = Directory(path);
+            for (name, content) in files {
+                std::fs::write(directory.0.join(name), content)?;
+            }
+            Ok(directory)
+        })
+        .await
+        .expect("writing a run's files does not panic")
+    }
+}
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests;

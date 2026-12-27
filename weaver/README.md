@@ -14,7 +14,7 @@ other services (`xynolog start`).
 | Image | `ghcr.io/xynolog/xynolog-weaver` |
 | Port | 24102 (`/health`, and nothing else: everything it does is on the bus and in the graph) |
 | Command | `/usr/local/bin/xynolog-weaver --config /etc/xynolog/weaver.json` |
-| Code | Rust, in this directory: [src](src), and its crate [follow](follow) |
+| Code | Rust: [src](src) in this directory, and its crate [weaver-follow](../packages/rust/weaver-follow/README.md) |
 | Specification | [protocol/contract/WEAVER.md](https://github.com/xynolog/protocol/blob/main/contract/WEAVER.md) |
 | Judged by | [protocol/conformance/ocaml/weaver](https://github.com/xynolog/protocol/blob/main/conformance/ocaml/weaver/README.md) |
 | Published | to no package index: the image only |
@@ -27,15 +27,18 @@ as a process behind a real gateway, a real Archivist and a real Neo4j.
 
 It follows the record as every follower of it does
 ([TRANSPORT-CONTRACT.md § What repairs a passing frame](https://github.com/xynolog/protocol/blob/main/contract/TRANSPORT-CONTRACT.md#what-repairs-a-passing-frame)):
-it keeps a cursor for each resource's log, the last event of it taken, moved one event at a
-time; and it sweeps the record for what it missed at its start and each time its stream opens
-again. Its fold, what each event does to the graph, applies eight events and takes every other
-as nothing:
+it keeps a cursor for each resource's log and each conversation's, the last event of it taken,
+moved one event at a time; and it sweeps the record for what it missed at its start and each
+time its stream opens again. Its fold, what each event does to the graph, applies ten events and
+takes every other as nothing:
 
 - `yield:created`, `mark:archived`, `mark:unarchived`: a resource, and whether it is archived
 - `mark:added`, `mark:removed`, `mark:body-updated`: an annotation, its link to another
   resource and its entity tags
 - `mark:entity-tag-added`, `mark:entity-tag-removed`: a resource's entity types
+- `yield:turn-added`: a turn of a conversation, the turn it comes after and the resource that is
+  its message
+- `conversation:run-started`: the texts a model was given in a conversation
 
 That graph is what the [Librarian](../librarian) answers
 [`gather.referencedBy`](https://github.com/xynolog/protocol/blob/main/contract/flows/GATHER.md) from, and what gather's
@@ -49,9 +52,9 @@ who it is, without a name, a person and software alike: the name is the director
 Archivist joins onto every read
 ([WEAVER.md § What the graph holds](https://github.com/xynolog/protocol/blob/main/contract/WEAVER.md#what-the-graph-holds)).
 
-**`weave:rebuild` is the one command it answers:** for one resource or for the whole graph, one
-at a time, answered with `weave:rebuild-ok` or `weave:rebuild-failed`. A rebuild that stopped at
-an event it could not apply answers that it failed.
+**`weave:rebuild` is the one command it answers:** for one resource or for the whole graph, its
+conversations included, one at a time, answered with `weave:rebuild-ok` or `weave:rebuild-failed`. A
+rebuild that stopped at an event it could not apply answers that it failed.
 
 ## What it talks to
 
@@ -86,13 +89,13 @@ Weaver refuses saying why. Either way it has read and written nothing of the gra
 
 **Its first sweep** takes what was recorded while it was not running: from the cursors it kept,
 or every log from its first event where it kept none. **Reconcile** then compares the graph with
-what the record's views (the Archivist's current state of each resource) say, and rebuilds from
-the record any resource the graph holds wrongly: the backstop for what following the record
-cannot see, such as a graph volume that was wiped.
+what the record says: each resource with its view (the Archivist's current state of it), and each
+conversation with its log. It rebuilds from the record any the graph holds wrongly: the backstop
+for what following the record cannot see, such as a graph volume that was wiped.
 
-**An event whose applying fails stops that resource's log, and does not end the service.** It is
+**An event whose applying fails stops its log, and does not end the service.** It is
 said in the log, counted at `/health` (`stopped`), and taken on by the next sweep; every other
-resource goes on. An event the graph cannot take as recorded is refused instead: taken as
+log goes on. An event the graph cannot take as recorded is refused instead: taken as
 nothing, and counted (`refused`). A reconcile that fails is said in the log and at `/health`.
 Those log lines are the signal that the graph may be behind.
 
@@ -161,7 +164,7 @@ Its two crates are members of the Rust workspace in
 | Crate | What it is |
 | --- | --- |
 | `xynolog-weaver`, [src](src) | The process: what it is started with, what it refuses to start on, the store it makes, its health |
-| `xynolog-weaver-follow`, [follow](follow) | What it does as it follows the record: the fold, what each event asks of the graph ([`fold-cases.json`](https://github.com/xynolog/protocol/blob/main/definitions/tables/weaver/fold_cases.ml)), the reconcile a start ends with, the rebuild it answers, and the lines it logs. It reaches the graph through `xynolog-graph`'s traits |
+| `xynolog-weaver-follow`, [packages/rust/weaver-follow](../packages/rust/weaver-follow/README.md) | What it does as it follows the record: the fold, what each event asks of the graph ([`fold-cases.json`](https://github.com/xynolog/protocol/blob/main/definitions/tables/weaver/fold_cases.ml)), the reconcile a start ends with, the rebuild it answers, and the lines it logs. It reaches the graph through `xynolog-graph`'s traits |
 
 How it follows the record, and what reads the record and a resource's annotations, are every
 Rust service's, in [`xynolog-service`](../packages/rust/service/README.md). What the graph holds,
