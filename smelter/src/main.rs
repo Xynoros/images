@@ -24,12 +24,7 @@
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
-use xynolog::bus::Bus;
 use xynolog::identity::kb_did;
-use xynolog::service_texts::{
-    service_environment_boot_refusals_line, worker_messages_boot_cannot_listen,
-};
 use xynolog::timing::{ClientTiming, TransportTiming};
 use xynolog::transport::Transport;
 use xynolog::types::{EmbeddingConfig, SmelterConfig, SmelterHealthIndex, VectorsConfig};
@@ -40,8 +35,9 @@ use xynolog_observability::telemetry;
 use xynolog_service::archivist::Archivist;
 use xynolog_service::connect::connected;
 use xynolog_service::follower::Cursors;
-use xynolog_service::health::bind_health;
-use xynolog_service::knowledge_base::{confirmed, confirming_channels, log_confirmed};
+use xynolog_service::health::serve_health;
+use xynolog_service::knowledge_base::{confirmed_at_the_gateway, log_confirmed};
+use xynolog_service::program;
 use xynolog_service::stopping::told_to_stop;
 use xynolog_service::stream;
 use xynolog_service_account::service_account;
@@ -87,14 +83,7 @@ struct Started {
 }
 
 fn main() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    std::process::exit(match boot() {
-        Ok(()) => 0,
-        Err(refusal) => {
-            eprintln!("{}", service_environment_boot_refusals_line(&refusal));
-            1
-        }
-    });
+    program::exit_with(boot);
 }
 
 /// Read what the Smelter is started with, in the order its refusals are
@@ -133,23 +122,11 @@ fn started() -> Result<Started, String> {
     })
 }
 
-fn boot() -> Result<(), String> {
+fn boot() -> Result<i32, String> {
     let started = started()?;
     xynolog_logging::initialize(started.document.log_level, started.document.log_format);
     let kb = kb_did(&started.document.kb.domain).map_err(|e| e.to_string())?;
-    telemetry::initialize(
-        DOCUMENT.service,
-        xynolog_core::spec::version(),
-        Some(kb.as_str()),
-    )?;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("cannot start the runtime: {e}"))?;
-    let outcome = runtime.block_on(serve(started));
-    runtime.shutdown_timeout(Duration::from_secs(1));
-    telemetry::shutdown(Duration::from_secs(2));
-    outcome
+    program::run(DOCUMENT.service, Some(&kb), serve(started)).map(|()| 0)
 }
 
 /// The service account the document's issuer knows the Smelter by.
@@ -168,14 +145,10 @@ fn shutting_down() {
 
 async fn serve(started: Started) -> Result<(), String> {
     let stopping = told_to_stop().map_err(|e| e.to_string())?;
-    telemetry::register_supervisor_restarts();
-    telemetry::sample_lag();
 
     let document = &started.document;
     let kb = kb_did(&document.kb.domain).map_err(|e| e.to_string())?;
-    let http = reqwest::Client::builder()
-        .build()
-        .map_err(|e| format!("cannot build the HTTP client: {e}"))?;
+    let http = program::http_client()?;
     let timing = TransportTiming::default();
     let client_timing = ClientTiming::default();
 
@@ -196,17 +169,13 @@ async fn serve(started: Started) -> Result<(), String> {
     xynolog_logging::info("Agent ready", json!({ "did": agent.did().to_string() }));
 
     // Nothing kept for the knowledge base is touched before it says it is the one the document names.
-    let asking = stream::naming(confirming_channels(), &agent, &http, &timing);
-    let bus = Bus::new(asking.clone() as Arc<dyn Transport>, client_timing);
-    let answered = stopping
-        .run_until_cancelled(confirmed(&bus, &document.kb.domain, &stopping))
-        .await;
-    asking.close().await;
-    let Some(true) = answered.transpose().map_err(|e| e.to_string())? else {
+    let domain = &document.kb.domain;
+    let asking = confirmed_at_the_gateway(&agent, &http, &timing, client_timing, domain, &stopping);
+    if !asking.await.map_err(|e| e.to_string())? {
         shutting_down();
         return Ok(());
-    };
-    log_confirmed(&document.kb.domain, agent.did().as_ref());
+    }
+    log_confirmed(domain, agent.did().as_ref());
 
     let stamp = stamp_of(&document.embedding, &document.chunking);
     let cursors = Cursors::new(PathBuf::from(&document.cursors_path.0));
@@ -252,14 +221,7 @@ async fn serve(started: Started) -> Result<(), String> {
     xynolog_logging::info("Following the record", json!({}));
 
     let health = smelter.health(kb.clone(), SmelterHealthIndex { stamp, made_anew });
-    let bound = bind_health(document.port, move || {
-        serde_json::to_value(health()).expect("a health reply is written")
-    })
-    .map_err(|e| worker_messages_boot_cannot_listen(&document.port.to_string(), &e.to_string()))?;
-    let serving = bound.serve().map_err(|e| {
-        worker_messages_boot_cannot_listen(&document.port.to_string(), &e.to_string())
-    })?;
-    xynolog_logging::info("Health endpoint ready", json!({ "port": document.port }));
+    let serving = serve_health(document.port, health)?;
 
     telemetry::sample(
         "xynolog.vector.index.size",

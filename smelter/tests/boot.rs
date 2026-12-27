@@ -11,11 +11,9 @@
 //! `config::read`, held by its own tests.
 
 use serde_json::{Value, json};
-use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::process::Output;
 use std::time::Duration;
-use tokio::net::{TcpListener, TcpStream};
 use tokio::process::Command;
 use xynolog::service_texts::{
     service_environment_boot_refusals_refusals_invalid,
@@ -25,7 +23,10 @@ use xynolog::service_texts::{
 };
 use xynolog::types::{Fault, FrameRefusalReason};
 use xynolog_service::knowledge_base::confirming_channels;
-use xynolog_service::testing::process::{self, exited, said, service, tell_to_stop};
+use xynolog_service::testing::process::{
+    self, NO_THREADS, exited, said, service, tell_to_stop, while_it_runs,
+};
+use xynolog_service::testing::silent::Silent;
 use xynolog_service::testing::stand_in::{KnowledgeBase, StoodIn, Store};
 
 const ACCOUNT: [(&str, &str); 2] = [
@@ -39,25 +40,6 @@ const NAMED: &str = "example.github.io:example-kb";
 
 /// How long a Smelter that is getting somewhere is waited for.
 const GETS_THERE_WITHIN: Duration = Duration::from_secs(20);
-
-/// A port that is listened on, and the port's number.
-async fn listening() -> (TcpListener, u16) {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .await
-        .expect("a port is taken");
-    let port = listener.local_addr().expect("the port taken").port();
-    (listener, port)
-}
-
-/// The first connection to `listener`, once there is one. Whoever dialled
-/// waits for an answer for as long as it is held.
-async fn dialled(listener: &TcpListener) -> TcpStream {
-    let (connection, _) = tokio::time::timeout(GETS_THERE_WITHIN, listener.accept())
-        .await
-        .expect("it is dialled within the time given")
-        .expect("a connection");
-    connection
-}
 
 fn voyage() -> Value {
     json!({"type": "voyage", "model": "voyage-3", "endpoint": "http://127.0.0.1:1/v1/embeddings", "apiKeyEnv": "VOYAGE_API_KEY"})
@@ -311,14 +293,27 @@ async fn where_the_knowledge_base_says_it_is_another_it_refuses_naming_both_and_
 }
 
 #[tokio::test]
+async fn how_many_threads_it_runs_is_no_variable_s_to_say() {
+    let issuer = Silent::new();
+    let realm = format!("http://127.0.0.1:{}/realms/xynolog", issuer.port());
+    let mut running = started_on("threads", &with("identity", json!({"issuer": realm})))
+        .env(NO_THREADS.0, NO_THREADS.1)
+        .spawn()
+        .expect("it is started");
+
+    while_it_runs(&mut running, GETS_THERE_WITHIN, issuer.once_dialled()).await;
+}
+
+#[tokio::test]
 async fn told_to_stop_while_it_signs_in_it_exits_0() {
-    let (issuer, port) = listening().await;
+    let issuer = Silent::new();
+    let port = issuer.port();
     let realm = format!("http://127.0.0.1:{port}/realms/xynolog");
     let running = started_on("signs-in", &with("identity", json!({"issuer": realm})))
         .spawn()
         .expect("it is started");
 
-    let _unanswered = dialled(&issuer).await;
+    let _unanswered = issuer.once_dialled().await;
     tell_to_stop(running.id().expect("it is running")).await;
     let ended = exited(running.wait_with_output()).await;
 
@@ -367,7 +362,8 @@ const UNSTAMPED: Store = Store {
 #[tokio::test]
 async fn told_to_stop_while_it_makes_its_index_anew_it_exits_0_having_forgotten_its_cursors() {
     let stood_in = StoodIn::new("smelter", KnowledgeBase::as_domain(NAMED), UNSTAMPED).await;
-    let (provider, port) = listening().await;
+    let provider = Silent::new();
+    let port = provider.port();
     let cursors = written("makes-anew-cursors", &json!({"res-1": 2}));
     let mut document = at(&stood_in);
     document["embedding"]["baseUrl"] = json!(format!("http://127.0.0.1:{port}"));
@@ -375,7 +371,7 @@ async fn told_to_stop_while_it_makes_its_index_anew_it_exits_0_having_forgotten_
     let running = stood_in.start(started_on("makes-anew", &document));
 
     // Where every collection is there, how wide a vector is is asked only to make the index anew.
-    let _unanswered = dialled(&provider).await;
+    let _unanswered = provider.once_dialled().await;
     tell_to_stop(running.id().expect("it is running")).await;
     let ended = exited(running.wait_with_output()).await;
 
@@ -388,12 +384,13 @@ async fn told_to_stop_while_it_makes_its_index_anew_it_exits_0_having_forgotten_
 #[tokio::test]
 async fn told_to_stop_while_its_index_connects_it_exits_0() {
     let stood_in = stood_in(KnowledgeBase::as_domain(NAMED)).await;
-    let (index, port) = listening().await;
+    let index = Silent::new();
+    let port = index.port();
     let mut document = at(&stood_in);
     document["vectors"]["port"] = json!(port);
     let running = stood_in.start(started_on("connects", &document));
 
-    let _unanswered = dialled(&index).await;
+    let _unanswered = index.once_dialled().await;
     tell_to_stop(running.id().expect("it is running")).await;
     let ended = exited(running.wait_with_output()).await;
 

@@ -32,7 +32,6 @@ use xynolog::service_tables::{archivist_default_entity_types, archivist_messages
 use xynolog::service_texts::{
     archivist_messages_boot_gateway_elsewhere, archivist_messages_boot_gateway_silent,
     archivist_messages_boot_misplaced_events, archivist_messages_boot_no_project_file,
-    service_environment_boot_refusals_line,
 };
 use xynolog::timing::TransportTiming;
 use xynolog::transport::{GatewayOperations, Transport};
@@ -47,6 +46,7 @@ use xynolog_http_transport::agent::AgentToken;
 use xynolog_http_transport::service_account::{Credential, SecretCredential, ServiceToken};
 use xynolog_http_transport::transport::{HttpTransport, HttpTransportConfig};
 use xynolog_observability::{alloc, telemetry};
+use xynolog_service::program;
 use xynolog_service_account::service_account;
 
 #[global_allocator]
@@ -71,17 +71,10 @@ const KEY_TIMINGS: KeyTimings = KeyTimings {
 };
 
 fn main() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    std::process::exit(match boot() {
-        Ok(()) => 0,
-        Err(refusal) => {
-            eprintln!("{}", service_environment_boot_refusals_line(&refusal));
-            1
-        }
-    });
+    program::exit_with(boot);
 }
 
-fn boot() -> Result<(), String> {
+fn boot() -> Result<i32, String> {
     alloc::give_back_after(MEMORY_KEPT_FOR)
         .map_err(|e| format!("cannot say how long memory is kept: {e}"))?;
     let path =
@@ -104,24 +97,13 @@ fn boot() -> Result<(), String> {
         ));
     }
     let kb = kb_did(&domain).map_err(|e| e.to_string())?;
-    telemetry::initialize(
-        DOCUMENT.service,
-        xynolog_core::spec::version(),
-        Some(kb.as_str()),
-    )?;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("cannot start the runtime: {e}"))?;
     let credential = SecretCredential {
         issuer: document.identity.issuer.clone(),
         client_id,
         client_secret,
     };
-    let outcome = runtime.block_on(serve(document, credential, root, committed, domain, kb));
-    runtime.shutdown_timeout(Duration::from_secs(1));
-    telemetry::shutdown(Duration::from_secs(2));
-    outcome
+    let serving = serve(document, credential, root, committed, domain, kb.clone());
+    program::run(DOCUMENT.service, Some(&kb), serving).map(|()| 0)
 }
 
 async fn serve(
@@ -132,11 +114,7 @@ async fn serve(
     domain: String,
     kb: KbDid,
 ) -> Result<(), String> {
-    telemetry::register_supervisor_restarts();
-    telemetry::sample_lag();
-    let http = reqwest::Client::builder()
-        .build()
-        .map_err(|e| format!("cannot build the HTTP client: {e}"))?;
+    let http = program::http_client()?;
     let timing = TransportTiming::default();
     let agent = AgentToken::sign_in(
         &document.gateway_url,

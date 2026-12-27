@@ -52,10 +52,10 @@ Four crates of the repository's Rust workspace. The first three are split so the
 
 | Crate | Path | What |
 | --- | --- | --- |
-| `xynolog-dispatcher-handlers` | [`packages/rust/dispatcher-handlers`](../packages/rust/dispatcher-handlers/README.md) | The `JobQueue` trait and the eleven handlers, generic over the queue, and what each change makes of a job's record, whatever queue holds it, and whether everyone is told. No NATS in its dependencies: `scripts/check-broker-boundary.mjs` checks it. |
+| `xynolog-dispatcher-handlers` | [`packages/rust/dispatcher-handlers`](../packages/rust/dispatcher-handlers/README.md) | The `JobQueue` trait and the eleven handlers, generic over the queue, and what each change makes of a job's record, whatever queue holds it, and whether everyone is told. It sends the announcements, the notices and the replies, and reads the vocabulary, over whatever transport it is given. No NATS in its dependencies: `scripts/check-broker-boundary.mjs` checks it. |
 | `xynolog-dispatcher-jetstream` | [`packages/rust/dispatcher-jetstream`](../packages/rust/dispatcher-jetstream/README.md) | The queue on JetStream: the one implementation of the trait, and the only code here that names the broker (`lint:broker-boundary`). It has the queue's clocks: the leases, the sweep, retention, and what is yet to be announced. |
 | `xynolog-steward` | [`packages/rust/steward`](../packages/rust/steward/README.md) | The Steward. It links neither of the two above, nor a broker's client (`scripts/check-dependency-boundaries.sh`). |
-| `xynolog-dispatcher` | [`src/`](src) | The binary: reads its document, signs in, opens the queue, and answers the bus through the SDK's bus client (`xynolog`) over its HTTP transport (`xynolog-http-transport`), with `xynolog-observability`'s telemetry and `xynolog-logging`'s log lines, and answers `GET /health` through `xynolog-service`'s health endpoint. |
+| `xynolog-dispatcher` | [`src/`](src) | The binary: reads its document, signs in, opens the queue, and has the handlers' crate answer the bus through the SDK's bus client (`xynolog`) over its HTTP transport (`xynolog-http-transport`), with `xynolog-observability`'s telemetry and `xynolog-logging`'s log lines, and answers `GET /health` through `xynolog-service`'s health endpoint. |
 
 ## The Steward runs beside it
 
@@ -163,8 +163,10 @@ its worker is still thought to live, and whether everyone is told
 ([`dispatcher-handlers/tests/transitions.rs`](../packages/rust/dispatcher-handlers/tests/transitions.rs));
 which job is announced next, and when a lease can be settled
 ([`dispatcher-jetstream/src/announcing.rs`](../packages/rust/dispatcher-jetstream/src/announcing.rs));
-and which of a job's progress reports is written
-([`dispatcher-jetstream/src/reports.rs`](../packages/rust/dispatcher-jetstream/src/reports.rs)).
+which of a job's progress reports is written
+([`dispatcher-jetstream/src/reports.rs`](../packages/rust/dispatcher-jetstream/src/reports.rs));
+and what is done when the gateway does not take what is sent
+([`dispatcher-handlers/tests/on_the_bus.rs`](../packages/rust/dispatcher-handlers/tests/on_the_bus.rs)).
 
 ## Building it
 

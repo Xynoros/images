@@ -45,10 +45,10 @@
 #     xynolog-pdfium-reader. xynolog-smelter and xynolog-librarian alone link
 #     xynolog-vectors-drivers: every other crate that links one is refused, by
 #     its name.
-#   - xynolog-service, which every service of a knowledge base beside the
-#     Archivist runs on, names no vendor: it links no -drivers crate and no
-#     vendor's crate (NATS's, Qdrant's, PDFium's). A service reaches a vendor
-#     only through the drivers its binary hands it.
+#   - xynolog-service, which every service of a knowledge base runs on, names
+#     no vendor: it links no -drivers crate and no vendor's crate (NATS's,
+#     Qdrant's, PDFium's). A service reaches a vendor only through the drivers
+#     its binary hands it.
 #   - xynolog-vectors, the vector index's and the embedding provider's
 #     concepts, links no HTTP crate, no vendor's and no drivers' crate. Its
 #     drivers, xynolog-vectors-drivers, reach reqwest through each vendor's

@@ -16,6 +16,7 @@ The gateway is a member of the repository's Rust workspace
 | `xynolog` | [Rust SDK](https://github.com/xynolog/sdk/tree/main/rust/sdk) | What a client needs too: the protocol's types, generated from the spec, which type every body the gateway reads and writes; naming the knowledge base and its principals; the realm's roles; and the bus log |
 | `xynolog-telemetry` | [Rust SDK](https://github.com/xynolog/sdk/tree/main/rust/telemetry) | Its spans' making and the trace context they travel in: a caller's trace continued, and the gateway's own carried on what it sends |
 | `xynolog-http-service` | [packages/rust/http-service](../../packages/rust/http-service) | Connections a service can close from its side, the bearer credential, and the verifier of the trusted issuer's tokens |
+| `xynolog-service` | [packages/rust/service](../../packages/rust/service) | How it runs and ends as a program, its HTTP client, and being told to stop |
 | `xynolog-service-account` | [packages/rust/service-account](../../packages/rust/service-account) | Its service account, read from the environment |
 | `xynolog-logging` | [packages/rust/logging](../../packages/rust/logging) | Its log lines, on stdout, at the level and in the format its document names ([LOGGING.md](LOGGING.md)) |
 | `xynolog-observability` | [packages/rust/observability](../../packages/rust/observability) | What exports that telemetry, and the process's readings of itself |
@@ -70,7 +71,8 @@ step — the process exits non-zero, saying what is missing and never a secret:
 
 `SIGTERM` and `SIGINT` stop accepting connections, flush the plane under the
 same bound — frames already written reach the broker — export what telemetry is
-buffered, and exit 0.
+buffered, and exit 0. Before the gateway listens they end its wait for the
+broker, and it exits 0 having served nothing.
 
 ## Serving
 
