@@ -51,8 +51,8 @@ Beside it, one file each:
   nothing.
 - [`generated.ts`](../fixtures/generated.ts) — `expectGeneratedAt`, a
   generation's artifact read back.
-- [`anchored-text.ts`](../fixtures/anchored-text.ts) — a PDF's text once the
-  Smelter has read it, and the selectors of a rectangle on a page.
+- [`anchored-text.ts`](../fixtures/anchored-text.ts) — a PDF's text once a
+  worker has read it, and the selectors of a rectangle on a page.
 - [`large-document.ts`](../fixtures/large-document.ts) — a text too long for
   one inference call.
 - [`sdk-session.ts`](../fixtures/sdk-session.ts) — `signInSession`, the
@@ -87,9 +87,9 @@ knowledge base and never answers from a cache.
 
 - A command or an upload is answered once it is recorded, and a job completes
   once what it made is. A `.fresh()` read after either sees it: do not poll.
-- What follows later needs `expect.poll`: the search index and a PDF's text,
-  which the Smelter derives, and another session's live query, which an event
-  refreshes.
+- What follows later needs `expect.poll`: a PDF's text, which a worker reads,
+  the search index, which the Smelter fills, and another session's live query,
+  which an event refreshes.
 - To prove that something did *not* arrive, send something later the same way
   and wait for that
   ([`17-tag-schema-single-delivery`](../specs/17-tag-schema-single-delivery.spec.ts)).

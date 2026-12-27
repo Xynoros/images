@@ -31,7 +31,7 @@ import { test, expect } from '../fixtures/test';
  * cannot decode a JPEG-coded image, say — leaves this spec passing.
  *
  * "The engine actually ran" is pinned where it is observable, in the
- * Smelter's own tests (`packages/rust/pdf-text/tests/extraction.rs`): one
+ * reader's own tests (`packages/rust/pdf-text/tests/extraction.rs`): one
  * asserts the engine was handed a scan's image, alongside the ones asserting
  * it is not asked for a document that has none. Change either and this spec
  * still passes.

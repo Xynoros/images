@@ -12,8 +12,8 @@ type Answer = components['schemas']['AnchoredTextAnswer'];
 type Extracted = components['schemas']['ExtractedText'];
 
 /**
- * What the Smelter made of a PDF, once it has read it: until then the
- * knowledge base answers `not-yet`. A job that meets that answer fails its
+ * What a worker made of a PDF, once it has read it: the file it added to the
+ * resource, or `not-yet` until then. A job that meets that answer fails its
  * attempt and is tried again, so a spec that delegates one on a PDF it just
  * uploaded asks for this first.
  */
@@ -28,7 +28,7 @@ export async function settledText(
         answer = await client.browse.resourceAnchoredText(resourceId);
         return answer.kind;
       },
-      { timeout: 90_000, message: 'the Smelter has read the PDF' },
+      { timeout: 90_000, message: 'a worker has read the PDF' },
     )
     .not.toBe('not-yet');
   return answer!;

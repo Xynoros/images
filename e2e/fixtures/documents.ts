@@ -158,13 +158,13 @@ export const CELLULAR_RESPIRATION_PDF: SourceDocument = {
  * "RECOVERED FROM / THE PIXELS" rendered from a real typeface at 110pt, then
  * flattened to a grayscale image. It has no text operators, so the only way to
  * read it is OCR — but unlike the scan below, OCR reads it, and reads it
- * reliably: measured against the live Smelter at
+ * reliably: measured against the live reader at
  * **95.8% mean confidence, 0 low-confidence words**, returning exactly
  * "RECOVERED FROM\nTHE PIXELS" across repeated ingests.
  *
  * This is the document `23-pdf-anchored-text.spec.ts` quotes from.
  *
- * Regenerate with smelter/tools/fixtures/scripts/make-legible-scan.py if the text changes.
+ * Regenerate with worker/tools/fixtures/scripts/make-legible-scan.py if the text changes.
  */
 const LEGIBLE_SCAN_PDF_FIXTURE_BASE64 =
   'JVBERi0xLjcKJeLjz9MKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAw' +
@@ -434,7 +434,7 @@ export const SCANNED_PDF: SourceDocument = {
  * Hybrid (class C) — page 1 carries a real text layer, page 2 is an
  * image-only raster with no text operators. The extractor reads page 1 through
  * the text layer and routes page 2 to OCR, so one document exercises both
- * halves of hybrid routing end to end. The Smelter's tests pin the assembly
+ * halves of hybrid routing end to end. The reader's tests pin the assembly
  * against a played recognizer (`packages/rust/pdf-text/tests/extraction.rs`);
  * this document is what carries class C through the live stack instead.
  *
