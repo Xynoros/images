@@ -5,7 +5,7 @@
 In order:
 
 1. **Run just that test with the bus log**: `XYNOLOG_BUS_LOG=1`, and
-   `-g '<title>' --repeat-each 3`. Three runs tells you flaky vs.
+   `-k <its name> --count=3`. Three runs tells you flaky vs.
    deterministic. See [running.md](running.md) and
    [bus-logging.md](bus-logging.md).
 2. **Tail gateway logs during the run**: `container logs --follow xynolog-<kb>-gateway`
@@ -15,8 +15,8 @@ In order:
    emit/subscribe problem; if the gateway logs the emit but no
    response comes back through SSE, it's a result-channel or SSE
    wiring problem.
-3. **Open the report**: `npm run show-report`.
-4. **Read what the services did meanwhile**: the spans attached to the
+3. **Read the [report](#the-report).**
+4. **Read what the services did meanwhile**: the spans beside the
    report, and each container's log cut to the test's time window. Both are
    described in [jaeger.md](jaeger.md).
 5. **Write a throwaway diagnostic spec** — see
@@ -27,21 +27,22 @@ the product code, rebuild + restart the relevant container, re-run the
 test. That's usually faster than 20 minutes
 of reasoning about what *should* happen.
 
-## Show the HTML report
+## The report
 
-```sh
-npm run show-report
-```
+The terminal has it, and `e2e/test-results/report.xml` has it as JUnit writes
+one. Of each failed test it says:
 
-Each failed test has:
+- The line that failed, and all of what it compared.
+- What the test wrote, under `Captured stderr`: the wire log, when it was on.
+- How long the test took. A test over its limit says so.
 
-- The exact step that threw, and how long each step before it took.
-- What the test wrote, under `stderr`: the wire log, when it was on.
-- The [Jaeger evidence](jaeger.md#attached-artifacts), when its spec takes
-  `test` from `fixtures/test.ts`.
-- A trace (`trace.zip`) and a screenshot of each sign-in. They are worth
-  opening when a test fails in setting up `client` or `otherClient`: they show
-  what the issuer's login page said.
+A test that fails in setting up `client` or `other_client` did not sign in.
+When the issuer refused, the error is a `LoginPageError`, with what the
+issuer's page said.
+
+The last lines name the directory of each failed test under
+`e2e/test-results/`, where its [Jaeger evidence](jaeger.md#what-is-written) is.
+The next run empties all of it.
 
 ## <a name="diagnostic-specs"></a>Diagnostic specs
 
@@ -49,20 +50,24 @@ When a real test fails and you suspect the **test's own setup** is
 wrong — not the product — write a diagnostic spec with the minimum
 flow and no assertions:
 
-```ts
-// specs/XX-diag.spec.ts  — delete when done
-import { PHOTOSYNTHESIS, uploadCopy } from '../fixtures/documents';
-import { test } from '../fixtures/test';
+```python
+# specs/test_99_diagnostic.py: delete it when done.
+import pytest
+from xynolog.types import LinkingJobParams
 
-test('diag', async ({ client }) => {
-  test.setTimeout(120_000);
-  const resourceId = await uploadCopy(client, PHOTOSYNTHESIS);
-  client.wire.frames('mark:added', resourceId).subscribe(console.log);
-  await client.mark
-    .delegate(resourceId, { motivation: 'linking', entityTypes: ['Concept'] })
-    .run(console.log);
-});
+from suite.documents import PHOTOSYNTHESIS, upload_copy
+from suite.sign_in import Client
+
+
+@pytest.mark.limit(120)
+async def test_diagnostic(client: Client) -> None:
+    resource_id = await upload_copy(client, PHOTOSYNTHESIS)
+    async for event in client.mark.delegate(resource_id, LinkingJobParams(motivation="linking", entity_types=["Concept"])):
+        print(event)
 ```
+
+Run it with `-s`, so that what it prints is in the terminal as it comes, and
+with `XYNOLOG_BUS_LOG=1`, so that every frame its client hears is too.
 
 If the diagnostic succeeds where the real test fails, the delta
 between them *is* the bug — usually a too-tight assertion, or a read of

@@ -2,10 +2,9 @@
 # Boot a real stack and assert what the launcher's hermetic suite cannot.
 #
 #   tests/stack/smoke-stack.sh up local          # boot and check a stack of :local images; leave it up
-#   tests/stack/smoke-stack.sh e2e               # run e2e's default tier beside it
-#   tests/stack/smoke-stack.sh e2e --script test:slow --model gemma4:26b -- specs/21-large-doc-assisted-linking.spec.ts
-#                                                       # another npm script, a knowledge base bound to another
-#                                                       # model, Playwright's arguments after --
+#   tests/stack/smoke-stack.sh e2e               # run the end-to-end specs beside it, less the slow ones and the model's
+#   tests/stack/smoke-stack.sh e2e --model gemma4:26b -- -m slow specs/test_21_large_document.py
+#                                                # a knowledge base bound to another model, and pytest's arguments after --
 #   tests/stack/smoke-stack.sh down              # stop it, and check every port is released
 #   tests/stack/smoke-stack.sh run 0.6.5 --e2e   # all three in one run
 #
@@ -26,29 +25,24 @@
 # E2E asks what a model does, which UP does not. Each run makes a knowledge
 # base of its own beside UP's, as `init` makes one, with a domain no other run
 # has, bound to init's model or the one --model names (init's is the smallest
-# that serves a first knowledge base; @slow asks more of a model than it has),
-# on the images UP's documents name: its start joins the shared
+# that serves a first knowledge base; the slow specs ask more of a model than
+# it has), on the images UP's documents name: its start joins the shared
 # containers UP's left running and gives it a gateway port of its own. It makes
-# a user in that knowledge base's realm with `useradd`, then runs e2e's
-# default tier less its @model tests (`npm run test:ci`, which typechecks the
-# specs and leaves out @slow and @model), or the npm script --script names,
-# with the arguments after -- given to Playwright, against its gateway, in the
-# Playwright image whose tag is the version e2e/package.json pins. Then
-# it reads the knowledge base's job queue from `xynolog status` until nothing
-# is pending or running: a job the suite started that no worker claimed, or
-# that none finished, fails the run though every test passed. On exit, when
-# everything passed, it stops, cleans and forgets that knowledge base, leaving
-# UP's running; when anything failed it leaves it running, its logs, jobs and
-# traces there to read, and records it for DOWN. The suite's assertions are
-# made against a knowledge base no earlier run touched: some of them hold only
-# on a fresh one. The image reaches the stack at localhost
-# through `--network host` on Docker and Podman, or the existing localhost
-# bridge on Apple container. The suite's SDK packages are those of the SDK
-# artifact bundle `make build` builds the images with: the one SDK_ARTIFACTS
-# names, or the one the checkout SDK_REPO names resolves. They are laid in
-# e2e/.sdk, which e2e/package.json takes them from. XYNOLOG_BUS_LOG reaches the
-# suite as it is set here: with it, each test's report holds the bus log of its
-# clients.
+# a user in that knowledge base's realm with `useradd`, then runs the specs
+# against its gateway in their container (e2e/run.sh): less those marked slow
+# and those marked model, unless the arguments after --, which are pytest's,
+# have a -m of their own. Then it reads the knowledge base's job queue from
+# `xynolog status` until nothing is pending or running: a job the suite started
+# that no worker claimed, or that none finished, fails the run though every
+# test passed. On exit, when everything passed, it stops, cleans and forgets
+# that knowledge base, leaving UP's running; when anything failed it leaves it
+# running, its logs, jobs and traces there to read, and records it for DOWN.
+# The suite's assertions are made against a knowledge base no earlier run
+# touched: some of them hold only on a fresh one. The suite's SDK is that of
+# the artifact bundle `make build` builds the images with: the one
+# SDK_ARTIFACTS names, or the one the checkout SDK_REPO names resolves.
+# XYNOLOG_BUS_LOG reaches the suite as it is set here: with it, the suite's
+# report holds the bus log of each test's clients.
 #
 # DOWN stops, cleans, forgets and removes each knowledge base a failed E2E
 # left, then stops UP's stack, puts back the Worker's document as UP found it
@@ -71,9 +65,9 @@ SELF="${BASH_SOURCE[0]}"
 usage() {
   {
     echo "usage: $SELF up <images-tag>          e.g. $SELF up local"
-    echo "       $SELF e2e [--script <npm-script>] [--model <model>] [-- <playwright-argument>...]"
+    echo "       $SELF e2e [--model <model>] [-- <pytest-argument>...]"
     echo "       $SELF down"
-    echo "       $SELF run <images-tag> [--e2e [--script <npm-script>] [--model <model>] [-- <playwright-argument>...]]"
+    echo "       $SELF run <images-tag> [--e2e [--model <model>] [-- <pytest-argument>...]]"
   } >&2
   exit 2
 }
@@ -102,25 +96,20 @@ case "$COMMAND" in
   down) [ $# -eq 0 ] || usage ;;
   *) usage ;;
 esac
-# The suite's npm script, the model e2e's knowledge base is bound to when init's is not the one, and
-# Playwright's arguments.
-SUITE_SCRIPT=test:ci
+# The model e2e's knowledge base is bound to when init's is not the one, and pytest's arguments: a -m
+# after this one takes its place.
 E2E_KB_MODEL=
-SUITE_ARGUMENTS=()
+SUITE=(-m "not slow and not model")
 set -- ${E2E_OPTIONS[@]+"${E2E_OPTIONS[@]}"}
 while [ $# -gt 0 ]; do
   case "$1" in
-    --script)
-      [ $# -ge 2 ] && [ -n "$2" ] || usage
-      SUITE_SCRIPT="$2"
-      shift 2 ;;
     --model)
       [ $# -ge 2 ] && [ -n "$2" ] || usage
       E2E_KB_MODEL="$2"
       shift 2 ;;
     --)
       shift
-      [ $# -eq 0 ] || SUITE_ARGUMENTS=("$@")
+      [ $# -eq 0 ] || SUITE+=("$@")
       break ;;
     *) usage ;;
   esac
@@ -138,17 +127,6 @@ fi
 REPO_ROOT="$(cd "$(dirname "$SELF")/../.." && pwd)"
 source "$REPO_ROOT/build-tools/container-runtime.sh"
 RUNTIME=$(detect_container_runtime) || exit 2
-E2E_NETWORK=(--network host --ipc host)
-if [[ "$RUNTIME" == container ]]; then E2E_NETWORK=(); fi
-if [ "$E2E" = true ]; then
-  # Playwright refuses to run when the image and the library disagree, so the
-  # tag is the version the suite pins, read here and never typed.
-  PLAYWRIGHT=$(sed -n 's/^ *"@playwright\/test": "\(.*\)",\{0,1\}$/\1/p' "$REPO_ROOT/e2e/package.json")
-  if ! printf '%s' "$PLAYWRIGHT" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; then
-    echo "e2e/package.json pins no exact @playwright/test version (read '$PLAYWRIGHT'), so no Playwright image can be named." >&2
-    exit 2
-  fi
-fi
 XYNOLOG="${XYNOLOG:-$(command -v xynolog || true)}"
 if [ -z "$XYNOLOG" ] || [ ! -x "$XYNOLOG" ]; then
   echo "The stack smoke test needs the xynolog CLI. Install it or set XYNOLOG to its executable path." >&2
@@ -345,12 +323,13 @@ if [ -z "$IMAGES" ]; then
   echo "$KB/.xynolog/stack/knowledge-base.yaml names no gateway image, so the images up ran cannot be read." >&2
   exit 1
 fi
-head_ "The suite's SDK packages"
-if BUNDLE=$(bash "$REPO_ROOT/build-tools/prepare-sdk-artifacts.sh" typescript) \
-  && python3 "$REPO_ROOT/e2e/scripts/stage-sdk.py" "$BUNDLE" "$REPO_ROOT/e2e"; then
-  ok "e2e/.sdk holds those of $BUNDLE"
+head_ "The suite's SDK"
+# e2e/run.sh takes it from this bundle, made before the knowledge base is: a run that can have none
+# makes neither.
+if BUNDLE=$(bash "$REPO_ROOT/build-tools/prepare-sdk-artifacts.sh" python); then
+  ok "that of $BUNDLE"
 else
-  bad "no SDK artifact bundle to install them from: the reason is above"; exit 1
+  bad "no SDK artifact bundle to install it from: the reason is above"; exit 1
 fi
 RUN=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
 E2E_KB="$(mktemp -d)/kb"
@@ -376,10 +355,9 @@ if [ -z "$GATEWAY" ]; then
   bad "$E2E_KB/.xynolog/stack/knowledge-base.yaml names no spec.gateway.publicURL"; exit 1
 fi
 
-head_ "npm run $SUITE_SCRIPT${SUITE_ARGUMENTS[@]+ -- ${SUITE_ARGUMENTS[*]}}, in mcr.microsoft.com/playwright:v$PLAYWRIGHT-noble, against $GATEWAY"
+head_ "e2e/run.sh$(printf ' %q' "${SUITE[@]}"), against $GATEWAY"
 # A fresh realm has no users. The suite's is made here, with a password made
-# here and known to nothing else, and both reach the suite under the names
-# playwright.config.ts reads. The password goes to useradd on stdin and to
+# here and known to nothing else. The password goes to useradd on stdin and to
 # the suite's container by name from this environment, never in an argument.
 E2E_EMAIL=e2e@example.com
 E2E_PASSWORD=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
@@ -388,37 +366,13 @@ if ! printf '%s\n' "$E2E_PASSWORD" | xynolog useradd --email "$E2E_EMAIL" --runt
   bad "useradd refused $E2E_EMAIL, so the suite has no one to sign in as"; exit 1
 fi
 ok "useradd made $E2E_EMAIL in the realm"
-# e2e is not a root workspace, so its dependencies are its own. The
-# JSON report beside the list and HTML ones is for whoever summarises the
-# run: PLAYWRIGHT_JSON_OUTPUT_NAME is Playwright's, and test-results/ is
-# the suite's output directory, emptied when a run begins.
+# Without fd 3: its probe of the engine leaves a sleep behind, which would hold this script's output
+# open, and whoever reads that through a pipe would wait for it.
 STARTED=$SECONDS
-if "$RUNTIME" run --rm -m 8g ${E2E_NETWORK[@]+"${E2E_NETWORK[@]}"} \
-  -v "$REPO_ROOT":/workspace -w /workspace/e2e \
-  -e E2E_EMAIL -e E2E_PASSWORD \
-  -e "E2E_GATEWAY_URL=$GATEWAY" \
-  -e XYNOLOG_BUS_LOG \
-  -e PLAYWRIGHT_JSON_OUTPUT_NAME=test-results/report.json \
-  -e CI=1 \
-  "mcr.microsoft.com/playwright:v$PLAYWRIGHT-noble" \
-  sh -c '
-    set -e
-    runtime=$1
-    script=$2
-    shift 2
-    npm ci
-    if [ "$runtime" = container ]; then
-      node e2e-localhost-bridge.mjs &
-      bridge_pid=$!
-      trap "kill $bridge_pid 2>/dev/null || true" EXIT
-      sleep 1
-      kill -0 "$bridge_pid"
-    fi
-    npm run "$script" -- --reporter=list,html,json "$@"
-  ' sh "$RUNTIME" "$SUITE_SCRIPT" ${SUITE_ARGUMENTS[@]+"${SUITE_ARGUMENTS[@]}"}; then
-  ok "npm run $SUITE_SCRIPT passed ($((SECONDS - STARTED))s)"
+if CONTAINER_RUNTIME="$RUNTIME" E2E_GATEWAY_URL="$GATEWAY" "$REPO_ROOT/e2e/run.sh" "${SUITE[@]}" 3>&-; then
+  ok "the specs passed ($((SECONDS - STARTED))s)"
 else
-  bad "npm run $SUITE_SCRIPT failed ($((SECONDS - STARTED))s): e2e/playwright-report holds the report"
+  bad "the specs failed ($((SECONDS - STARTED))s): e2e/test-results holds the report, and what the stack did meanwhile"
 fi
 
 head_ "The knowledge base's job queue, after the suite"
