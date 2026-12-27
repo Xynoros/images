@@ -50,6 +50,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Mutex;
 use xynolog::text_offsets::Offsets;
 use xynolog::transport::BoxFuture;
 use xynolog::types::{
@@ -439,6 +440,10 @@ fn within_a_text(words: usize, characters: usize) -> Result<(), Stopped> {
 pub struct PdfExtractor<R, E> {
     reader: R,
     engine: E,
+    /// Held from before an image is decoded until it has been read, so that
+    /// one image is held at a time, of all the documents being read. Its
+    /// pixels are the most that is held of a document.
+    one_image: Mutex<()>,
 }
 
 impl<R: PdfReader, E: OcrEngine> ReadsPdfs for PdfExtractor<R, E> {
@@ -501,7 +506,11 @@ impl<R: PdfReader, E: OcrEngine> ReadsPdfs for PdfExtractor<R, E> {
 
 impl<R: PdfReader, E: OcrEngine> PdfExtractor<R, E> {
     pub fn new(reader: R, engine: E) -> PdfExtractor<R, E> {
-        PdfExtractor { reader, engine }
+        PdfExtractor {
+            reader,
+            engine,
+            one_image: Mutex::new(()),
+        }
     }
 
     pub fn reader(&self) -> &R {
@@ -787,9 +796,9 @@ impl<R: PdfReader, E: OcrEngine> PdfExtractor<R, E> {
         })
     }
 
-    /// What the engine makes of one image of a page. Its pixels are held by
-    /// the engine alone while it reads them, so they are decoded again where it
-    /// is asked once more.
+    /// What the engine makes of one image of a page, once no other image is
+    /// held. Its pixels are held by the engine alone while it reads them, so
+    /// they are decoded again where it is asked once more.
     async fn seen(
         &self,
         reading: &mut Reading<'_, R::Document>,
@@ -801,6 +810,7 @@ impl<R: PdfReader, E: OcrEngine> PdfExtractor<R, E> {
         let megapixels = f64::from(image.width) * f64::from(image.height) / 1e6;
         reading.time.add(TIME_OF_A_MEGAPIXEL.mul_f64(megapixels));
         let mut ended = None;
+        let _only_this_image = self.one_image.lock().await;
         loop {
             let decode = || document.decode(page, image);
             let Some(pixels) = self.asked(pages, awaiting, decode).await? else {

@@ -1675,6 +1675,26 @@ async fn a_program_that_ends_before_it_says_what_it_is_is_asked_once_more() {
 
 // ── How much is held, how much is read, and for how long ───────────────
 
+#[tokio::test(start_paused = true)]
+async fn one_image_is_held_at_a_time_whichever_document_it_is_of() {
+    // W7. The second is not so much as decoded until the first has been read.
+    let page = painting(vec![scan(1)]);
+    let engine = engine_reading(&[(1, read_of(&["one"]))]).taking(Duration::from_secs(10));
+    let extractor = PdfExtractor::new(reader_of(Ok(document(vec![page]))), engine);
+    let reads = async { tokio::join!(read(&extractor), read(&extractor)) };
+    tokio::pin!(reads);
+    for (images, later) in [(1, 5), (2, 10)] {
+        tokio::select! {
+            _ = &mut reads => panic!("both documents were read at once"),
+            () = tokio::time::sleep(Duration::from_secs(later)) => {}
+        }
+        assert_eq!(extractor.reader().decoded().len(), images);
+        assert_eq!(extractor.engine().asked().len(), images);
+    }
+    let (first, second) = reads.await;
+    assert!(first.is_ok() && second.is_ok());
+}
+
 /// A page of `words` words.
 fn of_words(words: usize) -> ScriptedPage {
     drawing((0..words).map(|_| last_word("a", 72.0, 700.0)).collect())
