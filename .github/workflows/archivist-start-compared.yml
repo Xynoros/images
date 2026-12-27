@@ -1,0 +1,107 @@
+# How long the Archivist takes until it is healthy, before a change and after
+# it. A measurement: it runs on this branch alone, holds nothing to a bound,
+# and is not to be merged.
+name: The Archivist's start, before and after
+
+on:
+  push:
+    branches: [2026-12-26-archivist_start_compared]
+
+permissions:
+  contents: read
+
+env:
+  MAIN: 2089aef0
+  CHANGE: 8427c39a
+
+concurrency:
+  group: archivist-start-compared
+  cancel-in-progress: true
+
+jobs:
+  sdk:
+    uses: xynolog/sdk/.github/workflows/upstream.yml@5b13daa22fcacfa3139c7a3e3ad7ae0011f561a9
+    with:
+      languages: rust
+      release: false
+
+  build:
+    needs: sdk
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          submodules: true
+          fetch-depth: 0
+      - uses: ./.github/actions/sign-in-to-ghcr
+      - uses: actions/download-artifact@v8
+        with:
+          name: sdk-artifacts
+          path: ${{ runner.temp }}/sdk-artifacts
+      - name: Build the Archivist
+        env:
+          SDK_ARTIFACTS: ${{ runner.temp }}/sdk-artifacts
+        run: start-time/build.sh "$RUNNER_TEMP/built" "main=$MAIN" "change=$CHANGE"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: archivist-for-start
+          path: ${{ runner.temp }}/built
+          retention-days: 3
+
+  measure:
+    name: ${{ matrix.name }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: the machine's own disk
+            asks: --log 10000x5 --log 50000x5 --log 100000x5 --states settled,cold,copied --runs 3
+          - name: one block read at a time
+            disk: "off"
+            flush: 0
+            asks: --log 50000x5 --states cold --runs 4
+          - name: a slow disk
+            disk: "off"
+            flush: 5
+            asks: --log 50000x5 --states cold --runs 2
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8
+        with:
+          name: archivist-for-start
+          path: ${{ runner.temp }}/built
+      - name: Make the file system
+        if: matrix.disk
+        run: start-time/file-system.sh "$RUNNER_TEMP/start-time" ${{ matrix.flush }} ${{ matrix.disk }}
+      - name: What the machine and its disk are
+        run: |
+          mkdir -p "$RUNNER_TEMP/start-time"
+          uname -a; nproc; free -h
+          findmnt -T "$RUNNER_TEMP/start-time"
+          grep "$(findmnt -n -o SOURCE -T "$RUNNER_TEMP/start-time")" /proc/mounts || true
+          df -h -T "$RUNNER_TEMP/start-time"; df -i "$RUNNER_TEMP/start-time"
+          lsblk -o NAME,TYPE,SIZE,FSTYPE,MOUNTPOINTS,MODEL,VENDOR,ROTA,SCHED
+          grep -H . /sys/block/*/queue/write_cache /sys/block/*/queue/fua || true
+          sysctl vm.dirty_background_ratio vm.dirty_ratio vm.dirty_expire_centisecs vm.dirty_writeback_centisecs
+      - name: Measure
+        env:
+          BUILT: ${{ runner.temp }}/built
+        run: |
+          chmod +x "$BUILT"/*
+          for name in main change; do builds+=(--archivist "$name=$BUILT/$name"); done
+          python3 start-time/measure.py --starts-alone "${builds[@]}" ${{ matrix.asks }} \
+            --out "$RUNNER_TEMP/results.json" --work "$RUNNER_TEMP/start-time" | tee "$RUNNER_TEMP/said.txt"
+          { echo "### ${{ matrix.name }}"; echo; grep '^|' "$RUNNER_TEMP/said.txt"; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: start-time ${{ strategy.job-index }}
+          path: ${{ runner.temp }}/said.txt
+          if-no-files-found: ignore
