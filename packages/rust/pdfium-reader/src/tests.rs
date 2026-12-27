@@ -255,8 +255,9 @@ async fn a_program_a_document_ends_fails_that_question_alone() {
     let reader = stand_in.reader().await;
     for (document, said) in [
         (
-            "kill -SEGV $$",
-            "`xynolog-pdfium words 1` exited with signal: 11",
+            // The system ends it with a signal: a file it writes is larger than it may be. It could send itself none.
+            "ulimit -f 0; echo more > large",
+            "`xynolog-pdfium words 1` exited with signal: 25",
         ),
         ("echo no memory >&2; exit 3", "exited with 3: no memory"),
         ("exit 0", "printed what is no answer"),

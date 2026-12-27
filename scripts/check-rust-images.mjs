@@ -79,7 +79,7 @@ const images = readdirSync(ROOT)
     for (const name of [...SHARED, 'builder']) if (!named.has(name)) fail(`${path} has no ${name} stage`);
     const rust = stages.find((s) => TOOLCHAIN.test(s.from));
     if (rust.name !== 'chef') fail(`${path}: the stage FROM the Rust builders' toolchain is ${rust.name ?? 'unnamed'}, not chef`);
-    const copiedFrom = (stage) => [...runtime.text.matchAll(new RegExp(`^COPY --from=${stage} \\/([a-z][a-z0-9-]*) `, 'gm'))].map((m) => m[1]);
+    const copiedFrom = (stage) => [...runtime.text.matchAll(new RegExp(`^COPY --from=${stage} (?:--chmod=[0-7]+ )?\\/([a-z][a-z0-9-]*) `, 'gm'))].map((m) => m[1]);
     const copied = copiedFrom('builder');
     const builder = named.get('builder')?.text ?? '';
     const { built, kept } = binariesOf(builder);

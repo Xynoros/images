@@ -42,10 +42,14 @@ for service in "$@"; do
   # cache needs. The images whose builder stage is the same text
   # (lint:rust-images) share a scope, named for that text: an export replaces
   # its scope's index, so two builders in one scope would each drop the other's
-  # layers. The builder there reads the images built once from what
-  # engine-image-contexts.sh hands it.
+  # layers. For that reason each machine has a scope of its own too. The builder
+  # there reads the images built once from what engine-image-contexts.sh hands
+  # it. It is the one the workflow set up, which `docker build` does not use:
+  # that has Docker's own, and Docker before 29 reads no such image.
+  build=("$RT" build)
   if [[ "${GITHUB_ACTIONS:-}" == true && "$RT" == docker ]]; then
-    scope="$(scripts/rust-builder.sh "$service")"
+    build=(docker buildx build)
+    scope="$(scripts/rust-builder.sh "$service")-$(uname -m)"
     read -r -a cache <<< "$(scripts/gha-cache.sh "$scope")"
     printed="$(scripts/engine-image-contexts.sh "${images[@]}")"
     read -r -a contexts <<< "$printed"
@@ -53,7 +57,7 @@ for service in "$@"; do
   fi
   tag="$(scripts/local-image.sh "$service")"
   echo "Building $tag using $RT"
-  "$RT" build "${args[@]}" --file "$service/Dockerfile" --tag "$tag" .
+  "${build[@]}" "${args[@]}" --file "$service/Dockerfile" --tag "$tag" .
 done
 
 echo "Built image version $VERSION locally. No image was pushed."

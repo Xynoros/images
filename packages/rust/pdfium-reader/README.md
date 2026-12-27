@@ -12,7 +12,9 @@ holds that it links no PDFium crate and no network crate.
   it failed, which is not that the document is unreadable: a program also ends
   for want of memory or time. So a document is never declined for it.
 - **A run is held to** 1.5 GB of memory and 120 seconds for a page, by
-  [`xynolog-bounded-program`](../bounded-program/README.md).
+  [`xynolog-bounded-program`](../bounded-program/README.md), which also has it
+  locked down: a document that takes the program over gets at none of the
+  service's keys and at no network.
 - **The document** is written once, to a file with no name, and every run is
   handed that file open. Nothing is copied for a question, and nothing is left
   behind.

@@ -91,6 +91,7 @@ async fn answered<T: Carried + Send + 'static>(
             memory: LARGEST_MEMORY,
             output: question.largest_answer(),
         },
+        locked_down: true,
         turns: installed.turns.clone(),
     };
     let arguments = question.arguments();

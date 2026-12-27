@@ -27,6 +27,7 @@ SERVICE="${1:?usage: check-document-image.sh <service> <image> [runtime]}"
 IMAGE="${2:?usage: check-document-image.sh <service> <image> [runtime]}"
 RT="${3:-docker}"
 COMMAND=$(python3 "$(dirname "$0")/image_command.py" command "$SERVICE")
+LAUNCHED_WITH=$("$(dirname "$0")/launched-with.sh" "$RT")
 
 # The gateway image's start bound, read from check-gateway-image.sh, which
 # states it and why: a refusal reads one file and exits, and takes no longer
@@ -52,8 +53,8 @@ echo "✓ $IMAGE carries no source and no Node"
 
 # The script runs, and expands, inside the container: the command's output,
 # then a last line of its exit status and how long it ran.
-# shellcheck disable=SC2016
-out=$("$RT" run --rm --entrypoint /bin/sh -e COMMAND="$COMMAND" "$IMAGE" -c '
+# shellcheck disable=SC2016,SC2086
+out=$("$RT" run --rm $LAUNCHED_WITH --entrypoint /bin/sh -e COMMAND="$COMMAND" "$IMAGE" -c '
   read spawned _ < /proc/uptime
   # shellcheck disable=SC2086
   /usr/local/bin/boot.sh $COMMAND 2>&1
@@ -89,7 +90,8 @@ fi
 # The program's stamp names the PDFium it has loaded. It is run as the Smelter
 # runs it, with no variable set. An answer begins with its length, in bytes
 # that are no text.
-answer=$("$RT" run --rm --entrypoint /usr/bin/env "$IMAGE" -i /usr/local/bin/xynolog-pdfium stamp 2>&1 | tr -d '\000') || true
+# shellcheck disable=SC2086
+answer=$("$RT" run --rm $LAUNCHED_WITH --entrypoint /usr/bin/env "$IMAGE" -i /usr/local/bin/xynolog-pdfium stamp 2>&1 | tr -d '\000') || true
 stamp=$(echo "$answer" | sed -n 's/^.*\(pdfium-[0-9].*\)$/\1/p')
 if [ -z "$stamp" ]; then
   echo "✗ $IMAGE has no xynolog-pdfium program that says which PDFium it has:"
@@ -100,7 +102,8 @@ echo "✓ $IMAGE has the xynolog-pdfium program, with PDFium: $stamp"
 
 # The program names the directory of its data, and then each language it has
 # data for, on a line of its own.
-if ! listed=$("$RT" run --rm --entrypoint /bin/sh "$IMAGE" -c 'tesseract --list-langs' 2>&1); then
+# shellcheck disable=SC2086
+if ! listed=$("$RT" run --rm $LAUNCHED_WITH --entrypoint /bin/sh "$IMAGE" -c 'tesseract --list-langs' 2>&1); then
   echo "✗ $IMAGE has no tesseract program that lists its data:"
   echo "$listed"
   exit 1
