@@ -46,13 +46,17 @@ pub(crate) fn on(command: &mut Command, limits: &Limits) {
 /// otherwise, which is the service. The service does it, and once the program
 /// has begun: until then the process is a copy of the service's, and one of a
 /// service that is hidden from its own user may not mark itself.
-pub(crate) fn first_to_go(program: &mut Child) -> Result<()> {
+pub(crate) fn first_to_go(program: &Child) -> Result<()> {
     #[cfg(target_os = "linux")]
     {
         let number = program.id().expect("nothing has waited for it");
-        let marked = std::fs::write(format!("/proc/{number}/oom_score_adj"), "1000");
-        // One that has ended already has nothing left to mark, and is nobody's to.
-        if marked.is_err() && program.try_wait()?.is_none() {
+        let its = |file| format!("/proc/{number}/{file}");
+        // The system says that a program has begun a moment before the process is no longer hidden as the service is. Whoever
+        // opens the map of its memory is kept waiting until then.
+        drop(std::fs::File::open(its("maps")));
+        let marked = std::fs::write(its("oom_score_adj"), "1000");
+        // One that is ending has given its memory up. It has nothing left to mark, and is no longer its user's.
+        if marked.is_err() && !std::fs::read_to_string(its("statm"))?.starts_with("0 ") {
             return marked;
         }
     }

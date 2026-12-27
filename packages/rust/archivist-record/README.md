@@ -24,6 +24,7 @@ HTTP client or server, no broker's client and no git library.
 | `kb` | What a knowledge base says of itself, in its project file |
 | `agents` | An agent, from its DID, and `attribution`: the one place that says who a thing is attributed to |
 | `disk` | The flush that puts on the disk what has been written |
+| `ahead` | Reading ahead: several files are read at once, and what is in them is used in order, one after the other |
 | `traced` | With the `testing` feature: a test run again in a process of its own, where `strace` sees its system calls or fails them |
 
 Events, views and annotations keep their members in the order they were given

@@ -1,6 +1,7 @@
 //! The record as one thing: an append writes the line and changes the views,
 //! and a rebuild makes the views what the log says.
 
+use crate::ahead::{Found, ahead, found};
 use crate::catalog::{Catalog, Gathering};
 use crate::conversation::{self, Conversation, Step};
 use crate::index::UriIndex;
@@ -211,22 +212,28 @@ impl Record {
     pub fn read_conversations(&mut self) -> Result<Unread, RecordError> {
         let mut unread = Unread::default();
         self.conversations.clear();
-        for stream in self.log.streams()?.names {
-            let StreamName::Conversation(id) = &stream else {
-                continue;
-            };
-            let read = self.log.read(&stream).and_then(|read| {
+        let mut streams = self.log.streams()?.names;
+        streams.retain(|stream| matches!(stream, StreamName::Conversation(_)));
+        let Record {
+            log, conversations, ..
+        } = self;
+        let fetch = |stream: &StreamName| log.fetch(stream);
+        ahead(&streams, fetch, |stream, fetched| {
+            let read = log.read_fetched(stream, fetched).and_then(|read| {
                 unread.notes.extend(read.unread);
                 Conversation::of(&read.events)
             });
-            match read {
-                Ok(conversation) if conversation.turns().is_empty() => {}
-                Ok(conversation) => {
-                    self.conversations.insert(id.clone(), conversation);
+            match (stream, read) {
+                (StreamName::Conversation(id), Ok(conversation))
+                    if !conversation.turns().is_empty() =>
+                {
+                    conversations.insert(id.clone(), conversation);
                 }
-                Err(error) => unread.failed.push((stream.to_string(), error.to_string())),
+                (_, Ok(_)) => {}
+                (_, Err(error)) => unread.failed.push((stream.to_string(), error.to_string())),
             }
-        }
+            Ok::<_, RecordError>(())
+        })?;
         Ok(unread)
     }
 
@@ -270,20 +277,21 @@ impl Record {
         Ok(gathering.catalog())
     }
 
-    /// Make a resource's view what `events` add up to, add the places of its
-    /// files to those `held`, and gather it for the catalog. Answers where its
-    /// view is: with no events it has none.
+    /// Make a resource's view what `events` add up to, where `found` is what its
+    /// file holds, add the places of its files to those `held`, and gather it for
+    /// the catalog. Answers where its view is: with no events it has none.
     fn rebuild_view(
-        &self,
+        views: &Views,
         id: &ResourceId,
         events: &[Object],
+        found: Found,
         held: &mut BTreeMap<String, ResourceId>,
         gathering: &mut Gathering,
     ) -> Result<Option<PathBuf>, RecordError> {
         let Some(view) = view::build(id, events) else {
             return Ok(None);
         };
-        let path = self.views.save_if_changed(id, &view)?;
+        let path = views.save_if_changed(id, &view, found)?;
         held.extend(places_of(id, &view));
         gathering.add(id, &view);
         Ok(Some(path))
@@ -310,23 +318,41 @@ impl Record {
         let mut held_by_failed = BTreeMap::new();
         let mut gathering = Gathering::default();
         let mut all_gathered = true;
-        for stream in streams.names {
-            let mut events = || -> Result<Vec<Object>, RecordError> {
-                let found = self.log.read(&stream)?;
-                rebuilt.unread.notes.extend(found.unread);
-                Ok(found.events)
+        let Record {
+            log,
+            views,
+            projections,
+            ..
+        } = self;
+        let fetch = |stream: &StreamName| {
+            let fetched = match stream {
+                StreamName::Conversation(_) => Ok(Some(Vec::new())),
+                _ => log.fetch(stream),
             };
-            let outcome = match &stream {
-                StreamName::Resource(id) => events()
-                    .and_then(|events| self.rebuild_view(id, &events, &mut held, &mut gathering)),
-                StreamName::Vocabulary | StreamName::Principal(_) => events().and_then(|events| {
-                    for event in &events {
-                        self.projections.apply(event)?;
+            let view = match stream {
+                // That of a stream that fails is not compared with anything.
+                StreamName::Resource(id) if fetched.is_ok() => views.path(id).ok(),
+                _ => None,
+            };
+            (fetched, view.map_or(Found::Nothing, |path| found(&path)))
+        };
+        ahead(&streams.names, fetch, |stream, (fetched, view)| {
+            let outcome = log.read_fetched(stream, fetched).and_then(|read| {
+                rebuilt.unread.notes.extend(read.unread);
+                match stream {
+                    StreamName::Resource(id) => {
+                        let gathering = &mut gathering;
+                        Record::rebuild_view(views, id, &read.events, view, &mut held, gathering)
                     }
-                    Ok(None)
-                }),
-                StreamName::Conversation(_) => continue,
-            };
+                    StreamName::Vocabulary | StreamName::Principal(_) => {
+                        for event in &read.events {
+                            projections.apply(event)?;
+                        }
+                        Ok(None)
+                    }
+                    StreamName::Conversation(_) => Ok(None),
+                }
+            });
             let viewed = match outcome {
                 Ok(view) => {
                     let viewed = view.is_some();
@@ -335,19 +361,17 @@ impl Record {
                     viewed
                 }
                 Err(error) => {
-                    rebuilt
-                        .unread
-                        .failed
-                        .push((stream.to_string(), error.to_string()));
-                    if let StreamName::Resource(id) = &stream {
-                        match self.views.get(id)? {
+                    let failed = (stream.to_string(), error.to_string());
+                    rebuilt.unread.failed.push(failed);
+                    if let StreamName::Resource(id) = stream {
+                        match views.get(id)? {
                             Some(view) => {
                                 held_by_failed.extend(places_of(id, &view));
                                 gathering.add(id, &view);
                             }
                             None => all_gathered = false,
                         }
-                        read.insert(self.views.path(id)?);
+                        read.insert(views.path(id)?);
                     }
                     true
                 }
@@ -355,7 +379,8 @@ impl Record {
             if viewed && let StreamName::Resource(id) = stream {
                 known.insert(id.to_string());
             }
-        }
+            Ok::<_, RecordError>(())
+        })?;
 
         for (place, id) in held_by_failed {
             held.entry(place).or_insert(id);
@@ -400,6 +425,7 @@ impl Record {
 mod tests {
     use super::*;
     use crate::agents::a_text_made_by;
+    use crate::ahead::{LARGEST_AHEAD, READ_AT_ONCE};
     use crate::traced::Seen;
     use std::collections::BTreeSet;
     use xynolog::channels::{
@@ -639,6 +665,8 @@ mod tests {
         assert_eq!(unread.notes.len(), 1);
         assert_eq!(held(&kept.record).into_keys().collect::<Vec<_>>(), ["c-2"]);
         assert!(kept.record.conversation(&conversation("c-1")).is_err());
+        let rebuilt = kept.rebuilt().unread;
+        assert_eq!((rebuilt.failed, rebuilt.notes), (vec![], vec![]));
     }
 
     /// The disk takes nothing more of its stream, and the conversation is what
@@ -1132,6 +1160,80 @@ mod tests {
         }
     }
 
+    /// Many more resources than are read at once. Some have a line that is no event,
+    /// some cannot be read, one is too large to be read ahead, and the first and
+    /// the last have a file at one place.
+    #[test]
+    fn a_rebuild_ends_as_one_that_reads_a_stream_after_the_other() {
+        let mut kept = Kept::new();
+        for number in 0..96 {
+            let id = format!("res-{number}");
+            kept.append(&created_at(&id, &format!("{number}.txt")));
+            let file = kept.file(&format!("resources/{id}"));
+            if number % 5 == 0 {
+                let held = std::fs::read_to_string(&file).expect("it is read");
+                std::fs::write(&file, held + "no event\n").expect("it is written");
+            }
+        }
+        let streams = kept.record.log.streams().expect("they are found").names;
+        let ids: Vec<String> = streams
+            .iter()
+            .filter_map(|stream| match stream {
+                StreamName::Resource(id) => Some(id.to_string()),
+                _ => None,
+            })
+            .collect();
+        let (first, last) = (&ids[0], &ids[ids.len() - 1]);
+        for id in [first, last] {
+            let picture = json!({ "mediaType": "image/png", "checksum": "cd34", "rel": "source", "storageUri": "file://shared.png" });
+            let added = json!({ "representation": picture });
+            kept.append(&event(
+                YieldRepresentationAdded::NAME,
+                ALICE,
+                Some(id),
+                added,
+            ));
+        }
+        let large = &ids[ids.len() / 2];
+        let long = "x".repeat(LARGEST_AHEAD as usize);
+        let annotation = json!({ "id": "ann-1", "motivation": "commenting", "body": [{ "type": "TextualBody", "value": long }] });
+        let added = json!({ "annotation": annotation });
+        kept.append(&event(MarkAdded::NAME, ALICE, Some(large), added));
+        for id in ids.iter().skip(1).step_by(7) {
+            let file = kept.file(&format!("resources/{id}"));
+            std::fs::remove_file(&file).expect("the log's file is taken away");
+            made_unreadable(&file);
+        }
+
+        let (mut notes, mut failed, mut views) = (Vec::new(), Vec::new(), 0);
+        for stream in &streams {
+            match kept.record.log.read(stream) {
+                Ok(read) => {
+                    notes.extend(read.unread);
+                    views += usize::from(matches!(stream, StreamName::Resource(_)));
+                }
+                Err(error) => failed.push((stream.to_string(), error.to_string())),
+            }
+        }
+        assert!(notes.len() > 5 && failed.len() > 5, "{notes:?} {failed:?}");
+        let large_view = kept.record.views.path(large).expect("a path");
+        for _ in 0..3 {
+            let held = std::fs::read_to_string(&large_view).expect("it is read");
+            let other = held.replacen("xxx", "xyx", 1);
+            assert_ne!(other, held);
+            std::fs::write(&large_view, other).expect("it is written");
+            let rebuilt = kept.rebuilt();
+            assert_eq!(rebuilt.unread.notes, notes);
+            assert_eq!(rebuilt.unread.failed, failed);
+            assert_eq!(rebuilt.views, views);
+            let holder = kept.record.index.resolve("file://shared.png");
+            assert_eq!(holder.expect("the index is read").as_ref(), Some(last));
+            let view = kept.viewed(large);
+            let said = view["annotations"].to_string();
+            assert!(said.contains(&long), "{large}");
+        }
+    }
+
     /// A copy of a view beside the views is no second resource.
     #[test]
     fn a_view_in_a_file_that_is_not_its_resources_is_in_no_list() {
@@ -1307,6 +1409,79 @@ mod tests {
             assert!(found == expected, "{damage}: {found:?}");
             assert_eq!(listed(&mut kept.record), catalog, "{damage}");
         }
+    }
+
+    /// A record of texts whose places have their entries in more of the index's
+    /// first shards than are swept at once, and in each of the shards there can
+    /// be a file that is no place's entry, two of its directories down. These
+    /// files too.
+    fn with_entries_of_no_place() -> (Kept, Vec<PathBuf>) {
+        let mut kept = Kept::new();
+        for text in 0..4 * READ_AT_ONCE {
+            kept.append(&created_at(&format!("res-{text}"), &format!("{text}.txt")));
+        }
+        let index = kept.root.join("state").join(INDEX);
+        let shards = std::fs::read_dir(&index).expect("the index is listed");
+        assert!(shards.count() > 2 * READ_AT_ONCE);
+        let strays: Vec<PathBuf> = (0..=0xff)
+            .map(|first| index.join(format!("{first:02x}/of/no-place.json")))
+            .collect();
+        for stray in &strays {
+            std::fs::create_dir_all(stray.parent().expect("a directory")).expect("made");
+            std::fs::write(stray, "{}").expect("written");
+        }
+        (kept, strays)
+    }
+
+    #[test]
+    fn a_rebuild_leaves_nothing_in_any_shard_of_the_index_but_the_places_entries() {
+        let (mut kept, _) = with_entries_of_no_place();
+        let expected = kept.made_by_the_log();
+        assert_eq!(kept.rebuilt().views, 4 * READ_AT_ONCE);
+        let state = kept.root.join("state");
+        assert!([below(&state.join("resources")), below(&state.join(INDEX))] == expected);
+    }
+
+    #[test]
+    fn a_rebuild_that_cannot_delete_from_the_index_says_what_and_every_places_entry_stays() {
+        let test = "record::tests::a_rebuild_that_cannot_delete_from_the_index_says_what_and_every_places_entry_stays";
+        let (mut kept, strays) = with_entries_of_no_place();
+        let one = strays[0x99].to_str().expect("a path of letters");
+        let failing = [
+            "strace",
+            "-f",
+            "-qq",
+            "-o",
+            "/dev/null",
+            "-P",
+            one,
+            "-e",
+            "trace=/^unlink",
+            "-e",
+            "inject=/^unlink:error=EIO",
+        ];
+        let Some(ran) = crate::traced::again(test, &failing, &kept.root) else {
+            let root = std::env::temp_dir();
+            let rebuilt = Record::new(&root, &root.join("state")).rebuild();
+            println!("{}", rebuilt.map(drop).expect_err("one is not deleted"));
+            return;
+        };
+        let printed = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success(), "{printed}");
+        assert!(
+            printed.contains(&format!("cannot remove {one}")),
+            "{printed}"
+        );
+        let [_, entries] = kept.made_by_the_log();
+        let left = below(&kept.root.join("state").join(INDEX));
+        assert!(
+            entries
+                .iter()
+                .all(|(path, held)| left.get(path) == Some(held))
+        );
+
+        kept.rebuilt();
+        assert!(below(&kept.root.join("state").join(INDEX)) == entries);
     }
 
     /// What it makes and what it knows are the same as after the first.

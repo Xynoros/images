@@ -55,6 +55,7 @@ mod linux {
             ["tries", process] => tries(process.parse().expect("a process's number")),
             ["looks"] => looks(),
             ["waits", told] => waits(Path::new(told)),
+            ["ends"] => {}
             ["serves", told] => serves(&itself, told),
             ["listens", port] => listens(port.parse().expect("a port")),
             ["has-a-capability"] => has_a_capability(&itself),
@@ -275,10 +276,12 @@ mod linux {
                 if process == itself {
                     continue;
                 }
+                let named = || name_of_one_that_runs(&process.to_string());
+                let before = named();
                 let is_read =
                     !variables(process).is_empty() || std::fs::File::open(memory(process)).is_ok();
-                // One that had ended by now has nothing left to read, so it was not looked at.
-                let Some(name) = name_of_one_that_runs(&process.to_string()) else {
+                // One that has ended by now, or that has become another program, was not looked at as what it is.
+                let Some(name) = named().filter(|name| before.as_ref() == Some(name)) else {
                     continue;
                 };
                 if is_read {
@@ -417,13 +420,14 @@ mod linux {
 
     fn tests(itself: &Path) {
         hide_from_its_user().expect("a process may hide itself");
-        let tests: [(&str, Test); 6] = [
+        let tests: [(&str, Test); 7] = [
             ("it gets at nothing", it_gets_at_nothing),
             ("a program that is not locked down does", another_does),
             (
                 "a process that does not hide is read",
                 one_that_does_not_hide,
             ),
+            ("one that ends at once answers", one_that_ends_at_once),
             ("the service ends it", the_service_ends_it),
             (
                 "it ends when the service is killed",
@@ -475,11 +479,20 @@ mod linux {
         assert!(got.contains(READ), "{got:?}");
         // Where the system has Yama, that keeps it from writing. It is not on every system.
         println!(
-            "locked down: of a process that does not hide it gets {got:?}, where {} is {}",
-            "kernel.yama.ptrace_scope",
+            "locked down: of a process that does not hide it gets {got:?}, where kernel.yama.ptrace_scope is {}",
             setting("/proc/sys/kernel/yama/ptrace_scope"),
         );
         drop(beside);
+    }
+
+    /// The service marks each program it has started as the first that the
+    /// system ends. One that is ending can no longer be marked, by anybody but
+    /// root. That is one in some seventy of these, so they are many.
+    fn one_that_ends_at_once(itself: &Path) {
+        let ends = program(itself, true);
+        for _ in 0..500 {
+            assert_eq!(says(&ends, &["ends"]), BTreeSet::new());
+        }
     }
 
     fn the_service_ends_it(itself: &Path) {
