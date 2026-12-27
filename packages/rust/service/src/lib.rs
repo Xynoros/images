@@ -1,4 +1,7 @@
-//! What a Rust service of a knowledge base does beside the Archivist.
+//! What the Rust services of a knowledge base do alike.
+//!
+//! Every one of them is a program that ends in one way, and runs in one
+//! (`program`). What follows is of those beside the Archivist.
 //!
 //! A service that keeps a projection of the record follows it by one rule
 //! (`follower`), and does each resource's work in a lane of its own
@@ -22,6 +25,7 @@ mod guarded;
 pub mod health;
 pub mod knowledge_base;
 pub mod lanes;
+pub mod program;
 pub mod stopping;
 pub mod stream;
 #[cfg(feature = "testing")]

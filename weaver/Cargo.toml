@@ -11,12 +11,8 @@ name = "xynolog-weaver"
 path = "src/main.rs"
 
 [dependencies]
-reqwest = { workspace = true, features = ["rustls-no-provider"] }
-rustls = { workspace = true, features = ["ring", "std"] }
 serde_json.workspace = true
 tikv-jemallocator.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread"] }
-tokio-util.workspace = true
 xynolog.workspace = true
 xynolog-core.workspace = true
 xynolog-graph.workspace = true
@@ -24,7 +20,6 @@ xynolog-graph.workspace = true
 xynolog-graph-drivers = { workspace = true, features = ["janusgraph", "neo4j"] }
 xynolog-http-transport.workspace = true
 xynolog-logging.workspace = true
-xynolog-observability.workspace = true
 xynolog-service.workspace = true
 xynolog-service-account.workspace = true
 xynolog-weaver-follow.workspace = true

@@ -3297,6 +3297,7 @@ dependencies = [
  "xynolog-logging",
  "xynolog-observability",
  "xynolog-protocol-data",
+ "xynolog-service",
  "xynolog-service-account",
  "xynolog-telemetry",
 ]
@@ -3374,8 +3375,6 @@ name = "xynolog-dispatcher"
 version = "0.0.0"
 dependencies = [
  "opentelemetry",
- "reqwest",
- "rustls",
  "serde",
  "serde_json",
  "tikv-jemallocator",
@@ -3456,6 +3455,7 @@ dependencies = [
  "xynolog-logging",
  "xynolog-observability",
  "xynolog-protocol-data",
+ "xynolog-service",
  "xynolog-service-account",
  "xynolog-telemetry",
 ]
@@ -3562,8 +3562,6 @@ dependencies = [
 name = "xynolog-librarian"
 version = "0.0.0"
 dependencies = [
- "reqwest",
- "rustls",
  "serde_json",
  "tikv-jemallocator",
  "tokio",
@@ -3576,7 +3574,6 @@ dependencies = [
  "xynolog-inference-drivers",
  "xynolog-librarian-answers",
  "xynolog-logging",
- "xynolog-observability",
  "xynolog-service",
  "xynolog-vectors-drivers",
 ]
@@ -3690,6 +3687,7 @@ dependencies = [
  "xynolog-core",
  "xynolog-http-transport",
  "xynolog-logging",
+ "xynolog-observability",
  "xynolog-protocol-data",
 ]
 
@@ -3706,7 +3704,6 @@ name = "xynolog-smelter"
 version = "0.0.0"
 dependencies = [
  "reqwest",
- "rustls",
  "serde_json",
  "tikv-jemallocator",
  "tokio",
@@ -3841,19 +3838,15 @@ dependencies = [
 name = "xynolog-weaver"
 version = "0.0.0"
 dependencies = [
- "reqwest",
- "rustls",
  "serde_json",
  "tikv-jemallocator",
  "tokio",
- "tokio-util",
  "xynolog",
  "xynolog-core",
  "xynolog-graph",
  "xynolog-graph-drivers",
  "xynolog-http-transport",
  "xynolog-logging",
- "xynolog-observability",
  "xynolog-service",
  "xynolog-service-account",
  "xynolog-weaver-follow",
@@ -3897,7 +3890,6 @@ dependencies = [
  "xynolog-inference",
  "xynolog-inference-drivers",
  "xynolog-logging",
- "xynolog-observability",
  "xynolog-service",
  "xynolog-typst",
  "xynolog-worker-jobs",

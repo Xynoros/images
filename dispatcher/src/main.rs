@@ -15,7 +15,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use xynolog::bus::{Bus, reply_channels_for};
 use xynolog::identity::kb_did;
-use xynolog::service_texts::service_environment_boot_refusals_line;
 use xynolog::timing::{ClientTiming, TransportTiming};
 use xynolog::transport::Transport;
 use xynolog::types::{
@@ -32,6 +31,8 @@ use xynolog_http_transport::service_account::{Credential, SecretCredential, Serv
 use xynolog_http_transport::transport::{HttpTransport, HttpTransportConfig};
 use xynolog_observability::telemetry;
 use xynolog_service::health::{Bound, bind_health};
+use xynolog_service::program;
+use xynolog_service::stopping::told_to_stop;
 use xynolog_service_account::service_account;
 
 #[global_allocator]
@@ -45,17 +46,10 @@ const DOCUMENT: Document = Document {
 const RESTART_HINT: &str = "Exiting so the container restart policy can retry — it is normal for a dependency to be slow when every service restarts at once.";
 
 fn main() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    std::process::exit(match boot() {
-        Ok(()) => 0,
-        Err(refusal) => {
-            eprintln!("{}", service_environment_boot_refusals_line(&refusal));
-            1
-        }
-    });
+    program::exit_with(boot);
 }
 
-fn boot() -> Result<(), String> {
+fn boot() -> Result<i32, String> {
     let path =
         config::path_from_args(std::env::args().skip(1), &DOCUMENT).map_err(|e| e.to_string())?;
     let document: DispatcherConfig = config::read(&path, &DOCUMENT).map_err(|e| e.to_string())?;
@@ -79,24 +73,17 @@ fn boot() -> Result<(), String> {
     };
     xynolog_logging::initialize(document.log_level, document.log_format);
     let kb = kb_did(&document.kb.domain).map_err(|e| e.to_string())?;
-    telemetry::initialize(
-        DOCUMENT.service,
-        xynolog_core::spec::version(),
-        Some(kb.as_str()),
-    )?;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("cannot start the runtime: {e}"))?;
     let credential = SecretCredential {
         issuer: document.identity.issuer.clone(),
         client_id,
         client_secret,
     };
-    let outcome = runtime.block_on(serve(document, settings, credential));
-    runtime.shutdown_timeout(Duration::from_secs(1));
-    telemetry::shutdown(Duration::from_secs(2));
-    outcome
+    let serving = serve(document, settings, credential);
+    program::run(DOCUMENT.service, Some(&kb), serving).map(|()| 0)
+}
+
+fn shutting_down() {
+    xynolog_logging::info("Shutting down", json!({ "component": "dispatcher" }));
 }
 
 async fn serve(
@@ -104,28 +91,34 @@ async fn serve(
     settings: Settings,
     credential: SecretCredential,
 ) -> Result<(), String> {
-    telemetry::register_supervisor_restarts();
-    telemetry::sample_lag();
-    let http = reqwest::Client::builder()
-        .build()
-        .map_err(|e| format!("cannot build the HTTP client: {e}"))?;
+    let stopping = told_to_stop().map_err(|e| e.to_string())?;
+    let http = program::http_client()?;
     let timing = TransportTiming::default();
     let service = Arc::new(ServiceToken::new(
         Credential::Secret(credential),
         http.clone(),
         &timing,
     ));
-    let agent = AgentToken::sign_in(&document.gateway_url, service, http.clone(), &timing, None)
-        .await
-        .map_err(|e| format!("cannot sign in: {e}"))?;
+    let signing_in =
+        AgentToken::sign_in(&document.gateway_url, service, http.clone(), &timing, None);
+    let Some(signed_in) = stopping.run_until_cancelled(signing_in).await else {
+        shutting_down();
+        return Ok(());
+    };
+    let agent = signed_in.map_err(|e| format!("cannot sign in: {e}"))?;
     xynolog_logging::info("Authenticated", json!({ "component": "dispatcher" }));
 
     let (tell, announcements) = tokio::sync::mpsc::unbounded_channel();
     let (notify, notices) = tokio::sync::mpsc::unbounded_channel();
     let deadline = Duration::from_millis(document.timing.boot_deadline_ms);
     let tick = settings.tick;
-    let queue = tokio::time::timeout(deadline, JetStreamQueue::connect(settings, tell, notify))
-        .await
+    let connecting = JetStreamQueue::connect(settings, tell, notify);
+    let connecting = tokio::time::timeout(deadline, connecting);
+    let Some(connected) = stopping.run_until_cancelled(connecting).await else {
+        shutting_down();
+        return Ok(());
+    };
+    let queue = connected
         .map_err(|_| {
             format!(
                 "Job queue did not become available within {}s. {RESTART_HINT}",
@@ -184,8 +177,8 @@ async fn serve(
         "Dispatcher HTTP surface ready",
         json!({ "port": document.port, "paths": ["/health"] }),
     );
-    stop_signal().await;
-    xynolog_logging::info("Shutting down", json!({ "component": "dispatcher" }));
+    stopping.cancelled().await;
+    shutting_down();
     serving.close().await;
     Ok(())
 }
@@ -238,17 +231,4 @@ fn health() -> serde_json::Value {
         queue: DispatcherHealthQueue::Jetstream,
     })
     .expect("the health body serializes")
-}
-
-/// SIGTERM, as a supervisor stops it, or SIGINT.
-async fn stop_signal() {
-    use tokio::signal::unix::{SignalKind, signal};
-    let Ok(mut terminate) = signal(SignalKind::terminate()) else {
-        let _ = tokio::signal::ctrl_c().await;
-        return;
-    };
-    tokio::select! {
-        _ = terminate.recv() => {}
-        _ = tokio::signal::ctrl_c() => {}
-    }
 }

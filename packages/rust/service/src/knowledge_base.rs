@@ -17,9 +17,11 @@
 //! service of one knowledge base refuses to start all the same, and one of
 //! several may ask that knowledge base again later.
 
+use crate::stream;
 use crate::until_answered::{self, nobody_answers};
 use serde_json::json;
 use std::fmt;
+use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use xynolog::bus::{Bus, reply_channels_for};
 use xynolog::channels::{BrowseKbRequested, Channel};
@@ -30,7 +32,10 @@ use xynolog::service_texts::{
     service_telemetry_messages_logged_confirmed_fields_did,
     service_telemetry_messages_logged_confirmed_fields_domain,
 };
+use xynolog::timing::{ClientTiming, TransportTiming};
+use xynolog::transport::Transport;
 use xynolog::types::BrowseKbRequest;
+use xynolog_http_transport::agent::AgentToken;
 
 /// What the stream a service confirms its knowledge base on names: the
 /// answer's replies, and nothing the service answers.
@@ -64,6 +69,27 @@ impl fmt::Display for Unconfirmed {
 }
 
 impl std::error::Error for Unconfirmed {}
+
+/// Whether the knowledge base at the gateway `agent` signed in at said it is
+/// the one of `domain` before `stopping` was cancelled.
+///
+/// It is asked on a stream of its own, which is closed before this answers.
+pub async fn confirmed_at_the_gateway(
+    agent: &Arc<AgentToken>,
+    http: &reqwest::Client,
+    timing: &TransportTiming,
+    client_timing: ClientTiming,
+    domain: &str,
+    stopping: &CancellationToken,
+) -> Result<bool, Unconfirmed> {
+    let asking = stream::naming(confirming_channels(), agent, http, timing);
+    let bus = Bus::new(asking.clone() as Arc<dyn Transport>, client_timing);
+    let answered = stopping
+        .run_until_cancelled(confirmed(&bus, domain, stopping))
+        .await;
+    asking.close().await;
+    answered.unwrap_or(Ok(false))
+}
 
 /// Whether the knowledge base at the other end of `bus` said it is the one
 /// of `domain` before `stopping` was cancelled.

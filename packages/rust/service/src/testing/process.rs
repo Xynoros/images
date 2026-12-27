@@ -2,6 +2,7 @@
 //! told a port that is held for it, and judged by what it wrote and how it
 //! exited.
 
+use serde_json::Value;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::process::{Output, Stdio};
@@ -13,6 +14,14 @@ use xynolog::service_texts::service_environment_boot_refusals_line;
 
 /// How long a service is given to get as far as it gets, and exit.
 const ENDS_WITHIN: Duration = Duration::from_secs(20);
+
+/// How long a health endpoint is let be before it is asked again.
+const ASKED_AGAIN_AFTER: Duration = Duration::from_millis(10);
+
+/// A variable a service's runtime would read for itself, holding what it
+/// refuses: with a service that states how many threads it runs, it changes
+/// nothing.
+pub const NO_THREADS: (&str, &str) = ("TOKIO_WORKER_THREADS", "0");
 
 /// The service whose program is `binary`, to be started with `arguments` and
 /// nothing in its environment but `environment`. It is killed when what
@@ -82,6 +91,27 @@ pub async fn while_it_runs<T>(
     let stderr = written_on(service.stderr.take()).await;
     let stdout = written_on(service.stdout.take()).await;
     panic!("{why}\nstderr:\n{stderr}\nstdout:\n{stdout}");
+}
+
+/// What is answered for a service's health at `path` of `port`, once what is
+/// answered is what `until` holds of. It asks for as long as it is let:
+/// `while_it_runs` ends it.
+pub async fn healthy(port: u16, path: &str, until: impl Fn(&Value) -> bool) -> Value {
+    // The client takes the process's provider, though nothing here is asked over TLS.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let asked = format!("http://127.0.0.1:{port}{path}");
+    loop {
+        // Nothing answers there until the service has started.
+        if let Ok(answer) = reqwest::get(&asked).await {
+            assert_eq!(answer.status(), 200);
+            let answered = answer.bytes().await.expect("a body");
+            let health = serde_json::from_slice(&answered).expect("a body of JSON");
+            if until(&health) {
+                return health;
+            }
+        }
+        tokio::time::sleep(ASKED_AGAIN_AFTER).await;
+    }
 }
 
 /// Everything a service that has ended wrote on `stream`.

@@ -17,17 +17,16 @@ use serde_json::json;
 use socket2::{Domain, Protocol, Socket, Type};
 use std::future::Future;
 use std::net::{Ipv6Addr, SocketAddr};
-use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 use xynolog::identity;
-use xynolog::service_texts::service_environment_boot_refusals_line;
 use xynolog::types::GatewayConfig;
 use xynolog_core::config;
 use xynolog_http_service::{IssuerVerifier, KeyTimings};
 use xynolog_http_transport::service_account::{Credential, SecretCredential};
-use xynolog_observability::telemetry;
+use xynolog_service::program;
+use xynolog_service::stopping::told_to_stop;
 use xynolog_service_account::service_account;
 
 /// What the routes share.
@@ -62,19 +61,9 @@ async fn within<T>(
     }
 }
 
-/// The process: exit code 0 after a clean shutdown, 1 when it refused to start.
-pub fn main() -> i32 {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    match boot() {
-        Ok(code) => code,
-        Err(refusal) => {
-            eprintln!("{}", service_environment_boot_refusals_line(&refusal));
-            1
-        }
-    }
-}
-
-fn boot() -> Result<i32, String> {
+/// The gateway, from what it is started with until it is told to stop: the
+/// status it exits with, or why it does not start.
+pub fn boot() -> Result<i32, String> {
     let (config, signal) =
         read_gateway_config(std::env::args().skip(1)).map_err(|e| e.to_string())?;
     let keys = KeyRing::new(require_jwt_secret()?, config.kb.domain.clone())?;
@@ -82,40 +71,27 @@ fn boot() -> Result<i32, String> {
         service_account(&crate::config::DOCUMENT).map_err(|e| e.to_string())?;
     xynolog_logging::initialize(config.log_level, config.log_format);
     let kb = identity::kb_did(&config.kb.domain).map_err(|e| e.to_string())?;
-    telemetry::initialize(
-        crate::config::DOCUMENT.service,
-        xynolog_core::spec::version(),
-        Some(kb.as_str()),
-    )?;
-    // One worker per CPU the process may use (its cgroup quota and affinity),
-    // stated here so tokio never reads TOKIO_WORKER_THREADS: the container's
-    // CPU limit is the one thing that sizes the gateway.
-    let workers = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(workers)
-        .enable_all()
-        .build()
-        .map_err(|e| format!("cannot start the runtime: {e}"))?;
     let credential = SecretCredential {
         issuer: config.identity.issuer.clone(),
         client_id,
         client_secret,
     };
-    let outcome = runtime.block_on(run(config, signal, keys, credential));
-    runtime.shutdown_timeout(Duration::from_secs(1));
-    telemetry::shutdown(Duration::from_secs(2));
-    outcome
+    let serving = serve(config, signal, keys, credential);
+    program::run(crate::config::DOCUMENT.service, Some(&kb), serving).map(|()| 0)
 }
 
-async fn run(
+fn shutting_down() {
+    xynolog_logging::info("Shutting down", json!({}));
+}
+
+async fn serve(
     config: GatewayConfig,
     signal: SignalConfig,
     keys: KeyRing,
     credential: SecretCredential,
-) -> Result<i32, String> {
-    let http = reqwest::Client::builder()
-        .build()
-        .map_err(|e| format!("cannot build the HTTP client: {e}"))?;
+) -> Result<(), String> {
+    let stopping = told_to_stop().map_err(|e| e.to_string())?;
+    let http = program::http_client()?;
     let undeclared = archivist::undeclared_calls();
     if !undeclared.is_empty() {
         return Err(format!(
@@ -157,25 +133,29 @@ async fn run(
                 .map(|name| config::from_environment("/signal/passwordEnv", name))
                 .transpose()
                 .map_err(|e| e.to_string())?;
-            (
-                Arc::new(NatsPlane::connect(servers, user, password).await?),
-                "nats",
-            )
+            let connecting = NatsPlane::connect(servers, user, password);
+            let Some(connected) = stopping.run_until_cancelled(connecting).await else {
+                shutting_down();
+                return Ok(());
+            };
+            (Arc::new(connected?), "nats")
         }
     };
     xynolog_logging::info("Signal Plane driver selected", json!({ "driver": driver }));
-    let bus = within(
+    let composing = within(
         "Signal Plane composition",
         "The broker did not open the gateway's tables and confirm its subscription; it must be reachable, with JetStream enabled.",
         compose(plane.clone()),
-    )
-    .await?;
+    );
+    let Some(composed) = stopping.run_until_cancelled(composing).await else {
+        shutting_down();
+        return Ok(());
+    };
+    let bus = composed?;
     xynolog_logging::info("Signal Plane ready", json!({ "driver": driver }));
 
     let ledger = bus.ledger.clone();
     metrics::register_correlation_size(move || ledger.occupancy());
-    telemetry::register_supervisor_restarts();
-    telemetry::sample_lag();
 
     let mismatches = routes::mismatches();
     if !mismatches.is_empty() {
@@ -213,11 +193,6 @@ async fn run(
         json!({ "cors": "any origin (*)", "credentials": "disabled", "auth": "Authorization: Bearer; media tokens via ?token= for /api/resources/:id" }),
     );
 
-    let (tx, rx) = tokio::sync::oneshot::channel::<&'static str>();
-    tokio::spawn(async move {
-        let _ = tx.send(stop_signal().await);
-    });
-    let mut received = "";
     xynolog_http_service::serve(
         listener,
         routes::router(app.clone()),
@@ -225,12 +200,10 @@ async fn run(
         Duration::from_secs(limits().request_head_seconds),
         Duration::from_secs(limits().idle_connection_seconds),
         || crate::metrics::record_refused("connections"),
-        async {
-            received = rx.await.unwrap_or("SIGTERM");
-        },
+        stopping.cancelled(),
     )
     .await;
-    xynolog_logging::info("Shutting down", json!({ "signal": received }));
+    shutting_down();
     // Drain what this connection already wrote before it goes with the
     // process: best effort, bounded, and said when it does not finish.
     if tokio::time::timeout(BROKER_DEADLINE, app.bus.plane.flush())
@@ -243,7 +216,7 @@ async fn run(
         );
     }
     xynolog_logging::info("Shutdown complete", json!({}));
-    Ok(0)
+    Ok(())
 }
 
 /// Every address the host has, IPv4 and IPv6 alike: one IPv6 socket that also
@@ -256,18 +229,4 @@ fn listen(port: u16) -> std::io::Result<tokio::net::TcpListener> {
     socket.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)).into())?;
     socket.listen(1024)?;
     tokio::net::TcpListener::from_std(socket.into())
-}
-
-async fn stop_signal() -> &'static str {
-    use tokio::signal::unix::{SignalKind, signal};
-    let (Ok(mut term), Ok(mut interrupt)) = (
-        signal(SignalKind::terminate()),
-        signal(SignalKind::interrupt()),
-    ) else {
-        return std::future::pending().await;
-    };
-    tokio::select! {
-        _ = term.recv() => "SIGTERM",
-        _ = interrupt.recv() => "SIGINT",
-    }
 }
