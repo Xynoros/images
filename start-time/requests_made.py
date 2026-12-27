@@ -88,7 +88,7 @@ def assigned(resource, job):
     StandIn.ask("job:assign", {
         "_userId": f"{measure.KB}:agents:dispatcher", "resourceId": resource, "jobId": job, "jobType": "mark",
         "holder": WORKER["_userId"], "requester": ALICE["@id"],
-    }, None)
+    }, f"assign-{time.monotonic_ns()}")
     for _ in range(200):
         if over_the_bus("browse:events-requested", {"resourceId": resource, "type": "job:assigned"})["response"]["total"]:
             return

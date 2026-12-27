@@ -335,7 +335,12 @@ def start(program, work, root, state, port, gateway, under=(), while_healthy=lam
         except OSError:
             time.sleep(0.01)
     if healthy is not None:
-        while_healthy()
+        try:
+            while_healthy()
+        except BaseException:
+            print("\n".join(["What the Archivist said last:", *(line[:600] for line in lines[-12:])]), flush=True)
+            process.kill()
+            raise
         status = Path(f"/proc/{process.pid}/status").read_text()
         said["memory"] = (next(int(line.split()[1]) // 1024 for line in status.splitlines() if line.startswith("VmHWM")), {})
     # strace lets what it runs go on without it, so the Archivist is stopped, and strace ends after it.
