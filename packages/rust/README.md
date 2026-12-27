@@ -1,12 +1,13 @@
 # Rust
 
-The first three are the Rust SDK's crates, which live in the [SDK repository](https://github.com/xynolog/sdk/tree/main/rust); the services build against them from the SDK artifact bundle. The rest are this workspace's, and are built into the binaries of the services in [images/](../../README.md): what the services share, and what one service alone uses.
+The first four are the Rust SDK's crates, which live in the [SDK repository](https://github.com/xynolog/sdk/tree/main/rust); the services build against them from the SDK artifact bundle. The rest are this workspace's, and are built into the binaries of the services in [images/](../../README.md): what the services share, and what one service alone uses.
 
 | Crate | Published | What it is |
 |---|---|---|
 | [xynolog](https://github.com/xynolog/sdk/tree/main/rust/sdk) | [![crates.io](https://img.shields.io/crates/v/xynolog.svg)](https://crates.io/crates/xynolog) | The Rust SDK: the client of a knowledge base, the protocol's types, sessions and state units |
 | [xynolog-http-transport](https://github.com/xynolog/sdk/tree/main/rust/http-transport) | [![crates.io](https://img.shields.io/crates/v/xynolog-http-transport.svg)](https://crates.io/crates/xynolog-http-transport) | The SDK's transport over a gateway, and signing a person or a service in |
 | [xynolog-telemetry](https://github.com/xynolog/sdk/tree/main/rust/telemetry) | [![crates.io](https://img.shields.io/crates/v/xynolog-telemetry.svg)](https://crates.io/crates/xynolog-telemetry) | The SDK's spans and counts, reported to whatever OpenTelemetry the application installed. It exports nothing |
+| [xynolog-protocol-data](https://github.com/xynolog/sdk/tree/main/rust/protocol-data) | Not published | The reader of Protocol's test tables, for the tests here alone: no binary links it |
 | [xynolog-archivist-record](./archivist-record/README.md) | Not published | The Archivist's record: the event log, the views and the projections, and where each is filed. It reaches no network and runs no other program |
 | [xynolog-archivist-staging](./archivist-staging/README.md) | Not published | A working tree's changes, recorded where a person can commit them: with git, or not at all for a knowledge base that does not sync it |
 | [xynolog-bolt](./bolt/README.md) | Not published | Neo4j's Bolt protocol, as a graph store speaks it: a connection over TCP, plain or TLS, the handshake, PackStream, a statement and a transaction, and a bounded pool of connections. The client is the workspace's own |

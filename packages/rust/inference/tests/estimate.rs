@@ -4,8 +4,8 @@
 
 use std::path::Path;
 
-use xynolog::protocol_data::text_chunk_cases;
 use xynolog_inference::estimate::{OverWindow, estimate_that_fits};
+use xynolog_protocol_data::text_chunk_cases;
 
 #[test]
 fn a_texts_tokens_are_estimated_as_protocols_chunk_cases_estimate_them() {

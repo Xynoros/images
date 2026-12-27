@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use xynolog::protocol_data::locales_registry;
+use xynolog_protocol_data::locales_registry;
 use xynolog_worker_jobs::languages::language_name;
 
 #[test]

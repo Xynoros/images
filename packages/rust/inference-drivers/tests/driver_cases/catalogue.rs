@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use serde_json::{Map, Value, json};
-use xynolog::protocol_data::{
+use xynolog_protocol_data::{
     InferenceDriverCasesAnswersItem, InferenceDriverCasesInferenceProvider as Named,
     InferenceDriverCasesModelsValue,
 };

@@ -27,7 +27,15 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::Value;
-use xynolog::protocol_data::{
+use xynolog::read_as;
+use xynolog::types::{
+    Annotation, AnnotationId, ConversationId, Motivation, ResourceDescriptor, ResourceId, TurnId,
+};
+use xynolog_graph::store::{
+    AddedTurn, GraphConversation, GraphDatabase, GraphError, GraphReader, GraphTurn, Reference,
+    ResourceChange, ResourceQuery,
+};
+use xynolog_protocol_data::{
     GraphStoreCasesAnnotationDeleted, GraphStoreCasesAnnotationRead,
     GraphStoreCasesAnnotationStored, GraphStoreCasesAnnotationUpdated,
     GraphStoreCasesAnnotationsOfResource, GraphStoreCasesAnswers, GraphStoreCasesAnswersItem,
@@ -40,14 +48,6 @@ use xynolog::protocol_data::{
     GraphStoreCasesResourceRead, GraphStoreCasesResourceStored, GraphStoreCasesResourcesListed,
     GraphStoreCasesTextsGiven, GraphStoreCasesTurnStored, GraphStoreCasesTurnsItem,
     GraphStoreCasesWritesItem as Write, graph_store_cases,
-};
-use xynolog::read_as;
-use xynolog::types::{
-    Annotation, AnnotationId, ConversationId, Motivation, ResourceDescriptor, ResourceId, TurnId,
-};
-use xynolog_graph::store::{
-    AddedTurn, GraphConversation, GraphDatabase, GraphError, GraphReader, GraphTurn, Reference,
-    ResourceChange, ResourceQuery,
 };
 
 fn protocol() -> PathBuf {

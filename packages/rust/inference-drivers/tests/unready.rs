@@ -14,10 +14,10 @@ mod catalogue;
 use std::error::Error;
 use std::path::Path;
 
-use xynolog::protocol_data::inference_provider_keys;
 use xynolog::service_texts::worker_messages_factory_unready;
 use xynolog::types::{Engine, InferenceProvider};
 use xynolog_inference_drivers::factory::{FactoryError, create_inference_client};
+use xynolog_protocol_data::inference_provider_keys;
 
 /// Every provider this build makes a client of.
 const MADE: &[InferenceProvider] = &[

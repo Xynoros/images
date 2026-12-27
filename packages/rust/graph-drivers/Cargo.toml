@@ -38,3 +38,4 @@ rustls = { workspace = true, features = ["ring", "std"] }
 serde.workspace = true
 # The servers the offline tests play, and a clock that does not wait.
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "test-util"] }
+xynolog-protocol-data.workspace = true

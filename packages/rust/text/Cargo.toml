@@ -7,3 +7,6 @@ description = "Where a text is cut into chunks, and about how many tokens it is,
 
 [dependencies]
 xynolog.workspace = true
+
+[dev-dependencies]
+xynolog-protocol-data.workspace = true

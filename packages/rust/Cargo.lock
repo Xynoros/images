@@ -3236,7 +3236,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xynolog"
-version = "0.8.5-dev.20261226184410.g5b13daa"
+version = "0.8.5-dev.20261227005026.gc16347b"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -3286,6 +3286,7 @@ dependencies = [
  "xynolog-http-transport",
  "xynolog-logging",
  "xynolog-observability",
+ "xynolog-protocol-data",
  "xynolog-service-account",
  "xynolog-telemetry",
 ]
@@ -3306,6 +3307,7 @@ dependencies = [
  "xynolog",
  "xynolog-core",
  "xynolog-logging",
+ "xynolog-protocol-data",
 ]
 
 [[package]]
@@ -3353,6 +3355,7 @@ dependencies = [
  "tokio",
  "xynolog",
  "xynolog-logging",
+ "xynolog-protocol-data",
 ]
 
 [[package]]
@@ -3441,6 +3444,7 @@ dependencies = [
  "xynolog-http-transport",
  "xynolog-logging",
  "xynolog-observability",
+ "xynolog-protocol-data",
  "xynolog-service-account",
  "xynolog-telemetry",
 ]
@@ -3454,6 +3458,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "xynolog",
+ "xynolog-protocol-data",
 ]
 
 [[package]]
@@ -3469,6 +3474,7 @@ dependencies = [
  "xynolog",
  "xynolog-bolt",
  "xynolog-graph",
+ "xynolog-protocol-data",
 ]
 
 [[package]]
@@ -3488,7 +3494,7 @@ dependencies = [
 
 [[package]]
 name = "xynolog-http-transport"
-version = "0.8.5-dev.20261226184410.g5b13daa"
+version = "0.8.5-dev.20261227005026.gc16347b"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -3516,6 +3522,7 @@ dependencies = [
  "tokio",
  "xynolog",
  "xynolog-logging",
+ "xynolog-protocol-data",
  "xynolog-text",
 ]
 
@@ -3537,6 +3544,7 @@ dependencies = [
  "xynolog",
  "xynolog-inference",
  "xynolog-logging",
+ "xynolog-protocol-data",
 ]
 
 [[package]]
@@ -3579,6 +3587,7 @@ dependencies = [
  "xynolog-graph-drivers",
  "xynolog-inference",
  "xynolog-logging",
+ "xynolog-protocol-data",
  "xynolog-service",
  "xynolog-vectors",
  "xynolog-vectors-drivers",
@@ -3608,6 +3617,7 @@ dependencies = [
  "tokio",
  "xynolog",
  "xynolog-logging",
+ "xynolog-protocol-data",
 ]
 
 [[package]]
@@ -3617,6 +3627,7 @@ dependencies = [
  "miniz_oxide",
  "tokio",
  "xynolog",
+ "xynolog-protocol-data",
 ]
 
 [[package]]
@@ -3629,7 +3640,17 @@ dependencies = [
  "tokio",
  "xynolog",
  "xynolog-pdf-text",
+ "xynolog-protocol-data",
  "xynolog-tesseract",
+]
+
+[[package]]
+name = "xynolog-protocol-data"
+version = "0.8.5-dev.20261227005026.gc16347b"
+dependencies = [
+ "serde",
+ "serde_json",
+ "xynolog",
 ]
 
 [[package]]
@@ -3647,6 +3668,7 @@ dependencies = [
  "xynolog-core",
  "xynolog-http-transport",
  "xynolog-logging",
+ "xynolog-protocol-data",
 ]
 
 [[package]]
@@ -3702,6 +3724,7 @@ dependencies = [
  "xynolog-logging",
  "xynolog-observability",
  "xynolog-pdf-text",
+ "xynolog-protocol-data",
  "xynolog-service",
  "xynolog-text",
  "xynolog-vectors",
@@ -3720,7 +3743,7 @@ dependencies = [
 
 [[package]]
 name = "xynolog-telemetry"
-version = "0.8.5-dev.20261226184410.g5b13daa"
+version = "0.8.5-dev.20261227005026.gc16347b"
 dependencies = [
  "opentelemetry",
  "xynolog",
@@ -3736,6 +3759,7 @@ dependencies = [
  "xynolog-bounded-program",
  "xynolog-pdf-text",
  "xynolog-pdfium",
+ "xynolog-protocol-data",
 ]
 
 [[package]]
@@ -3743,6 +3767,7 @@ name = "xynolog-text"
 version = "0.0.0"
 dependencies = [
  "xynolog",
+ "xynolog-protocol-data",
 ]
 
 [[package]]
@@ -3755,6 +3780,7 @@ dependencies = [
  "tokio",
  "xynolog",
  "xynolog-bounded-program",
+ "xynolog-protocol-data",
 ]
 
 [[package]]
@@ -3766,6 +3792,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "xynolog",
+ "xynolog-protocol-data",
 ]
 
 [[package]]
@@ -3783,6 +3810,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "xynolog",
+ "xynolog-protocol-data",
  "xynolog-vectors",
 ]
 
@@ -3823,6 +3851,7 @@ dependencies = [
  "xynolog-graph",
  "xynolog-graph-drivers",
  "xynolog-logging",
+ "xynolog-protocol-data",
  "xynolog-service",
 ]
 
@@ -3863,6 +3892,7 @@ dependencies = [
  "xynolog-inference",
  "xynolog-inference-drivers",
  "xynolog-logging",
+ "xynolog-protocol-data",
  "xynolog-telemetry",
  "xynolog-text",
  "xynolog-typst",

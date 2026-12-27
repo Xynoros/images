@@ -19,7 +19,6 @@ use std::path::Path;
 
 use axum::body::Bytes;
 use serde_json::{Map, Value, json};
-use xynolog::protocol_data::worker_messages;
 use xynolog::service_texts::{
     worker_messages_details_not_json, worker_messages_errors_generation_unanswered,
     worker_messages_errors_unreadable,
@@ -28,6 +27,7 @@ use xynolog::types::InferenceProvider;
 use xynolog_inference::client::InferenceClient;
 use xynolog_inference_drivers::anthropic::AnthropicInferenceClient;
 use xynolog_logging::testing::{line_of, logged_by, logging};
+use xynolog_protocol_data::worker_messages;
 
 use api::{Anthropic, AnthropicApi, Reply, reply, streaming};
 use lines::of_a_driver;

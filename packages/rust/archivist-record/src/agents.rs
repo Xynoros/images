@@ -61,8 +61,8 @@ mod tests {
     use super::{attribution, did_to_agent};
     use serde_json::json;
     use std::path::Path;
-    use xynolog::protocol_data::{PrincipalsKindCasesKind, principals_kind_cases};
     use xynolog::types::{AgentPersonType, AgentSoftwareType};
+    use xynolog_protocol_data::{PrincipalsKindCasesKind, principals_kind_cases};
 
     /// A DID says who someone is and nothing else: no name is read from it.
     #[test]

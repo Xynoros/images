@@ -50,10 +50,6 @@ use opentelemetry::{KeyValue, global};
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
 use opentelemetry_sdk::metrics::{InMemoryMetricExporter, PeriodicReader, SdkMeterProvider};
 use serde_json::json;
-use xynolog::protocol_data::{
-    InferenceDriverCases, InferenceDriverCasesCountedItem, InferenceDriverCasesInferenceProvider,
-    InferenceDriverCasesModelsValue, inference_driver_cases,
-};
 use xynolog::service_texts::{
     worker_messages_details_empty, worker_messages_details_no_elements,
     worker_messages_details_not_an_object, worker_messages_details_not_array,
@@ -63,6 +59,10 @@ use xynolog::service_texts::{
 use xynolog::types::{Engine, InferenceProvider};
 use xynolog_inference::error::InferenceError;
 use xynolog_inference_drivers::factory::{FactoryError, create_inference_client};
+use xynolog_protocol_data::{
+    InferenceDriverCases, InferenceDriverCasesCountedItem, InferenceDriverCasesInferenceProvider,
+    InferenceDriverCasesModelsValue, inference_driver_cases,
+};
 
 #[cfg(feature = "ollama")]
 use clock::soon;

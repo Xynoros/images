@@ -12,3 +12,4 @@ xynolog.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros"] }
+xynolog-protocol-data.workspace = true

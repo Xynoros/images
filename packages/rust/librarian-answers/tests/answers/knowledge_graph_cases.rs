@@ -11,12 +11,6 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::time::Instant;
-use xynolog::protocol_data::{
-    LibrarianKnowledgeGraphCasesCasesItem as Case,
-    LibrarianKnowledgeGraphCasesConnectionsItem as StatedConnection,
-    LibrarianKnowledgeGraphCasesFailsFails as Fails, LibrarianKnowledgeGraphCasesGraph,
-    LibrarianKnowledgeGraphCasesResourceView as View, librarian_knowledge_graph_cases,
-};
 use xynolog::types::{Annotation, KnowledgeGraph, Motivation, ResourceDescriptor, ResourceId};
 use xynolog_graph::store::{
     EntityTypeCount, GraphConnection, GraphError, GraphReader, Reference, ResourceListing,
@@ -25,6 +19,12 @@ use xynolog_graph::store::{
 use xynolog_librarian_answers::knowledge_graph::{Unbuilt, build_knowledge_graph};
 use xynolog_librarian_answers::reads::Projection;
 use xynolog_logging::testing::logging;
+use xynolog_protocol_data::{
+    LibrarianKnowledgeGraphCasesCasesItem as Case,
+    LibrarianKnowledgeGraphCasesConnectionsItem as StatedConnection,
+    LibrarianKnowledgeGraphCasesFailsFails as Fails, LibrarianKnowledgeGraphCasesGraph,
+    LibrarianKnowledgeGraphCasesResourceView as View, librarian_knowledge_graph_cases,
+};
 
 use crate::doubles::{Asked, Counted, HeldRecord, Signal, Weave, described, id};
 use crate::table::{Verdicts, differs, holds, protocol, read, wire};

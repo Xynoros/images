@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use xynolog::protocol_data::{
+use xynolog_protocol_data::{
     TextChunkCasesChunking, TextChunkCasesSmelterChunking, text_chunk_cases,
 };
 use xynolog_text::{Chunking, Cut, chunk_text, cut_chunk, estimate_tokens};
