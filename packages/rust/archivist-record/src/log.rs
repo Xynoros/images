@@ -377,6 +377,26 @@ impl Log {
         Ok(read)
     }
 
+    /// The events of a stream one after the other, and none held: for a
+    /// measurement. What is no event is passed over in silence.
+    pub(crate) fn each(
+        &self,
+        stream: &StreamName,
+    ) -> Result<impl Iterator<Item = Result<Object, RecordError>>, RecordError> {
+        let dir = self.stream_dir(stream);
+        let files = self.files(&dir)?.into_iter();
+        let files = files.map(move |number| dir.join(archivist_layout_event_file_name(number)));
+        Ok(files.flat_map(|path| {
+            let file = File::open(&path).expect("it is opened");
+            std::io::BufRead::split(std::io::BufReader::new(file), b'\n').filter_map(move |line| {
+                match line {
+                    Ok(line) => event_in(&line).map(Ok),
+                    Err(error) => Some(Err(failed("cannot read", &path, error))),
+                }
+            })
+        }))
+    }
+
     /// Every event of a stream, file by file in file order.
     pub fn read(&self, stream: &StreamName) -> Result<Stream, RecordError> {
         let dir = self.stream_dir(stream);

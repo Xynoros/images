@@ -344,6 +344,20 @@ impl Record {
             (fetched, view.map_or(Found::Nothing, |path| found(&path)))
         };
         ahead(&streams.names, fetch, |stream, (fetched, view)| {
+            if let (Ok(None), StreamName::Resource(id)) = (&fetched, stream) {
+                crate::memory::said("before the stream is read");
+                let events = log.each(stream)?.map(|event| event.expect("it is read"));
+                let mut built = view::empty(id);
+                view::apply(&mut built, events);
+                crate::memory::said("the view is built");
+                read.insert(views.save_if_changed(id, &built, view)?);
+                crate::memory::said("the view is compared or written, and its text let go");
+                held.extend(places_of(id, &built));
+                gathering.add(id, &built);
+                rebuilt.views += 1;
+                known.insert(id.to_string());
+                return Ok(());
+            }
             let outcome = log.read_fetched(stream, fetched).and_then(|read| {
                 rebuilt.unread.notes.extend(read.unread);
                 match stream {

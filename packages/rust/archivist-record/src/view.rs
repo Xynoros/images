@@ -8,6 +8,7 @@ use crate::{
     Object, RecordError, failed, ids, indented, read_object, write_if_changed, write_whole,
 };
 use serde_json::{Value, json};
+use std::borrow::Borrow;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
 use std::fs::DirEntry;
@@ -278,11 +279,11 @@ fn listed_annotations(view: &mut Object) -> Option<&mut Vec<Value>> {
 }
 
 /// Apply events of a resource's stream, in their order, to its view.
-pub fn apply<'a>(view: &mut Object, events: impl IntoIterator<Item = &'a Object>) {
+pub fn apply(view: &mut Object, events: impl IntoIterator<Item = impl Borrow<Object>>) {
     let list = listed_annotations(view).map(std::mem::take);
     let mut annotations = list.map(Annotations::of);
     for event in events {
-        apply_one(view, annotations.as_mut(), event);
+        apply_one(view, annotations.as_mut(), event.borrow());
     }
     if let Some(list) = listed_annotations(view)
         && let Some(annotations) = annotations
