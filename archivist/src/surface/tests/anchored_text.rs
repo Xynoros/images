@@ -54,7 +54,7 @@ pub(super) fn of<'a>(content: &'a str, more: &[(&'a str, &'a str)]) -> Vec<(&'a 
 }
 
 /// The status and the body of an answer.
-async fn answer(response: Response) -> (StatusCode, Value) {
+pub(super) async fn answer(response: Response) -> (StatusCode, Value) {
     let status = response.status();
     let body = axum::body::to_bytes(response.into_body(), usize::MAX).await;
     let body = serde_json::from_slice(&body.expect("the body is read"));
@@ -62,7 +62,7 @@ async fn answer(response: Response) -> (StatusCode, Value) {
 }
 
 /// What `sender` is answered that adds `text` to `resource`.
-async fn add(
+pub(super) async fn add(
     kb: &Kb,
     sender: &str,
     resource: &str,

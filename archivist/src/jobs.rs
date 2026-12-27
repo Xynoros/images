@@ -65,6 +65,13 @@ pub struct Told {
     is_begun: bool,
 }
 
+/// The last time that somebody took a job.
+struct Taken {
+    holder: UserId,
+    /// What the job was given with, unless that attempt is over.
+    open: Option<JobAssignedPayload>,
+}
+
 fn is_text(added: &Value) -> bool {
     added["representation"]["rel"] == json!(xynolog::types::RepresentationRel::AnchoredText)
 }
@@ -141,8 +148,8 @@ impl Told {
         })
     }
 
-    /// The last `job:assigned`, and whether its attempt is over.
-    fn attempt(&self) -> Result<Option<(JobAssignedPayload, bool)>, Refusal> {
+    /// Who took the job last, and what it was given while that attempt is open.
+    fn taken(&self) -> Result<Option<Taken>, Refusal> {
         let is = |event: &Object, kinds: &[&str]| {
             let kind = event.get("type").and_then(Value::as_str);
             kind.is_some_and(|kind| kinds.contains(&kind))
@@ -151,9 +158,15 @@ impl Told {
         let Some(assigned) = assigned.filter(|event| is(event, &[JobAssigned::NAME])) else {
             return Ok(None);
         };
-        let taken = read_as(assigned["payload"].clone(), "a recorded job:assigned")?;
+        let payload = &assigned["payload"];
+        let holder = read_as(payload["holder"].clone(), "who took a recorded job")?;
         let is_over = self.last.iter().any(|event| is(event, &ENDS));
-        Ok(Some((taken, is_over)))
+        // Xynolog 26.12 counted no attempts, so nobody holds one of then.
+        let is_open = !is_over && payload.get("attempt").is_some();
+        let open = is_open
+            .then(|| read_as(payload.clone(), "a recorded job:assigned"))
+            .transpose()?;
+        Ok(Some(Taken { holder, open }))
     }
 
     /// What was made for the job by now, `resource` being the one it made: none of
@@ -470,33 +483,33 @@ pub fn admitted(
     let on = Told::read(record, resource_id, job_id)?.unwrap_or_else(|| Told::of(job_id));
     let taken = match &on.made_from {
         Some(source) => match Told::read(record, source, job_id)? {
-            Some(told) => told.attempt()?,
+            Some(told) => told.taken()?,
             None => None,
         },
-        None => on.attempt()?,
+        None => on.taken()?,
     };
-    let Some((taken, is_over)) = taken else {
+    let Some(Taken { holder, open }) = taken else {
         return Err(Unfit::Unassigned {
             job_id: job_id.clone(),
             resource_id: resource_id.to_owned(),
         }
         .into());
     };
-    if taken.holder.as_str() != writer {
+    if holder.as_str() != writer {
         return Err(Unfit::HeldBy {
             job_id: job_id.clone(),
-            holder: taken.holder,
+            holder,
             writer: writer.to_owned(),
         }
         .into());
     }
-    if taken.attempt != *attempt || is_over {
+    let Some(taken) = open.filter(|open| open.attempt == *attempt) else {
         return Err(Unfit::NotOpen {
             job_id: job_id.clone(),
             attempt: *attempt,
         }
         .into());
-    }
+    };
     if !is_for(&taken, on.made_from.is_some(), writes) {
         return Err(Unfit::NotForThis {
             job_id: job_id.clone(),

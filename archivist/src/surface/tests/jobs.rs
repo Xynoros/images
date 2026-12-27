@@ -1,6 +1,7 @@
 //! What the log tells of a job when it is asked, what an end says was made, and
 //! what is written as an attempt ends; and the engines a knowledge base names.
 
+use super::anchored_text::{add, answer};
 use super::unread::{annotation, asked};
 use super::{
     Kb, PERSON, PICTURE, STROKES, Went, as_far_as_it_goes, by_hand, go_on, multipart, object,
@@ -9,12 +10,21 @@ use super::{
 use crate::jobs::testing::{append_after, appended, ending, over, stands, taken};
 use crate::surface::{Sent, added, recorded};
 use crate::{bus, content::checksum};
+use axum::http::StatusCode;
 use serde_json::{Value, json};
 use std::pin::{Pin, pin};
 use xynolog::channels::{
     BrowseEnginesRequested, BrowseEventsRequested, Channel, JobAppend, MarkCommit, MarkDelete,
+    YieldCreate,
 };
-use xynolog::service_texts::archivist_layout_chosen_files_anchored_text_path;
+use xynolog::service_texts::{
+    archivist_layout_chosen_files_anchored_text_path,
+    archivist_messages_http_representation_text_attempt_not_open as text_attempt_not_open,
+    archivist_messages_http_representation_text_not_the_holder as text_not_the_holder,
+    archivist_messages_refusals_attempt_not_open as attempt_not_open,
+    archivist_messages_refusals_not_the_holder as not_the_holder,
+};
+use xynolog::types::{JobId, UserId};
 use xynolog_archivist_record::shard::shard_path;
 use xynolog_core::ids::resource_of_job;
 
@@ -283,6 +293,67 @@ fn what_is_written_for_an_attempt_is_recorded_before_its_end_or_not_at_all() {
     }
 }
 
+/// The job that a log of Xynolog 26.12 tells of.
+const OF_26_12: &str = "job-of-26-12";
+
+/// What Xynolog 26.12 recorded of `OF_26_12`, which was on `resource`: that
+/// `WORKER` took it, first.
+fn of_26_12(resource: &str) -> Vec<(String, Value)> {
+    let recorded = |kind: &str, mut payload: Value| {
+        payload["jobId"] = json!(OF_26_12);
+        payload["jobType"] = json!("mark");
+        (kind.to_owned(), payload)
+    };
+    vec![
+        recorded(
+            "job:assigned",
+            json!({ "resourceId": resource, "holder": WORKER, "requester": PERSON }),
+        ),
+        recorded("job:started", json!({ "attempt": 1 })),
+        recorded(
+            "job:failed",
+            json!({ "error": "no model", "willRetry": true }),
+        ),
+        recorded("job:completed", json!({ "attempt": 2, "foundCount": 2 })),
+        recorded("job:cancelled", json!({ "requester": PERSON })),
+    ]
+}
+
+/// The log of `resource` goes on with `lines`, and the Archivist starts again.
+fn goes_on(kb: &mut Kb, resource: &str, lines: &[(String, Value)]) {
+    let first = kb.events_of(resource).len() + 1;
+    let log = std::fs::read_dir(
+        kb.base
+            .join("kb/.xynolog/events")
+            .join(shard_path(resource)),
+    )
+    .expect("the resource has a log")
+    .map(|entry| {
+        entry
+            .expect("it is listed")
+            .path()
+            .join("events-000001.jsonl")
+    })
+    .find(|file| file.exists())
+    .expect("its events are in a file");
+    let mut held = std::fs::read_to_string(&log).expect("it is read");
+    for (at, (kind, payload)) in lines.iter().enumerate() {
+        let line = json!({
+            "type": kind,
+            "resourceId": resource,
+            "userId": "did:web:kb.example:agents:xynolog-dispatcher",
+            "version": 1,
+            "payload": payload,
+            "id": uuid::Uuid::new_v4().to_string(),
+            "timestamp": "2026-12-20T00:00:00.000Z",
+            "metadata": { "sequenceNumber": first + at },
+        });
+        held.push_str(&format!("{line}\n"));
+    }
+    std::fs::write(&log, held).expect("it is written");
+    kb.restart();
+}
+
 /// Its lines of jobs are read as they stand, and say nothing of a job asked for
 /// since.
 #[test]
@@ -291,56 +362,8 @@ fn a_log_with_the_job_events_of_xynolog_26_12_is_read_and_another_job_is_done() 
         let mut kb = Kb::new();
         let resource = kb.resource(SHOWN, PICTURE).await;
         let before = kb.events_of(&resource);
-        let recorded = |kind: &str, payload: Value| {
-            let mut payload = payload;
-            payload["jobId"] = json!("job-of-26-12");
-            payload["jobType"] = json!("mark");
-            (kind.to_owned(), payload)
-        };
-        let lines = [
-            recorded(
-                "job:assigned",
-                json!({ "resourceId": resource, "holder": WORKER, "requester": PERSON }),
-            ),
-            recorded("job:started", json!({ "attempt": 1 })),
-            recorded(
-                "job:failed",
-                json!({ "error": "no model", "willRetry": true }),
-            ),
-            recorded("job:completed", json!({ "attempt": 2, "foundCount": 2 })),
-            recorded("job:cancelled", json!({ "requester": PERSON })),
-        ];
-        let first = before.len() + 1;
-        let log = std::fs::read_dir(
-            kb.base
-                .join("kb/.xynolog/events")
-                .join(shard_path(&resource)),
-        )
-        .expect("the resource has a log")
-        .map(|entry| {
-            entry
-                .expect("it is listed")
-                .path()
-                .join("events-000001.jsonl")
-        })
-        .find(|file| file.exists())
-        .expect("its events are in a file");
-        let mut held = std::fs::read_to_string(&log).expect("it is read");
-        for (at, (kind, payload)) in lines.iter().enumerate() {
-            let line = json!({
-                "type": kind,
-                "resourceId": resource,
-                "userId": "did:web:kb.example:agents:xynolog-dispatcher",
-                "version": 1,
-                "payload": payload,
-                "id": uuid::Uuid::new_v4().to_string(),
-                "timestamp": "2026-12-20T00:00:00.000Z",
-                "metadata": { "sequenceNumber": first + at },
-            });
-            held.push_str(&format!("{line}\n"));
-        }
-        std::fs::write(&log, held).expect("it is written");
-        kb.restart();
+        let lines = of_26_12(&resource);
+        goes_on(&mut kb, &resource, &lines);
 
         let history = asked(
             &kb,
@@ -363,6 +386,64 @@ fn a_log_with_the_job_events_of_xynolog_26_12_is_read_and_another_job_is_done() 
         assert!(marked(&kb, &resource, &["ann-1", "ann-2"]).await);
         let ended = over(&kb.archivist, &resource, JOB, "job:completed").await;
         assert_eq!(ended["made"], json!({ "annotations": 2 }));
+    });
+}
+
+/// It counted no attempts, so no write can name one of a job of then, be it over
+/// or not. Whoever tries is told so, as of any attempt that is not open.
+#[test]
+fn a_write_for_a_job_of_xynolog_26_12_is_refused_as_for_an_attempt_that_is_not_open() {
+    by_hand(async {
+        let id: JobId = OF_26_12.parse().expect("an id");
+        let holder: UserId = WORKER.parse().expect("a user's id");
+        for told in [1, 5] {
+            let mut kb = Kb::new();
+            let resource = kb.resource(SHOWN, PICTURE).await;
+            let lines = of_26_12(&resource);
+            goes_on(&mut kb, &resource, &lines[..told]);
+            let before = kb.events_of(&resource);
+            for sender in [WORKER, ANOTHER] {
+                let refused = |channel: &str| match sender {
+                    WORKER => attempt_not_open(channel, "1", &id),
+                    _ => not_the_holder(channel, &id, &holder, sender),
+                };
+                let batch = json!({
+                    "_userId": sender,
+                    "resourceId": resource,
+                    "jobId": OF_26_12,
+                    "attempt": 1,
+                    "annotations": [annotation("ann-1", &resource)],
+                });
+                let marked = asked(&kb, MarkCommit::NAME, batch).await;
+                let why = marked.expect_err("it is refused");
+                assert_eq!(why["message"], refused(MarkCommit::NAME));
+
+                let not_held =
+                    |why: String| (StatusCode::PRECONDITION_FAILED, json!({ "error": why }));
+                let cites = [("jobId", OF_26_12), ("attempt", "1")];
+                let fields = [
+                    ("storageUri", MADE),
+                    ("format", "image/png"),
+                    ("sourceResourceId", &resource),
+                ];
+                let sent = Sent {
+                    principal: sender.to_owned(),
+                    ..upload("made", &[&fields[..], &cites].concat(), STROKES, &[])
+                };
+                let made = answer(recorded(&kb.archivist, sent).await).await;
+                assert_eq!(made, not_held(refused(YieldCreate::NAME)));
+
+                let content = checksum(PICTURE);
+                let fields = super::anchored_text::of(&content, &cites);
+                let read = add(&kb, sender, &resource, &fields, &text()).await;
+                let why = match sender {
+                    WORKER => text_attempt_not_open("1", &id),
+                    _ => text_not_the_holder(&id, &holder, sender),
+                };
+                assert_eq!(read, not_held(why));
+            }
+            assert_eq!(kb.events_of(&resource), before);
+        }
     });
 }
 
