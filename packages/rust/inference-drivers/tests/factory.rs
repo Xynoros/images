@@ -13,7 +13,6 @@ mod catalogue;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-use xynolog::protocol_data::{inference_provider_keys, schema};
 use xynolog::service_texts::{
     worker_messages_factory_catalogue_unreadable, worker_messages_factory_key_required,
     worker_messages_factory_not_made,
@@ -25,6 +24,7 @@ use xynolog::types::{
 use xynolog_inference::catalogue::read_catalogue;
 use xynolog_inference::client::InferenceClient;
 use xynolog_inference_drivers::factory::{FactoryError, create_inference_client};
+use xynolog_protocol_data::{inference_provider_keys, schema};
 
 fn protocol() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../protocol")

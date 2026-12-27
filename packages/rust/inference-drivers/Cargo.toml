@@ -51,3 +51,4 @@ rustls = { workspace = true, features = ["ring", "std"] }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "test-util"] }
 # The lines a test logs, read back.
 xynolog-logging = { workspace = true, features = ["testing"] }
+xynolog-protocol-data.workspace = true

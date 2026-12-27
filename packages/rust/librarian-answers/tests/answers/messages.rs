@@ -11,10 +11,10 @@ use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
 use xynolog::errors::{TransportError, TransportErrorCode};
-use xynolog::protocol_data::librarian_messages;
 use xynolog::timing::INFERENCE_SCHEMA_TIMEOUT;
 use xynolog_inference::error::StructuredReadError;
 use xynolog_logging::testing::{line_of, logged_by};
+use xynolog_protocol_data::librarian_messages;
 
 use crate::librarian::REFUSED;
 use crate::table::protocol;

@@ -33,11 +33,11 @@ use xynolog::archivist_http::{
     ArchivistRoute, GET_CONVERSATION_EVENTS, GET_PRINCIPAL_EVENTS, GET_RESOURCE_EVENTS,
     GET_VOCABULARY_EVENTS,
 };
-use xynolog::protocol_data::archivist_openapi;
 use xynolog::read_as;
 use xynolog::types::{ConversationId, GetAnnotationsResponse, PrincipalDid, ResourceId};
 use xynolog_core::streams::StreamName;
 use xynolog_http_transport::service_account::SignInError;
+use xynolog_protocol_data::archivist_openapi;
 use xynolog_service::archivist::{AnnotationReads, Archivist, Authorizes};
 use xynolog_service::content::{Content, ContentReads};
 use xynolog_service::follower::Record;

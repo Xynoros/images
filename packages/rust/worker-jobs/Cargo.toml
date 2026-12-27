@@ -39,3 +39,4 @@ xynolog = { workspace = true, features = ["testing"] }
 xynolog-inference-drivers.workspace = true
 # What a test logs, read back.
 xynolog-logging = { workspace = true, features = ["testing"] }
+xynolog-protocol-data.workspace = true

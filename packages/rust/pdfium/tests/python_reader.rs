@@ -19,12 +19,12 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::Path;
-use xynolog::protocol_data::{
-    SmelterExtractionCasesBytes, SmelterExtractionCasesCasesItem, smelter_extraction_cases,
-};
 use xynolog_pdf_text::anchoring::anchor_runs;
 use xynolog_pdf_text::pdf_reader::{PdfDocument, PdfReader, Run, Unopened};
 use xynolog_pdfium::{PdfiumDocument, PdfiumReader};
+use xynolog_protocol_data::{
+    SmelterExtractionCasesBytes, SmelterExtractionCasesCasesItem, smelter_extraction_cases,
+};
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()

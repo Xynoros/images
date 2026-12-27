@@ -13,3 +13,6 @@ serde_json.workspace = true
 # The digest a knowledge base's database is named by.
 sha2.workspace = true
 xynolog.workspace = true
+
+[dev-dependencies]
+xynolog-protocol-data.workspace = true

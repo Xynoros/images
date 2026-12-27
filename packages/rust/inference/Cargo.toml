@@ -27,3 +27,4 @@ tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
 xynolog = { workspace = true, features = ["testing"] }
 # The lines a test logs, read back.
 xynolog-logging = { workspace = true, features = ["testing"] }
+xynolog-protocol-data.workspace = true

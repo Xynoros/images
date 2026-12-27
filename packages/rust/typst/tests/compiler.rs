@@ -12,8 +12,8 @@
 //! `worker/Dockerfile` copies into the Worker's image.
 
 use std::path::Path;
-use xynolog::protocol_data::{WorkerCitationCasesFormat, worker_citation_cases};
 use xynolog::text_offsets::Offsets;
+use xynolog_protocol_data::{WorkerCitationCasesFormat, worker_citation_cases};
 use xynolog_typst::{
     Landed, LandedCompile, PINNED_CREATION_TIMESTAMP, Refused, TypstCompiler, read_escapes,
 };

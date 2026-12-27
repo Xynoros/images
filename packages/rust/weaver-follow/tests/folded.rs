@@ -11,10 +11,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 use xynolog::channels::PERSISTED_EVENT_TYPES;
-use xynolog::protocol_data::weaver_folded;
 use xynolog::read_as;
 use xynolog::types::{StoredEventResponse, WeaverFoldedFollowsItem};
 use xynolog_core::streams::StreamKind;
+use xynolog_protocol_data::weaver_folded;
 use xynolog_weaver_follow::fold::{Become, Fold, fold};
 use xynolog_weaver_follow::folded::{FOLLOWS, Folded};
 

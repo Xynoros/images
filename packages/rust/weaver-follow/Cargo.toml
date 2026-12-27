@@ -24,3 +24,4 @@ tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }
 xynolog = { workspace = true, features = ["testing"] }
 xynolog-graph-drivers.workspace = true
 xynolog-logging = { workspace = true, features = ["testing"] }
+xynolog-protocol-data.workspace = true

@@ -25,6 +25,7 @@ uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
 xynolog-logging = { workspace = true, features = ["testing"] }
+xynolog-protocol-data.workspace = true
 
 # Run by hand, as archivist/tools/README.md says, and in no image. An image is
 # built without it: cargo looks for an example whose path is not named, and

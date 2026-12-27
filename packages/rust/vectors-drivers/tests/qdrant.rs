@@ -24,11 +24,11 @@ use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
-use xynolog::protocol_data::{
+use xynolog::types::{AnnotationId, KbDid, Motivation, ResourceId};
+use xynolog_protocol_data::{
     VectorsPayloadCasesCasesItem as PayloadCase, VectorsPayloadCasesMotivation,
     vectors_payload_cases, vectors_token_cases,
 };
-use xynolog::types::{AnnotationId, KbDid, Motivation, ResourceId};
 use xynolog_vectors::store::{
     AnnotationPayload, Declined, Dimensions, EmbeddingChunk, SearchOptions, StoreError,
     VectorReader, VectorStore,

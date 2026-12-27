@@ -11,11 +11,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde_json::{Value, json};
-use xynolog::protocol_data::{
-    WorkerPromptCasesCasesItem as Case, WorkerPromptCasesMark as MarkCase, worker_prompt_cases,
-};
 use xynolog::types::{
     GenerationJobParams, MarkJobParams, SupportedMediaType, TagCategory, TagSchema,
+};
+use xynolog_protocol_data::{
+    WorkerPromptCasesCasesItem as Case, WorkerPromptCasesMark as MarkCase, worker_prompt_cases,
 };
 use xynolog_worker_jobs::generation::prompt::{Repair, generation_prompt};
 use xynolog_worker_jobs::prompts::{

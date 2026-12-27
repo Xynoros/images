@@ -19,12 +19,12 @@ use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider, SpanData
 use serde_json::{Map, Value, json};
 use tokio::sync::Notify;
 use tokio::time::{Instant, sleep, timeout};
-use xynolog::protocol_data::service_telemetry_telemetry;
 use xynolog::types::{InferenceLimits, InferenceProvider, KbDid};
 use xynolog_inference::client::{InferenceClient, InferenceResponse, Limits, StructuredResponse};
 use xynolog_inference::error::{InferenceError, ProviderStatusError};
 use xynolog_inference_drivers::mock::{MockInferenceClient, Replies};
 use xynolog_logging::testing::{logged_by, logging};
+use xynolog_protocol_data::service_telemetry_telemetry;
 use xynolog_worker_jobs::failure::CallError;
 use xynolog_worker_jobs::inference_call::{bounded_generate_structured, bounded_generate_text};
 

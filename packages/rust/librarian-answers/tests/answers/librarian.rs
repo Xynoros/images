@@ -22,7 +22,6 @@ use tokio::time::Instant;
 use xynolog::bus::{OPERATIONS, reply_channels_for};
 use xynolog::errors::{BusRequestError, TransportError, TransportErrorCode};
 use xynolog::event_bus::EventBus;
-use xynolog::protocol_data::librarian_followed;
 use xynolog::service_tables::librarian_places;
 use xynolog::service_texts::{
     archivist_messages_unsent_not_sent, librarian_messages_failures_busy,
@@ -45,6 +44,7 @@ use xynolog_librarian_answers::progress::{SmeltProgress, WeaveProgress};
 use xynolog_librarian_answers::reads::{SmeltWaits, WeaveWaits};
 use xynolog_librarian_answers::record::AWAITED;
 use xynolog_logging::testing::{logged_by, logging};
+use xynolog_protocol_data::librarian_followed;
 use xynolog_service::content::Content;
 
 use crate::doubles::{

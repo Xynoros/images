@@ -4,9 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::json;
-use xynolog::protocol_data::worker_messages;
 use xynolog::types::InferenceProvider;
 use xynolog_logging::testing::{logged_by, logging};
+use xynolog_protocol_data::worker_messages;
 
 use crate::catalogue::answered_model;
 use crate::{CALLS, Counted, cases, counting, hosted, played_on};

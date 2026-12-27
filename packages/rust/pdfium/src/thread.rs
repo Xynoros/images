@@ -122,8 +122,8 @@ mod tests {
     use std::path::Path;
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
-    use xynolog::protocol_data::smelter_extraction_cases;
     use xynolog_pdf_text::pdf_reader::PdfReader;
+    use xynolog_protocol_data::smelter_extraction_cases;
 
     /// A document of one page, from the fixtures of the extraction table.
     fn fixture() -> Vec<u8> {

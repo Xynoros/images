@@ -21,15 +21,15 @@ use xynolog::channels::{
     ConversationEndRun, ConversationReturnTool, ConversationStartRun, MarkNameConversation,
     YieldAddTurn, YieldUpdate,
 };
-use xynolog::protocol_data::{
-    ArchivistConversationFileCasesGivenTextKind, archivist_conversation_file_cases,
-};
 use xynolog::service_texts::{
     archivist_layout_chosen_files_given_text_path, archivist_layout_chosen_files_message_path,
 };
 use xynolog::types::{ConversationId, GivenTextKind, RunId};
 use xynolog_archivist_record::shard::shard_path;
 use xynolog_core::streams::StreamName;
+use xynolog_protocol_data::{
+    ArchivistConversationFileCasesGivenTextKind, archivist_conversation_file_cases,
+};
 
 const ANOTHER: &str = "did:web:kb.example:users:bea%40kb.example";
 const ASKED: [(&str, &str); 2] = [("name", "Asked"), ("format", "text/markdown")];

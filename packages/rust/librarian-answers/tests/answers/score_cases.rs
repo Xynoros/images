@@ -6,17 +6,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 use serde_json::{Value, json};
-use xynolog::protocol_data::{
-    LibrarianScoreCasesByIdValue as ByIdValue, LibrarianScoreCasesByName as ByName,
-    LibrarianScoreCasesCasesItem as Case, LibrarianScoreCasesGraph as StatedGraph,
-    LibrarianScoreCasesModel as StatedModel, LibrarianScoreCasesVectors as StatedVectors,
-    LibrarianScoreCasesViewsValue as ViewsValue, librarian_score_cases,
-};
 use xynolog::types::{MatchSearchRequest, MatchSearchResult, ResourceDescriptor, ResourceId};
 use xynolog_graph::store::{ResourceListing, ResourceQuery};
 use xynolog_librarian_answers::reads::SearchSource;
 use xynolog_librarian_answers::reference_search::{Unmatched, search};
 use xynolog_librarian_answers::searching::Sources;
+use xynolog_protocol_data::{
+    LibrarianScoreCasesByIdValue as ByIdValue, LibrarianScoreCasesByName as ByName,
+    LibrarianScoreCasesCasesItem as Case, LibrarianScoreCasesGraph as StatedGraph,
+    LibrarianScoreCasesModel as StatedModel, LibrarianScoreCasesVectors as StatedVectors,
+    LibrarianScoreCasesViewsValue as ViewsValue, librarian_score_cases,
+};
 use xynolog_vectors::store::{SearchFilter, SearchOptions};
 
 use crate::doubles::{
