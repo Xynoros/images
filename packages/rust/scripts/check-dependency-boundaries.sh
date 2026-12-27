@@ -79,7 +79,8 @@
 #     no document and of no service: it links not the SDK, no crate that reads
 #     a PDF, no library that reads one or an image, and no HTTP or NATS crate.
 #     Of the workspace, xynolog-pdfium-reader, xynolog-tesseract and
-#     xynolog-typst alone link it.
+#     xynolog-typst alone run a program through it, and xynolog-smelter and
+#     xynolog-worker, the services that do, hide themselves with it.
 #   - xynolog-inference, what a service asks of a model, links no HTTP
 #     crate, no NATS crate and no -drivers crate: it reaches the bus through
 #     the SDK, and no provider at all. Its drivers,
@@ -187,7 +188,7 @@ linkers_are xynolog-inference-drivers 'xynolog-librarian xynolog-worker'
 linkers_are xynolog-graph-drivers 'xynolog-librarian xynolog-weaver'
 linkers_are xynolog-bolt 'xynolog-graph-drivers'
 linkers_are xynolog-supervisor ''
-linkers_are xynolog-bounded-program 'xynolog-pdfium-reader xynolog-tesseract xynolog-typst'
+linkers_are xynolog-bounded-program 'xynolog-pdfium-reader xynolog-smelter xynolog-tesseract xynolog-typst xynolog-worker'
 refuse xynolog-service 'xynolog-[a-z-]+-drivers|async-nats|qdrant-client|pdfium-render'
 refuse xynolog-vectors 'reqwest|hyper|axum|h2|xynolog-http-[a-z]+|async-nats|xynolog-vectors-drivers'
 reached="$(linked xynolog-vectors-drivers 'reqwest')"

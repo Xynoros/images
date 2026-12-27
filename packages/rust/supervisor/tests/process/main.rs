@@ -8,7 +8,7 @@
 //! binary does where the script falls short runs against the binary alone
 //! (`Program::Binary`): a probe it cannot ask is refused, a stop waits for
 //! the service, a hang is a timed event in the log, the log keeps whole lines,
-//! and a life ignores no signal.
+//! a life ignores no signal, and the supervisor hides from its own user.
 //!
 //! They run where `scripts/test-rust.sh` runs them, in `rust:<channel>-alpine`
 //! as root: there `sh` and `wget` are busybox's, as the images' are, and
@@ -98,6 +98,21 @@ fn a_probe_that_is_no_http_url_is_refused() {
         let said = format!("SUPERVISE_PROBE is no http:// URL: {probe}");
         refused.when(|line| line.contains(&said), 1);
     }
+}
+
+/// It is started with the service's keys. The service here hides from nobody,
+/// so what it is started with is read, by this process, which runs as the same
+/// user.
+#[test]
+fn it_is_hidden_from_its_own_user_as_long_as_it_runs() {
+    let supervised = Supervised::start(Program::Binary, NOBODY, "echo pid=$$; exec sleep 1000");
+    supervised.when(|line| line.starts_with("pid="), 1);
+    let service = supervised.said(|line| line.starts_with("pid=")).remove(0);
+    let variables = |pid: &str| fs::read(format!("/proc/{pid}/environ"));
+    let read = variables(&service["pid=".len()..]).expect("the service hides from nobody");
+    assert!(!read.is_empty());
+    let refused = variables(&supervised.pid().to_string()).expect_err("the supervisor is hidden");
+    assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
 }
 
 #[test]

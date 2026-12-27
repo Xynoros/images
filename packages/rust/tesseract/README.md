@@ -2,7 +2,9 @@
 
 [`xynolog-pdf-text`](../pdf-text/README.md)'s `OcrEngine`: an image read by
 the `tesseract` program, run once for each image and held to a time, a memory
-and an output ([`xynolog-bounded-program`](../bounded-program/README.md)).
+and an output. It is locked down: an image that takes the program over gets at
+none of the service's keys and at no network
+([`xynolog-bounded-program`](../bounded-program/README.md)).
 
 **Not published.** It is a crate of this workspace, built into the
 [Smelter](../../../smelter/README.md), whose binary alone links it.

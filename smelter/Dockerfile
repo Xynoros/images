@@ -179,10 +179,13 @@ RUN addgroup --system --gid 1001 xynolog && \
 # what is built into it.
 COPY --from=pdfium /opt/pdfium /opt/pdfium
 RUN ln -s /opt/pdfium/lib/libpdfium.so /usr/lib/libpdfium.so
-COPY --from=builder /xynolog-smelter /usr/local/bin/xynolog-smelter
+# The service and its supervisor hide what they are started with from every other
+# process of the image's user, once they run. That user may run their files and
+# not read them, so Linux does it from their first moment on.
+COPY --chmod=0711 --from=builder /xynolog-smelter /usr/local/bin/xynolog-smelter
 COPY --from=builder /xynolog-pdfium /usr/local/bin/xynolog-pdfium
 COPY LICENSE smelter/NOTICE /home/xynolog/
-COPY --from=supervisor /xynolog-supervisor /usr/local/bin/supervise
+COPY --chmod=0711 --from=supervisor /xynolog-supervisor /usr/local/bin/supervise
 COPY shared/boot.sh /usr/local/bin/boot.sh
 
 USER xynolog

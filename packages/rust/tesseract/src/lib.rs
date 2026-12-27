@@ -138,6 +138,7 @@ fn program(path: PathBuf, turns: Arc<Semaphore>) -> Program {
             memory: LARGEST_MEMORY,
             output: LARGEST_TABLE,
         },
+        locked_down: true,
         turns,
     }
 }

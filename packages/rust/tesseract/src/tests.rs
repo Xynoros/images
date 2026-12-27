@@ -304,7 +304,8 @@ async fn a_run_that_ends_badly_ends_itself_alone() {
     let doubled = "x=0123456789abcdef; x=$x$x$x$x; x=$x$x$x$x; x=$x$x$x$x; x=$x$x$x$x";
     let prints = format!("{doubled}; while :; do echo $x; done");
     let (crashed, endless, hungry, loud, behind) = tokio::join!(
-        does("kill -SEGV $$"),
+        // The system ends it with a signal: a file it writes is larger than it may be. It could send itself none.
+        does("ulimit -f 0; echo more > large"),
         printed(&hurried, &["while :; do :; done"], b"an image".to_vec()),
         does("x=0123456789abcdef; while :; do x=$x$x; done"),
         does(&prints),
@@ -313,7 +314,7 @@ async fn a_run_that_ends_badly_ends_itself_alone() {
     assert_eq!(behind, Ok("behind\n".to_owned()));
     let crashed = failure(crashed);
     assert!(
-        crashed.starts_with("`tesseract kill -SEGV $$` exited with signal: 11"),
+        crashed.starts_with("`tesseract ulimit -f 0; echo more > large` exited with signal: 25"),
         "{crashed}"
     );
     let endless = failure(endless);

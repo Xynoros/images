@@ -27,18 +27,29 @@
 //! each [`Program`]. A run waits for one, in the order they are asked for, and
 //! the wait is none of the run's time.
 //!
-//! Whatever the program started is ended with it, however it ended. The memory
-//! is each process's own limit, though: what another process of the run takes,
-//! or what is kept in a file that is held in memory, is not counted. So a run
-//! is also marked as the first that the system ends where memory runs out.
+//! Whatever the program started is ended with it, however it ended, and the
+//! program is ended with the service, however that ends. The memory is each
+//! process's own limit, though: what another process of the run takes, or what
+//! is kept in a file that is held in memory, is not counted. So a run is also
+//! marked as the first that the system ends where memory runs out.
 //!
-//! The limits are Linux's to hold. Where a system does not take them the
-//! program is not started, which is [`Unanswered::NotStarted`].
+//! **What a run is kept from.** A program that opens somebody else's file can
+//! be taken over by it. One that is [locked down](Program::locked_down) can
+//! then read none of the service's keys, reach no network, start no process,
+//! and end or slow none. It runs as the service's own user, so the service has
+//! to do its part: it [hides from its own user](hide_from_its_user) before
+//! anything else, and so does whatever else holds a key. What its user may read
+//! or write among the files, such a program may too.
+//!
+//! The limits and the locks are Linux's to hold. Where a system does not take
+//! them the program is not started, which is [`Unanswered::NotStarted`].
 
 #![deny(unsafe_code)]
 
 mod group;
 mod limits;
+mod lockdown;
+mod start;
 
 use std::borrow::Cow;
 use std::ffi::OsString;
@@ -54,7 +65,7 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
-use group::Group;
+pub use lockdown::hide_from_its_user;
 
 /// A program that is run for one document at a time, and what each run of it
 /// may use.
@@ -66,6 +77,10 @@ pub struct Program {
     /// Every variable it is told, by name.
     pub variables: Vec<(&'static str, &'static str)>,
     pub limits: Limits,
+    /// Whether it is kept from the service's keys, from the network and from
+    /// every other process, and starts none of its own. So is every program
+    /// that opens a file somebody else made.
+    pub locked_down: bool,
     /// As many as the runs that may be under way at once, of this program and
     /// of every other that has the same ones. A run holds one until it has
     /// ended.
@@ -118,7 +133,7 @@ pub enum Unanswered {
     NoDirectory(Error),
     /// The program was not started: [`ErrorKind::NotFound`] is that there is
     /// none where it is said to be. It is not started either where it cannot
-    /// be held to its limits.
+    /// be held to its limits, or locked down.
     NotStarted(Error),
     /// It ended with a failure, by itself or by a signal, having said `said`
     /// on its standard error.
@@ -166,8 +181,12 @@ impl Program {
             .process_group(0)
             .kill_on_drop(true);
         limits::on(&mut command, &self.limits);
-        let mut program = command.spawn().map_err(Unanswered::NotStarted)?;
-        let group = Group::of(&program);
+        start::ends_with_its_starter(&mut command);
+        if self.locked_down {
+            lockdown::on(&mut command).map_err(Unanswered::NotStarted)?;
+        }
+        let started = start::start(command).await;
+        let (mut program, group, _starter) = started.map_err(Unanswered::NotStarted)?;
         let run = follow(&mut program, input, self.limits.output);
         let ended = match tokio::time::timeout(self.limits.time, run).await {
             Ok(ended) => ended,

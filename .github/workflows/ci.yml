@@ -298,6 +298,49 @@ jobs:
           SDK_ARTIFACTS: ${{ runner.temp }}/sdk-artifacts
         run: make test-no-hard-links
 
+  # What PDFium and Tesseract get at when a file has taken them over, and that
+  # they read as before, in the Smelter's image beside a Smelter
+  # (`make test-locked-down`, scripts/test-locked-down.sh). A machine has system
+  # calls of its own, by numbers of its own, so it runs on each that the image
+  # is built for.
+  locked-down:
+    name: A file that takes its reader over gets at nothing (${{ matrix.runner }})
+    needs: sdk
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: read
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          submodules: recursive
+
+      - uses: ./.github/actions/sign-in-to-ghcr
+
+      - name: Download the SDK bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: sdk-artifacts
+          path: ${{ runner.temp }}/sdk-artifacts
+
+      - uses: ./.github/actions/set-up-buildx
+      # A run step has no ACTIONS_RUNTIME_TOKEN or ACTIONS_RESULTS_URL; this
+      # exports them, for build-session.sh's buildx to reach GitHub's cache.
+      - uses: crazy-max/ghaction-github-runtime@v4.1.0
+      - name: Build the Smelter's image
+        env:
+          SDK_ARTIFACTS: ${{ runner.temp }}/sdk-artifacts
+        run: make smelter
+      - name: Try what a reader gets at, and read documents, in the image
+        env:
+          SDK_ARTIFACTS: ${{ runner.temp }}/sdk-artifacts
+        run: make test-locked-down
+
   # The Rust Qdrant store held against a real Qdrant (`make test-qdrant-live`,
   # scripts/test-qdrant-live.sh): vectors-drivers' examples/qdrant_live.rs,
   # built in the toolchain's container against the SDK's crates from the
@@ -634,7 +677,7 @@ jobs:
   gate:
     name: CI Gate
     if: always()
-    needs: [dco, labels, sdk, checks, model-catalogue, images, advisories, crates, rust, no-hard-links, qdrant-live, bolt-live, neo4j-live, janusgraph-live, ollama-live, python, e2e, service-suites-harness, service-suites]
+    needs: [dco, labels, sdk, checks, model-catalogue, images, advisories, crates, rust, no-hard-links, locked-down, qdrant-live, bolt-live, neo4j-live, janusgraph-live, ollama-live, python, e2e, service-suites-harness, service-suites]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1

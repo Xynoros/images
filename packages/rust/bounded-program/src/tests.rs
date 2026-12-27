@@ -27,6 +27,7 @@ fn shell(limits: Limits) -> Program {
         path: PathBuf::from("/bin/sh"),
         variables: Vec::new(),
         limits,
+        locked_down: false,
         turns: Arc::new(Semaphore::new(1)),
     }
 }
@@ -379,9 +380,13 @@ async fn whatever_a_program_started_ends_with_it_however_it_ended() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_run_is_the_first_that_the_system_ends_when_memory_runs_out() {
-    assert_eq!(said("exec cat /proc/self/oom_score_adj").await, "1000\n");
-    // What it starts is marked too.
-    assert_eq!(said("cat /proc/self/oom_score_adj; :").await, "1000\n");
+    // It is marked once it has begun, so it looks until it is. What it starts from then on is marked too.
+    let marked =
+        "until read -r mark < /proc/self/oom_score_adj && [ \"$mark\" = 1000 ]; do :; done";
+    assert_eq!(
+        said(&format!("{marked}; cat /proc/self/oom_score_adj; :")).await,
+        "1000\n"
+    );
 }
 
 #[tokio::test]

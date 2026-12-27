@@ -604,6 +604,23 @@ async fn it_confirms_the_knowledge_base_then_answers_for_its_health_and_claims()
     );
 }
 
+/// It is started with its key and each engine's, and it runs programs that open
+/// what somebody else made, as its own user.
+#[tokio::test]
+async fn it_is_hidden_from_its_own_user() {
+    let issuer = Silent::new();
+    let address = format!("http://127.0.0.1:{}", issuer.port());
+    let signing_in = entry("a.example", &address, &address, &[gemma()]);
+    let running = started_on("hidden", &document(&[signing_in], held_port()))
+        .spawn()
+        .expect("it is started");
+    let _unanswered = issuer.once_dialled().await;
+    let pid = running.id().expect("it is running");
+    let refused = std::fs::read(format!("/proc/{pid}/environ")).expect_err("it is hidden");
+    assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
+    stops(running).await;
+}
+
 #[tokio::test]
 async fn told_to_stop_before_a_knowledge_base_is_confirmed_it_exits_0() {
     // While it signs in.

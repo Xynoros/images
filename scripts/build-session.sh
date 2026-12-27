@@ -42,10 +42,11 @@ for service in "$@"; do
   # cache needs. The images whose builder stage is the same text
   # (lint:rust-images) share a scope, named for that text: an export replaces
   # its scope's index, so two builders in one scope would each drop the other's
-  # layers. The builder there reads the images built once from what
-  # engine-image-contexts.sh hands it.
+  # layers. For that reason each machine has a scope of its own too. The builder
+  # there reads the images built once from what engine-image-contexts.sh hands
+  # it.
   if [[ "${GITHUB_ACTIONS:-}" == true && "$RT" == docker ]]; then
-    scope="$(scripts/rust-builder.sh "$service")"
+    scope="$(scripts/rust-builder.sh "$service")-$(uname -m)"
     read -r -a cache <<< "$(scripts/gha-cache.sh "$scope")"
     printed="$(scripts/engine-image-contexts.sh "${images[@]}")"
     read -r -a contexts <<< "$printed"
