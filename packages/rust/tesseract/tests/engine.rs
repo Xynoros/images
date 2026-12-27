@@ -10,7 +10,7 @@ use xynolog::protocol_data::smelter_extraction_cases;
 use xynolog_pdf_text::extraction::LARGEST_IMAGE_PIXELS;
 use xynolog_pdf_text::ocr_engine::{OcrEngine, OcrRead};
 use xynolog_pdf_text::pdf_reader::{PdfDocument, PdfReader, Pixels};
-use xynolog_pdfium::PdfiumReader;
+use xynolog_pdfium_reader::PdfiumReader;
 use xynolog_tesseract::TesseractEngine;
 
 /// The image the table's legible scan paints, whose pixels say RECOVERED FROM
@@ -23,7 +23,9 @@ async fn legible() -> Pixels {
         .join(&table.fixtures)
         .join(&table.held_beside.legible_scan);
     let content = std::fs::read(&scan).expect("the legible scan reads");
-    let reader = PdfiumReader::new().expect("the PDFium reader is made");
+    let reader = PdfiumReader::running(PathBuf::from("/usr/local/bin/xynolog-pdfium"))
+        .await
+        .expect("the PDFium reader is made");
     let Ok(document) = reader.open(content).await else {
         panic!("{} does not open", scan.display());
     };

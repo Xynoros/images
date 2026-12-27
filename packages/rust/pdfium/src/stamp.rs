@@ -1,5 +1,5 @@
 //! The reader's stamp: which PDFium this process is linked against, and
-//! which binding of it, read from what is installed when a reader is made.
+//! which binding of it, read from what is installed when it is asked for.
 //!
 //! PDFium has no call that answers its version. The library is unpacked whole
 //! from bblanchon/pdfium-binaries' archive, as this crate's pdfium.json
@@ -14,7 +14,6 @@
 //! The binding is pdfium-render, at the version the workspace's Cargo.lock
 //! locks, which tests/pin.rs holds `BINDING` to.
 
-use crate::Unmade;
 use std::path::{Path, PathBuf};
 
 /// pdfium-render, at the version Cargo.lock locks.
@@ -28,34 +27,34 @@ const LIBRARY: &str = "libpdfium.so";
 const VERSION_KEYS: [&str; 4] = ["MAJOR", "MINOR", "BUILD", "PATCH"];
 
 /// `pdfium-<MAJOR.MINOR.BUILD.PATCH>+pdfium-render-<version>`.
-pub(crate) fn installed() -> Result<String, Unmade> {
+pub(crate) fn installed() -> Result<String, String> {
     let file = root()?.join("VERSION");
     let text = std::fs::read_to_string(&file)
-        .map_err(|error| Unmade(format!("{} does not read: {error}", file.display())))?;
-    let version = version(&text).map_err(|why| Unmade(format!("{} {why}", file.display())))?;
+        .map_err(|error| format!("{} does not read: {error}", file.display()))?;
+    let version = version(&text).map_err(|why| format!("{} {why}", file.display()))?;
     Ok(format!("pdfium-{version}+{BINDING}"))
 }
 
 /// The directory the PDFium this process is linked against was unpacked into:
 /// the one above the `lib` directory its library is in.
-pub(crate) fn root() -> Result<PathBuf, Unmade> {
+pub(crate) fn root() -> Result<PathBuf, String> {
     let maps = std::fs::read_to_string("/proc/self/maps")
-        .map_err(|error| Unmade(format!("/proc/self/maps does not read: {error}")))?;
+        .map_err(|error| format!("/proc/self/maps does not read: {error}"))?;
     let library = maps
         .lines()
         .filter_map(|line| line.find('/').map(|at| Path::new(&line[at..])))
         .find(|path| path.file_name().is_some_and(|name| name == LIBRARY))
-        .ok_or_else(|| Unmade(format!("this process has mapped no {LIBRARY}")))?;
+        .ok_or_else(|| format!("this process has mapped no {LIBRARY}"))?;
     library
         .parent()
         .filter(|lib| lib.file_name().is_some_and(|name| name == "lib"))
         .and_then(Path::parent)
         .map(Path::to_path_buf)
         .ok_or_else(|| {
-            Unmade(format!(
+            format!(
                 "{} is in no lib directory of an archive unpacked whole",
                 library.display()
-            ))
+            )
         })
 }
 
@@ -113,7 +112,6 @@ mod tests {
 
     #[test]
     fn the_root_is_where_the_linked_library_s_archive_was_unpacked_and_has_its_version() {
-        crate::PdfiumReader::new().expect("the PDFium reader is made");
         let root = root().expect("the library's archive was unpacked whole");
         assert!(
             root.join("lib").join(LIBRARY).is_file(),

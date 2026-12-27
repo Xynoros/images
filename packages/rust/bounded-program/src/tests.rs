@@ -5,6 +5,7 @@
 
 use super::*;
 use std::collections::BTreeSet;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::ExitStatusExt;
 use tokio::time::sleep;
 
@@ -78,7 +79,7 @@ async fn a_run_is_asked_by_its_arguments_its_files_and_its_input_and_answers_wha
                 "and two",
             ],
             files: vec![("document", b"a document\n".to_vec())],
-            input: b"an input\n".to_vec(),
+            input: Input::Bytes(b"an input\n".to_vec()),
         })
         .await
         .expect("the shell ends well");
@@ -95,7 +96,7 @@ async fn a_run_reads_an_input_larger_than_a_pipe_holds_while_it_prints_as_much()
     };
     let answered = cat
         .answer(Asked {
-            input: input.clone(),
+            input: Input::Bytes(input.clone()),
             ..Asked::default()
         })
         .await
@@ -104,11 +105,39 @@ async fn a_run_reads_an_input_larger_than_a_pipe_holds_while_it_prints_as_much()
 }
 
 #[tokio::test]
+async fn a_file_with_no_name_is_handed_to_one_run_after_another() {
+    let file = unnamed(b"what it holds".to_vec())
+        .await
+        .expect("the file is written");
+    assert_eq!(file.metadata().expect("the file is there").nlink(), 0);
+    for _ in 0..2 {
+        let answered = shell(AMPLE)
+            .answer(Asked {
+                arguments: &["-c", "exec cat /proc/self/fd/0"],
+                input: Input::File(file.try_clone().expect("the file is handed on")),
+                ..Asked::default()
+            })
+            .await;
+        assert_eq!(answered.expect("the shell ends well"), b"what it holds");
+    }
+}
+
+#[tokio::test]
+async fn a_run_that_is_asked_with_no_input_finds_its_input_at_its_end() {
+    let cat = Program {
+        path: PathBuf::from("/bin/cat"),
+        ..shell(AMPLE)
+    };
+    let answered = cat.answer(Asked::default()).await;
+    assert_eq!(answered.expect("cat ends well"), b"");
+}
+
+#[tokio::test]
 async fn an_input_that_is_not_read_is_no_failure() {
     let answered = shell(AMPLE)
         .answer(Asked {
             arguments: &["-c", "echo done"],
-            input: vec![0; MEGABYTE as usize],
+            input: Input::Bytes(vec![0; MEGABYTE as usize]),
             ..Asked::default()
         })
         .await;

@@ -35,7 +35,7 @@ use xynolog::types::{
     SmelterReconcileSummary,
 };
 use xynolog_pdf_text::extraction::LARGEST_PDF_BYTES;
-use xynolog_pdf_text::pdf_reader::{PdfEncrypted, PdfUnreadable, Unopened};
+use xynolog_pdf_text::pdf_reader::{PdfEncrypted, PdfUnreadable, ReaderFailed, Unopened};
 use xynolog_pdf_text::scripted::ScriptedDocument;
 use xynolog_service::content::Content;
 use xynolog_smelter_follow::anchored::AnchoredTexts;
@@ -1563,6 +1563,36 @@ async fn an_event_that_fails_stops_its_resources_record_until_the_next_sweep_and
     );
     assert_eq!(rig.smelter.events_processed(), 4);
     assert_eq!(rig.smelter.following().stopped, 0);
+    rig.close().await;
+}
+
+#[tokio::test]
+async fn a_pdf_the_reader_fails_at_is_not_declined_and_holds_up_no_other_resource() {
+    let breaking: &[u8] = b"%PDF bytes that end what reads them";
+    let failed = Unopened::Failed(ReaderFailed("the reader was ended".to_owned()));
+    let rig = Rig::start(Setup {
+        pdfs: vec![
+            (breaking.to_vec(), Err(failed)),
+            (PDF.to_vec(), Ok(written())),
+        ],
+        ..Setup::default()
+    })
+    .await;
+
+    rig.happened(&[
+        rig.world.put("breaks", breaking, A_PDF),
+        rig.world.put("res-1", PDF, A_PDF),
+        rig.world.put("res-2", TEXT, MARKDOWN),
+    ])
+    .await;
+
+    // The others are indexed. Of the one that failed nothing is said or stored: no text, and no reason it has none.
+    let mut signals = rig.signals();
+    signals.sort_by_key(|signal| format!("{signal:?}"));
+    assert_eq!(signals, vec![indexed("res-1", PDF), indexed("res-2", TEXT)]);
+    assert_eq!(rig.store.keys().len(), 1);
+    assert_eq!(rig.store.kept(&checksum_of(breaking)), None);
+    assert_eq!(rig.smelter.following().stopped, 1);
     rig.close().await;
 }
 

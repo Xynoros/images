@@ -24,7 +24,7 @@ use xynolog::types::{
     ExtractedText, ExtractionDeclinedReason, ExtractionMethod, ExtractionOutcome, PdfClass,
 };
 use xynolog_pdf_text::extraction::PdfExtractor;
-use xynolog_pdfium::PdfiumReader;
+use xynolog_pdfium_reader::PdfiumReader;
 use xynolog_tesseract::TesseractEngine;
 
 /// How long deriving one document may take: long enough for the engine to
@@ -55,7 +55,9 @@ fn count(stated: i64) -> u64 {
 
 /// What the Smelter's own reader and engine derive of a document.
 async fn derived(document: Vec<u8>) -> ExtractionOutcome {
-    let reader = PdfiumReader::new().expect("the PDFium reader is made");
+    let reader = PdfiumReader::running(PathBuf::from(env!("CARGO_BIN_EXE_xynolog-pdfium")))
+        .await
+        .expect("the PDFium reader is made");
     let engine = TesseractEngine::running(PathBuf::from("/usr/bin/tesseract"))
         .await
         .expect("the Tesseract engine is made");
@@ -63,7 +65,7 @@ async fn derived(document: Vec<u8>) -> ExtractionOutcome {
     tokio::time::timeout(WITHIN, extractor.extract(document))
         .await
         .unwrap_or_else(|_| panic!("the document was not derived within {WITHIN:?}"))
-        .expect("the engine does not fail")
+        .expect("neither the reader nor the engine fails")
 }
 
 /// How many items on a page select a stretch of the text that has a word in it.

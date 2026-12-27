@@ -314,7 +314,7 @@ async fn a_run_that_ends_badly_ends_itself_alone() {
     );
     let endless = failure(endless);
     assert!(
-        endless.ends_with("was not done in 120 seconds, and was ended"),
+        endless.ends_with("was not done in 2 seconds, and was ended"),
         "{endless}"
     );
     let hungry = failure(hungry);

@@ -16,4 +16,4 @@ xynolog-pdf-text.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "sync", "time"] }
 xynolog.workspace = true
 # The legible scan's image, decoded as the Smelter decodes it.
-xynolog-pdfium.workspace = true
+xynolog-pdfium-reader.workspace = true

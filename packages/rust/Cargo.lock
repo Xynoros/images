@@ -3623,13 +3623,24 @@ dependencies = [
 name = "xynolog-pdfium"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "pdfium-render",
  "serde_json",
  "sha2",
  "tokio",
  "xynolog",
  "xynolog-pdf-text",
+ "xynolog-pdfium-reader",
  "xynolog-tesseract",
+]
+
+[[package]]
+name = "xynolog-pdfium-reader"
+version = "0.0.0"
+dependencies = [
+ "tokio",
+ "xynolog-bounded-program",
+ "xynolog-pdf-text",
 ]
 
 [[package]]
@@ -3672,7 +3683,7 @@ dependencies = [
  "xynolog-logging",
  "xynolog-observability",
  "xynolog-pdf-text",
- "xynolog-pdfium",
+ "xynolog-pdfium-reader",
  "xynolog-service",
  "xynolog-service-account",
  "xynolog-smelter-follow",
@@ -3735,7 +3746,7 @@ dependencies = [
  "xynolog",
  "xynolog-bounded-program",
  "xynolog-pdf-text",
- "xynolog-pdfium",
+ "xynolog-pdfium-reader",
 ]
 
 [[package]]

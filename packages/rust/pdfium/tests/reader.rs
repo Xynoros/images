@@ -16,10 +16,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::task::JoinSet;
 use xynolog::protocol_data::{SmelterExtractionCases, smelter_extraction_cases};
+use xynolog_pdf_text::extraction::LARGEST_IMAGE_PIXELS;
 use xynolog_pdf_text::pdf_reader::{
-    FormField, Matrix, PdfDocument, PdfReader, Pixels, PlacedImage, Run, Unopened,
+    FormField, Matrix, PdfDocument, PdfReader, Pixels, PlacedImage, Run, Unopened, Unread,
 };
-use xynolog_pdfium::{PdfiumDocument, PdfiumReader};
+use xynolog_pdfium_reader::{PdfiumDocument, PdfiumReader};
 
 /// The words drawn on each page of a fixture, in the order they are read. A
 /// value of a form's field is not drawn.
@@ -138,12 +139,14 @@ fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(&path).unwrap_or_else(|error| panic!("{} reads: {error}", path.display()))
 }
 
-fn reader() -> PdfiumReader {
-    PdfiumReader::new().expect("the PDFium reader is made")
+async fn reader() -> PdfiumReader {
+    PdfiumReader::running(PathBuf::from(env!("CARGO_BIN_EXE_xynolog-pdfium")))
+        .await
+        .expect("the PDFium reader is made")
 }
 
 async fn opened(content: Vec<u8>) -> PdfiumDocument {
-    match reader().open(content).await {
+    match reader().await.open(content).await {
         Ok(document) => document,
         Err(unopened) => panic!("the document did not open: {unopened:?}"),
     }
@@ -241,16 +244,44 @@ fn pdf_of(objects: &[Vec<u8>]) -> Vec<u8> {
     body
 }
 
-/// A page that paints one image of two pixels by two: red and green above,
-/// blue and white below.
-fn four_colours() -> Vec<u8> {
+/// A page that paints one image, which is this stream.
+fn painting(image: Vec<u8>) -> Vec<u8> {
     let page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>";
     pdf_of(&[
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
         page.to_vec(),
-        stream(FOUR_PIXELS, &[RED, GREEN, BLUE, WHITE].concat()),
+        image,
         stream("", b"q 20 0 0 10 30 40 cm /Im0 Do Q"),
+    ])
+}
+
+/// A page that paints one image of two pixels by two: red and green above,
+/// blue and white below.
+fn four_colours() -> Vec<u8> {
+    painting(stream(FOUR_PIXELS, &[RED, GREEN, BLUE, WHITE].concat()))
+}
+
+/// A document of three pages that says `first` on its first and `third` on
+/// its third, and whose second is no object it has.
+fn with_a_page_missing() -> Vec<u8> {
+    let page = |contents| {
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F 5 0 R >> >> /Contents {contents} 0 R >>").into_bytes()
+    };
+    let says = |word: &str| {
+        stream(
+            "",
+            format!("BT /F 12 Tf 72 700 Td ({word}) Tj ET").as_bytes(),
+        )
+    };
+    pdf_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 99 0 R 4 0 R] /Count 3 >>".to_vec(),
+        page(6),
+        page(7),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        says("first"),
+        says("third"),
     ])
 }
 
@@ -444,11 +475,34 @@ async fn a_pixel_is_red_then_green_then_blue_and_a_row_has_no_bytes_after_its_pi
     );
 }
 
+/// The kind of image that takes the most memory to decode, at the most pixels
+/// that are asked for: 8000 by 6000 of JPEG 2000, its left half red and its
+/// right half white. Short of memory, PDFium answers that it decodes no such
+/// image, and the page is lost.
+#[tokio::test]
+async fn the_largest_image_is_decoded_in_the_memory_a_run_may_use() {
+    let (width, height) = (8000_u32, 6000_u32);
+    assert_eq!(u64::from(width) * u64::from(height), LARGEST_IMAGE_PIXELS);
+    let dictionary = format!(
+        "/Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /JPXDecode"
+    );
+    let image = stream(&dictionary, include_bytes!("largest-image.jp2"));
+    let document = opened(painting(image)).await;
+    let pixels = only_image(&document, 1).await;
+    assert_eq!((pixels.width(), pixels.height()), (width, height));
+    for (x, wanted) in [(100, [200, 40, 40]), (7900, WHITE)] {
+        for (found, wanted) in pixel(&pixels, x, 3000).into_iter().zip(wanted) {
+            assert!(found.abs_diff(wanted) <= 4, "{found} at {x}, not {wanted}");
+        }
+    }
+}
+
 // ── Documents ─────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn a_document_that_asks_for_a_password_is_encrypted() {
-    let asked = reader().open(fixture(&table().held_beside.encrypted)).await;
+    let encrypted = fixture(&table().held_beside.encrypted);
+    let asked = reader().await.open(encrypted).await;
     assert!(
         matches!(asked, Err(Unopened::Encrypted(_))),
         "{:?}",
@@ -458,7 +512,7 @@ async fn a_document_that_asks_for_a_password_is_encrypted() {
 
 #[tokio::test]
 async fn bytes_that_are_no_pdf_are_unreadable() {
-    let asked = reader().open(b"not a pdf at all".to_vec()).await;
+    let asked = reader().await.open(b"not a pdf at all".to_vec()).await;
     assert!(
         matches!(asked, Err(Unopened::Unreadable(_))),
         "{:?}",
@@ -485,10 +539,31 @@ async fn a_document_says_how_many_pages_it_has_and_has_no_page_outside_them() {
     }
 }
 
+#[tokio::test]
+async fn a_page_is_read_the_same_whichever_page_was_asked_for_before_it() {
+    let onward = every_run(&opened(fixture("multi-page.pdf")).await).await;
+    let document = opened(fixture("multi-page.pdf")).await;
+    for page in [2, 1, 2] {
+        let read = document.runs(page).await;
+        assert_eq!(read.as_ref(), Ok(&onward[page as usize - 1]), "page {page}");
+    }
+}
+
+#[tokio::test]
+async fn a_page_that_cannot_be_read_is_unreadable_and_the_others_are_read() {
+    let document = opened(with_a_page_missing()).await;
+    assert_eq!(document.page_count(), 3);
+    for (page, says) in [(1, "first"), (3, "third")] {
+        let runs = document.runs(page).await.expect("the page is read");
+        assert_eq!(words(&[runs]), [[says]], "page {page}");
+    }
+    let missing = document.runs(2).await;
+    assert!(matches!(missing, Err(Unread::Unreadable(_))), "{missing:?}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn calls_made_at_once_from_several_tasks_all_answer() {
-    // Each task opens a document of its own, on a reader of its own: PDFium
-    // takes them one at a time.
+    // Each task opens a document of its own, on a reader of its own.
     let mut tasks = JoinSet::new();
     for (name, drawn) in DRAWN.into_iter().chain(DRAWN).chain(DRAWN) {
         tasks.spawn(async move {

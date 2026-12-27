@@ -32,7 +32,7 @@ use crate::floats::sum;
 use crate::ocr_engine::{OcrEngine, OcrFailed};
 use crate::ocr_text::{assemble, place};
 use crate::pdf_reader::{
-    FormField, Matrix, PdfDocument, PdfReader, PdfUnreadable, Pixels, PlacedImage, Unopened,
+    FormField, Matrix, PdfDocument, PdfReader, Pixels, PlacedImage, ReaderFailed, Unopened, Unread,
 };
 use crate::tables::{detect_table, render_table};
 use crate::wire;
@@ -67,9 +67,11 @@ pub const LARGEST_IMAGE_PIXELS: u64 = 48_000_000;
 const LOW_CONFIDENCE: f64 = 60.0;
 
 /// Why a document's text was not derived, where it was not declined: the
-/// engine's failure, raised as it is.
+/// reader's failure or the engine's, raised as it is.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExtractionFailed {
+    /// The reader failed.
+    Reader(ReaderFailed),
     /// The engine failed.
     Engine(OcrFailed),
     /// The engine answered for another number of images than it was handed.
@@ -79,6 +81,7 @@ pub enum ExtractionFailed {
 impl fmt::Display for ExtractionFailed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            ExtractionFailed::Reader(failed) => write!(f, "the PDF reader failed: {failed}"),
             ExtractionFailed::Engine(failed) => write!(f, "the OCR engine failed: {failed}"),
             ExtractionFailed::Answers { images, answers } => write!(
                 f,
@@ -91,15 +94,18 @@ impl fmt::Display for ExtractionFailed {
 impl std::error::Error for ExtractionFailed {}
 
 /// What stops a document's derivation: a part its reader cannot read, which
-/// declines it as `corrupt`, or the engine's failure.
+/// declines it as `corrupt`, or the reader's failure or the engine's.
 enum Stopped {
     Unreadable,
     Failed(ExtractionFailed),
 }
 
-impl From<PdfUnreadable> for Stopped {
-    fn from(_: PdfUnreadable) -> Stopped {
-        Stopped::Unreadable
+impl From<Unread> for Stopped {
+    fn from(unread: Unread) -> Stopped {
+        match unread {
+            Unread::Unreadable(_) => Stopped::Unreadable,
+            Unread::Failed(failed) => Stopped::Failed(ExtractionFailed::Reader(failed)),
+        }
     }
 }
 
@@ -172,7 +178,7 @@ fn extracted(
 }
 
 /// The text a document has of its own, page after page.
-async fn layer(document: &impl PdfDocument) -> Result<Layer, PdfUnreadable> {
+async fn layer(document: &impl PdfDocument) -> Result<Layer, Unread> {
     let mut pages = Vec::new();
     let mut text = String::new();
     let mut length = 0;
@@ -361,7 +367,8 @@ impl<R: PdfReader, E: OcrEngine> PdfExtractor<R, E> {
     /// handed it. A document that opened and has a part its reader cannot
     /// read is declined as `corrupt`, as bytes that do not open are. A
     /// document that was opened is let go of whatever comes of reading it,
-    /// when it is dropped. A failure of the engine is returned as it is.
+    /// when it is dropped. A failure of the reader or of the engine is returned
+    /// as it is, and declines nothing.
     pub async fn extract(&self, content: Vec<u8>) -> Result<ExtractionOutcome, ExtractionFailed> {
         if content.len() > LARGEST_PDF_BYTES {
             return Ok(declined(ExtractionDeclinedReason::TooLarge));
@@ -372,6 +379,7 @@ impl<R: PdfReader, E: OcrEngine> PdfExtractor<R, E> {
                 return Ok(declined(ExtractionDeclinedReason::Encrypted));
             }
             Err(Unopened::Unreadable(_)) => return Ok(declined(ExtractionDeclinedReason::Corrupt)),
+            Err(Unopened::Failed(failed)) => return Err(ExtractionFailed::Reader(failed)),
         };
         match self.derive(&document).await {
             Ok(outcome) => Ok(outcome),

@@ -288,10 +288,9 @@ jobs:
       # a place nothing keeps in sync. Reaching the service's own refusal is
       # proof the entry point resolved and everything it imports to get there
       # did — without standing up a single dependency.
-      # The smelter's binary names PDFium as a library it needs, so the loader
-      # finds PDFium, and the GCC runtime, before the binary reaches its
-      # refusal; it runs the `tesseract` program once it has read its
-      # document, which its image's own check below holds.
+      # The smelter's binary runs the program that has PDFium, and the
+      # `tesseract` program, once it has read its document: its image's own
+      # check below holds that both are there and run.
       #
       # This is the cheap half. It does NOT prove the service reaches a healthy
       # state with real config; that needs the launcher-derived env (and a
@@ -317,8 +316,8 @@ jobs:
 
       # The dispatcher's, the archivist's, the smelter's, the weaver's, the
       # librarian's and the worker's images carry no source and no Node, and
-      # refuse at once without their document. The smelter's has the
-      # `tesseract` program with its English data.
+      # refuse at once without their document. The smelter's has the program
+      # that opens a PDF, and the `tesseract` program with its English data.
       - name: Check the image of a service that only reads its document
         if: matrix.service != 'gateway'
         run: scripts/check-document-image.sh ${{ matrix.service }} xynolog-${{ matrix.service }}:scan docker

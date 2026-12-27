@@ -1,5 +1,4 @@
-//! What PDFium is asked, call by call: this crate's only unsafe code. Every
-//! function here runs on PDFium's thread.
+//! What PDFium is asked, call by call.
 //!
 //! Each handle PDFium makes is let go of by the value that holds it, when it
 //! is dropped: a document by `Opened`, a page by `Page`, a text page by
@@ -20,8 +19,9 @@ use pdfium_render::prelude::{
 use std::os::raw::{c_int, c_uint, c_ulong};
 use std::ptr::null_mut;
 use xynolog_pdf_text::pdf_reader::{
-    FormField, Matrix, PdfEncrypted, PdfUnreadable, Pixels, PlacedImage, Run, Unopened,
+    FormField, Matrix, PdfEncrypted, PdfUnreadable, Pixels, PlacedImage, Run,
 };
+use xynolog_pdfium_reader::question::Refused;
 
 type Pdfium = dyn PdfiumLibraryBindings;
 
@@ -47,8 +47,7 @@ fn answered(could: c_int, what: &str) -> Result<(), PdfUnreadable> {
 
 // ── The document ──────────────────────────────────────────────────────
 
-/// A document PDFium has open, with its form started where it has one, and
-/// the bytes PDFium reads it from, which it borrows until it is closed.
+/// A document PDFium has open, with its form started where it has one.
 pub(crate) struct Opened {
     pdfium: &'static Pdfium,
     raw: FPDF_DOCUMENT,
@@ -58,7 +57,6 @@ pub(crate) struct Opened {
     /// What the form was started with, which PDFium keeps a pointer to until
     /// the form is ended.
     _form_info: Option<Box<FPDF_FORMFILLINFO>>,
-    _content: Vec<u8>,
 }
 
 impl Opened {
@@ -83,18 +81,18 @@ impl Drop for Opened {
 /// A document opened from its bytes, with its form started. A document with
 /// no page counts as one that does not open, as it did for every anchored
 /// text already stored.
-pub(crate) fn open(pdfium: &'static Pdfium, content: Vec<u8>) -> Result<Opened, Unopened> {
+pub(crate) fn open(pdfium: &'static Pdfium, content: &'static [u8]) -> Result<Opened, Refused> {
     // SAFETY: PDFium reads the bytes until the document is closed, and they
-    // are kept beside its handle in `Opened`: moving a Vec does not move them.
-    let raw = unsafe { pdfium.FPDF_LoadMemDocument64(&content, None) };
+    // are there for as long as the process is.
+    let raw = unsafe { pdfium.FPDF_LoadMemDocument64(content, None) };
     if raw.is_null() {
         // SAFETY: no handle is asked of.
         let error = unsafe { pdfium.FPDF_GetLastError() };
         let why = format!("PDFium did not open the document: error {error}");
         return Err(if error == FPDF_ERR_PASSWORD {
-            Unopened::Encrypted(PdfEncrypted(why))
+            Refused::Encrypted(PdfEncrypted(why))
         } else {
-            Unopened::Unreadable(PdfUnreadable(why))
+            Refused::Unreadable(PdfUnreadable(why))
         });
     }
     let mut document = Opened {
@@ -103,12 +101,11 @@ pub(crate) fn open(pdfium: &'static Pdfium, content: Vec<u8>) -> Result<Opened, 
         form: null_mut(),
         pages: 0,
         _form_info: None,
-        _content: content,
     };
     // SAFETY: the document is open.
     let pages = unsafe { pdfium.FPDF_GetPageCount(raw) };
     if pages < 1 {
-        return Err(Unopened::Unreadable(PdfUnreadable(
+        return Err(Refused::Unreadable(PdfUnreadable(
             "the document has no page".to_owned(),
         )));
     }
@@ -125,7 +122,7 @@ pub(crate) fn open(pdfium: &'static Pdfium, content: Vec<u8>) -> Result<Opened, 
         // as the form is.
         let form = unsafe { pdfium.FPDFDOC_InitFormFillEnvironment(raw, &mut *info) };
         if form.is_null() {
-            return Err(Unopened::Unreadable(PdfUnreadable(
+            return Err(Refused::Unreadable(PdfUnreadable(
                 "PDFium did not start the document's form".to_owned(),
             )));
         }
@@ -418,61 +415,61 @@ impl Annotation<'_> {
     }
 }
 
+/// The widgets of one page, in the order the page has them.
 pub(crate) fn fields(
     pdfium: &'static Pdfium,
     document: &Opened,
+    index: c_int,
 ) -> Result<Vec<FormField>, PdfUnreadable> {
     let form = document.form;
     if form.is_null() {
         return Ok(Vec::new());
     }
     let mut fields = Vec::new();
-    for index in 0..document.pages {
-        let page = page(document, index)?;
-        // SAFETY: the page is loaded.
-        let count = unsafe { pdfium.FPDFPage_GetAnnotCount(page.raw) };
-        for at in 0..count {
-            // SAFETY: the page is loaded, and `at` is one of its annotations.
-            let raw = unsafe { pdfium.FPDFPage_GetAnnot(page.raw, at) };
-            if raw.is_null() {
-                return unreadable(format!(
-                    "PDFium did not open annotation {at} of page {}",
-                    index + 1
-                ));
-            }
-            let annotation = Annotation {
-                pdfium,
-                raw,
-                _page: &page,
-            };
-            // SAFETY: the annotation is open.
-            if unsafe { pdfium.FPDFAnnot_GetSubtype(annotation.raw) } != FPDF_ANNOT_WIDGET {
-                continue;
-            }
-            let mut rectangle = FS_RECTF {
-                left: 0.0,
-                top: 0.0,
-                right: 0.0,
-                bottom: 0.0,
-            };
-            // SAFETY: the annotation is open, and the place written is this
-            // function's.
-            answered(
-                unsafe { pdfium.FPDFAnnot_GetRect(annotation.raw, &mut rectangle) },
-                "a widget's rectangle",
-            )?;
-            let (left, bottom) = (f64::from(rectangle.left), f64::from(rectangle.bottom));
-            let (right, top) = (f64::from(rectangle.right), f64::from(rectangle.top));
-            fields.push(FormField {
-                name: annotation.field_text(form, FieldText::Name),
-                value: annotation.field_text(form, FieldText::Value),
-                page: u64::try_from(index + 1).expect("a page's number is a count"),
-                x: if right < left { right } else { left },
-                y: if top < bottom { top } else { bottom },
-                width: (right - left).abs(),
-                height: (top - bottom).abs(),
-            });
+    let page = page(document, index)?;
+    // SAFETY: the page is loaded.
+    let count = unsafe { pdfium.FPDFPage_GetAnnotCount(page.raw) };
+    for at in 0..count {
+        // SAFETY: the page is loaded, and `at` is one of its annotations.
+        let raw = unsafe { pdfium.FPDFPage_GetAnnot(page.raw, at) };
+        if raw.is_null() {
+            return unreadable(format!(
+                "PDFium did not open annotation {at} of page {}",
+                index + 1
+            ));
         }
+        let annotation = Annotation {
+            pdfium,
+            raw,
+            _page: &page,
+        };
+        // SAFETY: the annotation is open.
+        if unsafe { pdfium.FPDFAnnot_GetSubtype(annotation.raw) } != FPDF_ANNOT_WIDGET {
+            continue;
+        }
+        let mut rectangle = FS_RECTF {
+            left: 0.0,
+            top: 0.0,
+            right: 0.0,
+            bottom: 0.0,
+        };
+        // SAFETY: the annotation is open, and the place written is this
+        // function's.
+        answered(
+            unsafe { pdfium.FPDFAnnot_GetRect(annotation.raw, &mut rectangle) },
+            "a widget's rectangle",
+        )?;
+        let (left, bottom) = (f64::from(rectangle.left), f64::from(rectangle.bottom));
+        let (right, top) = (f64::from(rectangle.right), f64::from(rectangle.top));
+        fields.push(FormField {
+            name: annotation.field_text(form, FieldText::Name),
+            value: annotation.field_text(form, FieldText::Value),
+            page: u64::try_from(index + 1).expect("a page's number is a count"),
+            x: if right < left { right } else { left },
+            y: if top < bottom { top } else { bottom },
+            width: (right - left).abs(),
+            height: (top - bottom).abs(),
+        });
     }
     Ok(fields)
 }

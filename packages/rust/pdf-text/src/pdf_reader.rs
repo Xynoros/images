@@ -46,11 +46,32 @@ pub struct PdfEncrypted(pub String);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PdfUnreadable(pub String);
 
+/// The reader itself failed, and said this. It says nothing of the document:
+/// a reader also fails for want of memory, or of time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReaderFailed(pub String);
+
+impl fmt::Display for ReaderFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ReaderFailed {}
+
 /// Why a reader did not open a document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unopened {
     Encrypted(PdfEncrypted),
     Unreadable(PdfUnreadable),
+    Failed(ReaderFailed),
+}
+
+/// Why a part of an opened document was not handed over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unread {
+    Unreadable(PdfUnreadable),
+    Failed(ReaderFailed),
 }
 
 /// One word drawn on a page, as the reader finds it. Where a word ends is the
@@ -166,7 +187,8 @@ impl Pixels {
 ///
 /// A document that opened may still have a page its reader cannot read.
 /// Whatever is asked of such a page is `PdfUnreadable`, as bytes that do not
-/// open are.
+/// open are. A reader that fails at what it is asked is `ReaderFailed`, and
+/// nothing is known of the page.
 ///
 /// A document is let go of when it is dropped, whatever came of reading it:
 /// once read, once declined, and when a derivation is dropped half done. So
@@ -176,21 +198,21 @@ pub trait PdfDocument: Send + Sync {
 
     /// The words drawn on a page, in the order they are read. None for a page
     /// that draws no text.
-    fn runs(&self, page: u64) -> impl Future<Output = Result<Vec<Run>, PdfUnreadable>> + Send;
+    fn runs(&self, page: u64) -> impl Future<Output = Result<Vec<Run>, Unread>> + Send;
 
     /// Every widget of the document's form, in the order of the pages. None
     /// for a document with no form.
     ///
     /// A field with no value is handed over with an empty one: which fields
     /// count is not the reader's to say.
-    fn form_fields(&self) -> impl Future<Output = Result<Vec<FormField>, PdfUnreadable>> + Send;
+    fn form_fields(&self) -> impl Future<Output = Result<Vec<FormField>, Unread>> + Send;
 
     /// The images a page paints, in the order it paints them. Nothing is
     /// decoded, so a caller can refuse one by its size first.
     fn placed_images(
         &self,
         page: u64,
-    ) -> impl Future<Output = Result<Vec<PlacedImage>, PdfUnreadable>> + Send;
+    ) -> impl Future<Output = Result<Vec<PlacedImage>, Unread>> + Send;
 
     /// One of a page's images as pixels. `None` for an image of a kind the
     /// reader does not decode.
@@ -198,7 +220,7 @@ pub trait PdfDocument: Send + Sync {
         &self,
         page: u64,
         image: &PlacedImage,
-    ) -> impl Future<Output = Result<Option<Pixels>, PdfUnreadable>> + Send;
+    ) -> impl Future<Output = Result<Option<Pixels>, Unread>> + Send;
 }
 
 /// What reads PDFs. Every reader has these members and no others.
@@ -213,8 +235,9 @@ pub trait PdfReader: Send + Sync {
     /// before is then no longer taken.
     fn stamp(&self) -> &str;
 
-    /// Open a document: `Encrypted` for one that asks for a password, and
-    /// `Unreadable` for bytes that are no PDF.
+    /// Open a document: `Encrypted` for one that asks for a password,
+    /// `Unreadable` for bytes that are no PDF, and `Failed` where the reader
+    /// did not come to say.
     fn open(
         &self,
         content: Vec<u8>,

@@ -81,6 +81,8 @@ COPY packages/rust/pdf-text/Cargo.toml packages/rust/pdf-text/
 COPY packages/rust/pdf-text/src packages/rust/pdf-text/src
 COPY packages/rust/pdfium/Cargo.toml packages/rust/pdfium/
 COPY packages/rust/pdfium/src packages/rust/pdfium/src
+COPY packages/rust/pdfium-reader/Cargo.toml packages/rust/pdfium-reader/
+COPY packages/rust/pdfium-reader/src packages/rust/pdfium-reader/src
 COPY packages/rust/service/Cargo.toml packages/rust/service/
 COPY packages/rust/service/src packages/rust/service/src
 COPY packages/rust/service-account/Cargo.toml packages/rust/service-account/
