@@ -220,9 +220,6 @@ async fn serve(started: Started) -> Result<(), String> {
     });
     xynolog_logging::info("Following the record", json!({}));
 
-    let health = smelter.health(kb.clone(), SmelterHealthIndex { stamp, made_anew });
-    let serving = serve_health(document.port, health)?;
-
     telemetry::sample(
         "xynolog.vector.index.size",
         "Points the vector index holds, of resources and of annotations together",
@@ -232,10 +229,17 @@ async fn serve(started: Started) -> Result<(), String> {
         },
     );
 
-    stopping.cancelled().await;
-    shutting_down();
-    serving.close().await;
+    let health = smelter.health(kb.clone(), SmelterHealthIndex { stamp, made_anew });
+    let served = match serve_health(document.port, health) {
+        Ok(serving) => {
+            stopping.cancelled().await;
+            shutting_down();
+            serving.close().await;
+            Ok(())
+        }
+        Err(refusal) => Err(refusal),
+    };
     smelter.close().await;
     following.close().await;
-    Ok(())
+    served
 }
