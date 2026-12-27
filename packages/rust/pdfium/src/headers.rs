@@ -47,9 +47,7 @@ mod tests {
     /// Every `#define` with a value in the headers shipped with the PDFium
     /// this process is linked against, by name: each value it is given.
     fn defines() -> BTreeMap<String, Vec<String>> {
-        let include = version::root()
-            .expect("the PDFium this process is linked against was unpacked whole")
-            .join("include");
+        let include = version::root_of_the_linked().join("include");
         let mut defined: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let headers = std::fs::read_dir(&include)
             .unwrap_or_else(|error| panic!("{} reads: {error}", include.display()));

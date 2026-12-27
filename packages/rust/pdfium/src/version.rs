@@ -58,6 +58,14 @@ pub(crate) fn root() -> Result<PathBuf, String> {
         })
 }
 
+/// `root`, for a test. The linker leaves out a library that nothing of a binary
+/// calls, and the tests' calls nothing of PDFium but what this does.
+#[cfg(test)]
+pub(crate) fn root_of_the_linked() -> PathBuf {
+    pdfium_render::prelude::Pdfium::bind_to_statically_linked_library().expect("PDFium is bound");
+    root().expect("the library's archive was unpacked whole")
+}
+
 /// The version an archive's `VERSION` names, as `MAJOR.MINOR.BUILD.PATCH`.
 /// Anything else in it fails, saying what.
 fn version(text: &str) -> Result<String, String> {
@@ -112,7 +120,7 @@ mod tests {
 
     #[test]
     fn the_root_is_where_the_linked_library_s_archive_was_unpacked_and_has_its_version() {
-        let root = root().expect("the library's archive was unpacked whole");
+        let root = root_of_the_linked();
         assert!(
             root.join("lib").join(LIBRARY).is_file(),
             "{}",
