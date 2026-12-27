@@ -12,6 +12,11 @@
 //!   settled once the job has ended and its end is announced, and redelivered
 //!   after the acknowledgement window when the dispatcher that held it stops.
 //!
+//! There is one dispatcher to a knowledge base, so what it has read and written
+//! is all there is to know of the jobs. It keeps what their turns go by
+//! (`xynolog_dispatcher_handlers::turns`), from every record it reads or
+//! writes, and reads them all before it takes its first claim.
+//!
 //! The layout — stream, subjects, consumer, bucket — is protocol/specs/src/jobs/storage.json's,
 //! as the SDK states it (`xynolog::job_storage`).
 
@@ -40,14 +45,13 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 use xynolog::job_filter::job_matches_filter;
 use xynolog::job_storage::{JOBS_BUCKET, JOBS_CONSUMER, JOBS_STREAM, JOBS_SUBJECT_ROOT};
+use xynolog::service_tables::jobs_storage;
 use xynolog::service_texts::dispatcher_messages_errors_presumed_dead;
 use xynolog::types::{
-    FailureClass, Job, JobAnnouncement, JobCancelled, JobFilter, JobId, JobMetadata, JobParams,
-    JobPending, JobQueuedEvent, JobRecord, JobRunning, JobStoredProgress, JobStoredResult, JobType,
-    UserId,
+    FailureClass, Job, JobAnnouncement, JobCancelled, JobFilter, JobId, JobPending, JobQueuedEvent,
+    JobRecord, JobRunning, JobStoredProgress, JobStoredResult, JobType, UserId,
 };
 use xynolog_core::nats::{self, Voice};
-use xynolog_dispatcher_handlers::admission::wake_up;
 use xynolog_dispatcher_handlers::clock::{now, since};
 use xynolog_dispatcher_handlers::queue::{
     Announcement, CancelRequest, Checkpoint, Claim, FailOutcome, JobQueue, Notice, QueueError,
@@ -55,6 +59,7 @@ use xynolog_dispatcher_handlers::queue::{
 };
 use xynolog_dispatcher_handlers::record::{as_answered, is_kept, metadata_of};
 use xynolog_dispatcher_handlers::transitions::{self, Change, Transition};
+use xynolog_dispatcher_handlers::turns::Turns;
 
 /// Past this many revision conflicts on one transition, something is wrong.
 const MAX_CAS_ATTEMPTS: usize = 20;
@@ -177,23 +182,6 @@ fn subject(job_type: JobType) -> String {
     format!("{JOBS_SUBJECT_ROOT}.{}", job_type.as_str())
 }
 
-/// What workers are woken for a job with, which is what a claim is matched
-/// against; nothing for a job whose parameters are not its type's. That one
-/// is reported and passed over, as a record that does not decode is: no
-/// worker is ever woken for it or given it.
-fn queued(metadata: &JobMetadata, params: &JobParams) -> Option<JobQueuedEvent> {
-    match wake_up(metadata, params) {
-        Ok(queued) => Some(queued),
-        Err(error) => {
-            xynolog_logging::error(
-                "A job whose parameters are not its type's",
-                json!({ "component": "job-queue", "jobId": metadata.id, "error": error.to_string() }),
-            );
-            None
-        }
-    }
-}
-
 /// Whether a claim naming `accepts` takes the job workers are woken for so.
 fn taken_by(accepts: &[JobFilter], queued: &JobQueuedEvent) -> bool {
     accepts
@@ -211,21 +199,11 @@ fn settled_by(job: &Job) -> Option<AckKind> {
     }
 }
 
-/// A delivery this dispatcher holds: the lease, and, of a job that was
-/// pending when it was delivered, what workers are woken for it with, so a
-/// claim can walk them without a read.
-struct Held {
-    message: jetstream::Message,
-    queued: Option<JobQueuedEvent>,
-}
-
-impl Held {
-    /// Its place among the deliveries made to the dispatcher, the first first.
-    fn received(&self) -> u64 {
-        self.message
-            .info()
-            .expect("a consumer's delivery says which of them it is")
-            .consumer_sequence
+/// The id of the job a claim is offered.
+fn offered(queued: &JobQueuedEvent) -> &JobId {
+    match queued {
+        JobQueuedEvent::MarkJobQueuedEvent(mark) => &mark.job_id,
+        JobQueuedEvent::YieldJobQueuedEvent(yielding) => &yielding.job_id,
     }
 }
 
@@ -233,7 +211,9 @@ struct Inner {
     client: async_nats::Client,
     context: jetstream::Context,
     kv: kv::Store,
-    held: Mutex<HashMap<String, Held>>,
+    /// The lease of each job whose delivery this dispatcher holds.
+    held: Mutex<HashMap<String, jetstream::Message>>,
+    turns: Mutex<Turns>,
     reports: Mutex<Reports>,
     announcing: Mutex<Announcing>,
     /// Told when a job gets its turn to be announced.
@@ -261,7 +241,8 @@ impl Drop for JetStreamQueue {
 
 impl JetStreamQueue {
     /// Connect to the broker, make the stream, consumer and bucket if they are
-    /// missing, and start taking deliveries and running the clocks. How each
+    /// missing and the consumer as it is to be if it is not, read every job,
+    /// and start taking deliveries and running the clocks. How each
     /// job stands is told on `announcements`, one at a time, each once the one
     /// before is answered; and each pending job delivered, and each job the
     /// sweep concludes, on `notices`.
@@ -304,20 +285,21 @@ impl JetStreamQueue {
             })
             .await
             .map_err(|e| failed("opening the job stream", e))?;
+        let storage = jobs_storage().expect("the SDK holds the table of the queue's layout");
+        // Makes it, or makes the one there is this.
         let consumer = stream
-            .get_or_create_consumer(
-                JOBS_CONSUMER,
-                pull::Config {
-                    durable_name: Some(JOBS_CONSUMER.to_owned()),
-                    ack_policy: jetstream::consumer::AckPolicy::Explicit,
-                    deliver_policy: jetstream::consumer::DeliverPolicy::All,
-                    ack_wait: settings.ack_wait,
-                    // One retry authority: the retry rule decides; the stream
-                    // never gives up a message on its own count.
-                    max_deliver: -1,
-                    ..Default::default()
-                },
-            )
+            .create_consumer(pull::Config {
+                durable_name: Some(JOBS_CONSUMER.to_owned()),
+                ack_policy: jetstream::consumer::AckPolicy::Explicit,
+                deliver_policy: jetstream::consumer::DeliverPolicy::All,
+                ack_wait: settings.ack_wait,
+                // Any number of jobs may wait, each on the lease of it.
+                max_ack_pending: storage.consumer.max_ack_pending,
+                // One retry authority: the retry rule decides; the stream
+                // never gives up a message on its own count.
+                max_deliver: -1,
+                ..Default::default()
+            })
             .await
             .map_err(|e| failed("opening the job consumer", e))?;
         let mut messages = consumer
@@ -330,6 +312,7 @@ impl JetStreamQueue {
             context,
             kv,
             held: Mutex::default(),
+            turns: Mutex::default(),
             reports: Mutex::default(),
             announcing: Mutex::default(),
             turn: Notify::new(),
@@ -338,6 +321,9 @@ impl JetStreamQueue {
             notices,
             settings,
         });
+        for id in inner.all_keys().await? {
+            inner.scan(&id).await?;
+        }
         let mut tasks = Vec::new();
         let deliveries = inner.clone();
         tasks.push(tokio::spawn(async move {
@@ -421,8 +407,12 @@ impl Inner {
         }
     }
 
-    fn held(&self) -> MutexGuard<'_, HashMap<String, Held>> {
+    fn held(&self) -> MutexGuard<'_, HashMap<String, jetstream::Message>> {
         self.held.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn turns(&self) -> MutexGuard<'_, Turns> {
+        self.turns.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn reports(&self) -> MutexGuard<'_, Reports> {
@@ -449,19 +439,47 @@ impl Inner {
 
     /// A named job's record. One that does not decode is the failure.
     async fn read(&self, id: &str) -> Result<Option<JobRecord>, QueueError> {
-        self.stored(id)
-            .await?
-            .map(|stored| decode(id, &stored.payload))
-            .transpose()
+        let Some(stored) = self.stored(id).await? else {
+            self.forget(id);
+            return Ok(None);
+        };
+        let record = decode(id, &stored.payload)?;
+        self.know(&record.job);
+        Ok(Some(record))
+    }
+
+    /// Know how a job stands, and have workers woken for each that waited for
+    /// it and does no more.
+    fn know(&self, job: &Job) {
+        for queued in self.turns().take(job) {
+            let _ = self.notices.send(Notice::Queued(queued));
+        }
+    }
+
+    /// The queue has no job under `id`.
+    fn forget(&self, id: &str) {
+        if let Ok(id) = JobId::new(id.to_owned()) {
+            self.turns().forget(&id);
+        }
+    }
+
+    /// Whether the queue has the job still: until it has been ended for as
+    /// long as jobs are kept, and after that while it is gone by.
+    fn keeps(&self, job: &Job) -> bool {
+        is_kept(job, self.settings.retention) || self.turns().is_gone_by(&metadata_of(job).id)
     }
 
     /// One record of a pass over every job. One that does not decode is
     /// reported and passed over (`scanned`).
     async fn scan(&self, id: &str) -> Result<Option<JobRecord>, QueueError> {
-        Ok(self
+        let record = self
             .stored(id)
             .await?
-            .and_then(|stored| scanned(id, &stored.payload)))
+            .and_then(|stored| scanned(id, &stored.payload));
+        if let Some(record) = &record {
+            self.know(&record.job);
+        }
+        Ok(record)
     }
 
     fn encode(record: &JobRecord) -> Bytes {
@@ -509,22 +527,20 @@ impl Inner {
         }
     }
 
-    /// Write the first record of a job. Fails if its id has one.
-    async fn admit(&self, id: &str, record: &JobRecord) -> Result<(), QueueError> {
+    /// Write the first record of a job: whether it is the first, since one its
+    /// id has already is left as it is.
+    async fn admit(&self, id: &str, record: &JobRecord) -> Result<bool, QueueError> {
         let write = Uuid::new_v4().simple().to_string();
-        let why = match self.write(id, record, None, &write).await? {
-            Written::Stored => return Ok(()),
-            Written::Overtaken => "its id has a record",
-            Written::Unanswered => {
-                if let Some(stored) = self.stored(id).await?
-                    && has_write(&stored.headers, &write)
-                {
-                    return Ok(());
-                }
-                "the broker did not answer"
-            }
-        };
-        Err(QueueError(format!("admitting job {id}: {why}")))
+        match self.write(id, record, None, &write).await? {
+            Written::Stored => Ok(true),
+            Written::Overtaken => Ok(false),
+            Written::Unanswered => match self.stored(id).await? {
+                Some(stored) => Ok(has_write(&stored.headers, &write)),
+                None => Err(QueueError(format!(
+                    "admitting job {id}: the broker did not answer"
+                ))),
+            },
+        }
     }
 
     /// Read, transform, and write only if nothing wrote in between; read again
@@ -550,6 +566,7 @@ impl Inner {
         let mut unanswered: Vec<(String, Change, T)> = Vec::new();
         for _ in 0..MAX_CAS_ATTEMPTS {
             let Some(stored) = self.stored(id).await? else {
+                self.forget(id);
                 return Ok(missing);
             };
             if let Some(own) = unanswered
@@ -561,6 +578,7 @@ impl Inner {
                 return Ok(answer);
             }
             let record = decode(id, &stored.payload)?;
+            self.know(&record.job);
             let revision = metadata_of(&record.job).revision;
             let (change, answer) = transitions::written_over(record, &mut transform);
             let Some(change) = change else {
@@ -592,6 +610,7 @@ impl Inner {
     /// What follows a write of a job's record: everyone is told, but of a
     /// checkpoint, and the progress of a job that runs no more is not written.
     fn wrote(&self, id: &str, change: &Change) {
+        self.know(&change.record.job);
         if !matches!(change.record.job, Job::JobRunning(_)) {
             self.reports().stopped(id);
         }
@@ -623,7 +642,7 @@ impl Inner {
             }
         };
         // What is said of one the queue keeps no longer is retention's to say.
-        if !is_kept(&job, self.settings.retention) {
+        if !self.keeps(&job) {
             return;
         }
         let revision = metadata_of(&job).revision;
@@ -679,8 +698,8 @@ impl Inner {
     }
 
     /// A delivery: held, and announced unless this dispatcher has announced
-    /// the job as it stands. Workers are woken for a pending one, and one
-    /// whose job has ended is held until its end is announced. One the queue
+    /// the job as it stands. Workers are woken for a pending one that waits for
+    /// no text, and one whose job has ended is held until its end is announced. One the queue
     /// has no record of is terminated.
     async fn on_delivery(&self, message: jetstream::Message) {
         let id = serde_json::from_slice::<serde_json::Value>(&message.payload)
@@ -704,15 +723,8 @@ impl Inner {
             let _ = message.ack_with(AckKind::Term).await;
             return;
         };
-        let queued = match &job {
-            Job::JobPending(job) => queued(&job.metadata, &job.params),
-            _ => None,
-        };
-        let held = Held {
-            message,
-            queued: queued.clone(),
-        };
-        self.held().insert(id.clone(), held);
+        self.held().insert(id.clone(), message);
+        let queued = self.turns().offered(&metadata_of(&job).id).cloned();
         if let Some(queued) = queued {
             let _ = self.notices.send(Notice::Queued(queued));
         }
@@ -724,7 +736,7 @@ impl Inner {
     async fn settle(&self, id: &str, how: AckKind) {
         let held = self.held().remove(id);
         if let Some(held) = held {
-            let _ = held.message.ack_with(how).await;
+            let _ = held.ack_with(how).await;
         }
     }
 
@@ -751,27 +763,25 @@ impl Inner {
                 self.settle(&id, how).await;
                 continue;
             }
-            let message = self.held().get(&id).map(|held| held.message.clone());
+            let message = self.held().get(&id).cloned();
             if let Some(message) = message {
                 let _ = message.ack_with(AckKind::Progress).await;
             }
         }
     }
 
-    /// The tick: wake workers again for the pending jobs this dispatcher holds,
-    /// then sweep for running jobs whose worker went silent.
+    /// The tick: wake workers again, for one job of each kind that waits, then
+    /// sweep for running jobs whose worker went silent.
     async fn tick(&self) -> Result<(), QueueError> {
-        let held: Vec<(String, JobQueuedEvent)> = self
-            .held()
-            .iter()
-            .filter_map(|(id, held)| Some((id.clone(), held.queued.clone()?)))
+        self.connected()?;
+        let waiting: Vec<JobQueuedEvent> = self
+            .turns()
+            .first_of_each_kind()
+            .into_iter()
+            .cloned()
             .collect();
-        for (id, queued) in held {
-            if let Some(record) = self.scan(&id).await?
-                && matches!(record.job, Job::JobPending(_))
-            {
-                let _ = self.notices.send(Notice::Queued(queued));
-            }
+        for queued in waiting {
+            let _ = self.notices.send(Notice::Queued(queued));
         }
         self.recover_stale_running_jobs().await
     }
@@ -807,7 +817,8 @@ impl Inner {
         Ok(())
     }
 
-    /// Retention: let go of every record that has `expired`. That is announced,
+    /// Retention: let go of every record that has `expired`, but for a job that
+    /// is gone by still. That is announced,
     /// and the record then deleted, leaving no marker on the bucket (a purge
     /// of the bucket's own stream, by subject). The pass ends at the first
     /// announcement that is not taken, and what is left is the next one's.
@@ -825,12 +836,16 @@ impl Inner {
             };
             let written = Timestamp::from_nanosecond(stored.time.unix_timestamp_nanos())
                 .map_err(|e| failed("reading when a job was last written", e))?;
-            if !expired(&id, &stored.payload, written, retention) {
+            // What is stored under no job's id is no job anybody was told of.
+            let job_id = JobId::new(id.clone()).ok();
+            let is_gone_by = |id: &JobId| self.turns().is_gone_by(id);
+            if !expired(&id, &stored.payload, written, retention)
+                || job_id.as_ref().is_some_and(is_gone_by)
+            {
                 continue;
             }
             let _saying = self.saying.lock().await;
-            // What is stored under no job's id is no job anybody was told of.
-            if let Ok(job_id) = JobId::new(id.clone())
+            if let Some(job_id) = job_id
                 && !self.tell(JobAnnouncement::new(job_id)).await
             {
                 break;
@@ -841,6 +856,7 @@ impl Inner {
                 .await
                 .map_err(|e| failed("deleting an expired job", e))?;
             self.announcing().forget(&id);
+            self.forget(&id);
             self.settle(&id, AckKind::Term).await;
             deleted += 1;
         }
@@ -864,7 +880,7 @@ impl Inner {
         let held = self.held().remove(id);
         match held {
             Some(held) => {
-                let _ = held.message.ack_with(AckKind::Nak(None)).await;
+                let _ = held.ack_with(AckKind::Nak(None)).await;
             }
             None => {
                 if let Some(record) = self.read(id).await? {
@@ -926,7 +942,7 @@ impl Inner {
 }
 
 impl JobQueue for JetStreamQueue {
-    async fn create_job(&self, job: JobPending) -> Result<(), QueueError> {
+    async fn create_job(&self, job: JobPending) -> Result<bool, QueueError> {
         self.inner.connected()?;
         let id = job.metadata.id.clone();
         let job_type = job.metadata.r#type;
@@ -934,53 +950,36 @@ impl JobQueue for JetStreamQueue {
             job: Job::JobPending(job),
             last_progress_at: now(),
         };
-        self.inner.admit(id.as_str(), &admitted).await?;
+        if !self.inner.admit(id.as_str(), &admitted).await? {
+            return Ok(false);
+        }
+        self.inner.know(&admitted.job);
         self.inner
             .changed(id.as_str(), metadata_of(&admitted.job).revision);
-        self.inner.publish(job_type, id.as_str()).await
+        self.inner.publish(job_type, id.as_str()).await?;
+        Ok(true)
     }
 
     async fn get_job(&self, id: &JobId) -> Result<Option<Job>, QueueError> {
         let record = self.inner.read(id.as_str()).await?;
         Ok(record
             .map(|record| record.job)
-            .filter(|job| is_kept(job, self.inner.settings.retention)))
+            .filter(|job| self.inner.keeps(job)))
     }
 
     async fn claim_next_job(&self, accepts: &[JobFilter]) -> Result<Claim, QueueError> {
-        // First come, first served, in both passes. Neither the map nor the
-        // bucket's keys are in that order, and in theirs new jobs go ahead of
-        // old ones for as long as a backlog lasts.
-        let mut held: Vec<(u64, String)> = self
+        // A broker that is away has nothing to say of what waits.
+        self.inner.connected()?;
+        let turns: Vec<JobId> = self
             .inner
-            .held()
-            .iter()
-            .filter(|(_, held)| {
-                held.queued
-                    .as_ref()
-                    .is_some_and(|queued| taken_by(accepts, queued))
-            })
-            .map(|(id, held)| (held.received(), id.clone()))
+            .turns()
+            .in_order()
+            .into_iter()
+            .filter(|queued| taken_by(accepts, queued))
+            .map(|queued| offered(queued).clone())
             .collect();
-        held.sort_unstable();
-        for (_, id) in held {
-            if let Some(job) = self.inner.claim(&id).await? {
-                return Ok(Claim::Claimed(Box::new(job)));
-            }
-        }
-        let mut waiting = Vec::new();
-        for id in self.inner.all_keys().await? {
-            if let Some(record) = self.inner.scan(&id).await?
-                && let Job::JobPending(job) = record.job
-                && queued(&job.metadata, &job.params)
-                    .is_some_and(|queued| taken_by(accepts, &queued))
-            {
-                waiting.push((job.metadata.created, id));
-            }
-        }
-        waiting.sort_unstable();
-        for (_, id) in waiting {
-            if let Some(job) = self.inner.claim(&id).await? {
+        for id in turns {
+            if let Some(job) = self.inner.claim(id.as_str()).await? {
                 return Ok(Claim::Claimed(Box::new(job)));
             }
         }
@@ -1060,7 +1059,7 @@ impl JobQueue for JetStreamQueue {
         let mut kept = Vec::new();
         for id in self.inner.all_keys().await? {
             if let Some(record) = self.inner.scan(&id).await?
-                && is_kept(&record.job, self.inner.settings.retention)
+                && self.inner.keeps(&record.job)
             {
                 kept.extend(keep(record.job));
             }

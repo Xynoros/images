@@ -3390,6 +3390,7 @@ dependencies = [
  "xynolog-observability",
  "xynolog-service",
  "xynolog-service-account",
+ "xynolog-steward",
  "xynolog-telemetry",
 ]
 
@@ -3403,7 +3404,9 @@ dependencies = [
  "tokio",
  "uuid",
  "xynolog",
+ "xynolog-core",
  "xynolog-logging",
+ "xynolog-protocol-data",
 ]
 
 [[package]]
@@ -3755,6 +3758,21 @@ dependencies = [
  "xynolog-text",
  "xynolog-vectors",
  "xynolog-vectors-drivers",
+]
+
+[[package]]
+name = "xynolog-steward"
+version = "0.0.0"
+dependencies = [
+ "futures",
+ "jiff",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "xynolog",
+ "xynolog-logging",
+ "xynolog-protocol-data",
 ]
 
 [[package]]

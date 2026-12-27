@@ -8,7 +8,7 @@ use xynolog_http_transport::transport::{HttpTransport, HttpTransportConfig};
 /// A stream at the gateway `agent` signed in at, naming `channels`, as that
 /// agent. It opens in the background, and is its maker's to close.
 pub fn naming(
-    channels: Vec<&'static str>,
+    channels: impl IntoIterator<Item = impl Into<String>>,
     agent: &Arc<AgentToken>,
     http: &reqwest::Client,
     timing: &TransportTiming,
@@ -17,7 +17,7 @@ pub fn naming(
         base_url: agent.gateway().to_owned(),
         token: agent.token(),
         refresher: Some(agent.clone()),
-        channels: channels.into_iter().map(str::to_owned).collect(),
+        channels: channels.into_iter().map(Into::into).collect(),
         http: http.clone(),
         timing: timing.clone(),
         random: None,

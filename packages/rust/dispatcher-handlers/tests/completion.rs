@@ -2,15 +2,20 @@
 //! a completion is its verb's. Its result is stored in the one shape a
 //! record keeps, whichever verb reported it; a completion whose result is
 //! another verb's is not a completion at all; and one that is well formed
-//! for another verb than the running job's leaves that job running.
+//! for another verb than the running job's, or tells of another thing than the
+//! job yields, leaves that job running.
 
 mod support;
 
 use serde_json::{Value, json};
 use xynolog::types::Job;
 
-/// A job of `job_type`, running.
-fn running(job_type: &str) -> Job {
+/// A running job: a `mark`, or a `yield` of what is named.
+fn running(held: &str) -> Job {
+    let (job_type, params) = match held {
+        "mark" => ("mark", json!({ "resourceId": "res-1" })),
+        yields => ("yield", json!({ "resourceId": "res-1", "yields": yields })),
+    };
     serde_json::from_value(json!({
         "status": "running",
         "metadata": {
@@ -22,7 +27,7 @@ fn running(job_type: &str) -> Job {
             "retryCount": 0,
             "maxRetries": 1,
         },
-        "params": { "resourceId": "res-1" },
+        "params": params,
         "startedAt": "2026-10-07T00:00:01.000Z",
         "progress": {},
     }))
@@ -59,31 +64,41 @@ fn made() -> Value {
     })
 }
 
+fn made_a_text() -> Value {
+    json!({ "anchoredText": "added", "contentChecksum": "cd34" })
+}
+
 fn declined() -> Value {
     json!({ "declined": true, "reason": "no-text-layer" })
 }
 
 #[tokio::test]
 async fn a_completion_of_the_jobs_verb_completes_it_with_its_result_as_a_record_stores_one() {
-    for (verb, result) in [
-        ("mark", counts()),
-        ("mark", declined()),
-        ("yield", made()),
-        ("yield", declined()),
+    for (held, verb, result) in [
+        ("mark", "mark", counts()),
+        ("mark", "mark", declined()),
+        ("resource", "yield", made()),
+        ("resource", "yield", declined()),
+        ("anchored-text", "yield", made_a_text()),
+        ("anchored-text", "yield", declined()),
     ] {
         assert_eq!(
-            asked(verb, completion(verb, Some(&result))).await,
+            asked(held, completion(verb, Some(&result))).await,
             [
                 "get job-1".to_owned(),
                 format!("complete job-1 with {result}")
             ],
-            "a {verb} job completed with {result}"
+            "a {held} job completed with {result}"
         );
     }
     // A completion that carries no result is stored with the empty one.
-    for verb in ["mark", "yield"] {
+    for (held, verb) in [
+        ("mark", "mark"),
+        ("resource", "yield"),
+        ("anchored-text", "yield"),
+    ] {
         assert_eq!(
-            asked(verb, completion(verb, None)).await,
+            asked(held, completion(verb, None)).await,
             ["get job-1", "complete job-1 with {}"]
         );
     }
@@ -95,9 +110,9 @@ async fn a_completion_of_another_verb_than_the_running_jobs_leaves_it_running() 
         ("mark", "yield", Some(made())),
         ("mark", "yield", Some(declined())),
         ("mark", "yield", None),
-        ("yield", "mark", Some(counts())),
-        ("yield", "mark", Some(declined())),
-        ("yield", "mark", None),
+        ("resource", "mark", Some(counts())),
+        ("resource", "mark", Some(declined())),
+        ("resource", "mark", None),
     ] {
         assert_eq!(
             asked(held, completion(completed_as, result.as_ref())).await,
@@ -107,21 +122,33 @@ async fn a_completion_of_another_verb_than_the_running_jobs_leaves_it_running() 
     }
 }
 
+#[tokio::test]
+async fn a_completion_of_another_thing_than_the_job_yields_leaves_it_running() {
+    for (held, result) in [("resource", made_a_text()), ("anchored-text", made())] {
+        assert_eq!(
+            asked(held, completion("yield", Some(&result))).await,
+            ["get job-1"],
+            "a job that yields {held}, completed with {result}"
+        );
+    }
+}
+
 /// The gateway refuses these before they are published. One that did not
 /// pass a gateway does not decode, and the queue is asked nothing.
 #[tokio::test]
 async fn a_completion_whose_result_is_another_verbs_is_no_completion() {
-    for (verb, result) in [
-        ("mark", made()),
-        ("yield", counts()),
-        ("mark", json!({ "found": 4 })),
+    for (held, verb, result) in [
+        ("mark", "mark", made()),
+        ("resource", "yield", counts()),
+        ("mark", "mark", json!({ "found": 4 })),
         (
+            "resource",
             "yield",
             json!({ "highlightsFound": 4, "highlightsCreated": 3 }),
         ),
     ] {
         assert_eq!(
-            asked(verb, completion(verb, Some(&result))).await,
+            asked(held, completion(verb, Some(&result))).await,
             [] as [&str; 0],
             "a {verb} completion with {result}"
         );

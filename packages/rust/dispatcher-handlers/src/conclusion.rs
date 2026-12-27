@@ -6,10 +6,12 @@ use xynolog::types::{
     JobRunning,
 };
 
-/// `job` is cancelled: by whom, when its record says.
+/// `job` is cancelled: by whom, when its record says, and the rule that asked
+/// for it, when one did.
 pub fn cancelled(job: &JobCancelled) -> JobConclusion {
     JobConclusion::CancelledJobConclusion(CancelledJobConclusion {
         cancelled_by: job.cancelled_by.clone(),
+        rule: job.metadata.rule,
         ..CancelledJobConclusion::new(
             job.metadata.id.clone(),
             job.metadata.r#type,

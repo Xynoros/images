@@ -29,6 +29,7 @@ The first four are the Rust SDK's crates, which live in the [SDK repository](htt
 | [xynolog-service](./service/README.md) | Not published | What a Rust service of a knowledge base does beside the Archivist: it follows the record, works in lanes, reads the catalog and the Archivist's own surface, confirms its knowledge base, and answers for its health |
 | [xynolog-service-account](./service-account/README.md) | Not published | A service's own account at its knowledge base's issuer, read from the environment by a service that proves it with a secret |
 | [xynolog-smelter-follow](./smelter-follow/README.md) | Not published | What the Smelter does as it follows the record: the events it applies, the work a start plans, and what it logs |
+| [xynolog-steward](./steward/README.md) | Not published | The Steward: it goes by the rules of what a knowledge base must have, and asks for a job where one says that something is lacking |
 | [xynolog-supervisor](./supervisor/README.md) | Not published | A program, linked by no crate: the supervisor of a service in its container, which restarts it when it dies, kills it when it hangs, gives up on it when it refuses to boot, and passes a stop on to it |
 | [xynolog-tesseract](./tesseract/README.md) | Not published | The OCR engine: the `tesseract` program, run once for each image |
 | [xynolog-text](./text/README.md) | Not published | Where a text is cut into chunks, and about how many tokens it is. It links no network crate |
