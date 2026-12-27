@@ -47,9 +47,10 @@
 
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use xynolog_bounded_program::{Asked, Limits, Program, Unanswered};
+use std::sync::Arc;
+use tokio::sync::Semaphore;
+use xynolog_bounded_program::{Asked, Input, Limits, Program};
 use xynolog_pdf_text::PAGE_READ_TIMEOUT;
 use xynolog_pdf_text::ocr_engine::{
     OcrEngine, OcrFailed, OcrLine, OcrParagraph, OcrRead, OcrWord, Rect,
@@ -116,16 +117,19 @@ pub struct TesseractEngine {
 
 impl TesseractEngine {
     /// An engine that runs the `tesseract` program at `path`, its whole path,
-    /// with its stamp measured from it.
-    pub async fn running(path: PathBuf) -> Result<TesseractEngine, OcrFailed> {
-        let program = program(path);
+    /// each time once it has one of `turns`, with its stamp measured from it.
+    pub async fn running(
+        path: PathBuf,
+        turns: Arc<Semaphore>,
+    ) -> Result<TesseractEngine, OcrFailed> {
+        let program = program(path, turns);
         let stamp = measured(&program).await?;
         Ok(TesseractEngine { program, stamp })
     }
 }
 
 /// The program at `path`, and what each run of it may use.
-fn program(path: PathBuf) -> Program {
+fn program(path: PathBuf, turns: Arc<Semaphore>) -> Program {
     Program {
         path,
         variables: Vec::new(),
@@ -134,6 +138,7 @@ fn program(path: PathBuf) -> Program {
             memory: LARGEST_MEMORY,
             output: LARGEST_TABLE,
         },
+        turns,
     }
 }
 
@@ -142,24 +147,14 @@ impl OcrEngine for TesseractEngine {
         &self.stamp
     }
 
-    async fn read(&self, images: &[Pixels]) -> Result<Vec<OcrRead>, OcrFailed> {
-        let mut reads = Vec::with_capacity(images.len());
-        for image in images {
-            // Deflating an image is work for a processor, and is done off the
-            // task's thread.
-            let image = image.clone();
-            let encoded = tokio::task::spawn_blocking(move || png(&image))
-                .await
-                .expect("deflating an image does not panic");
-            reads.push(read(&printed(&self.program, &READ, encoded).await?)?);
-        }
-        Ok(reads)
+    async fn read(&self, image: Pixels) -> Result<OcrRead, OcrFailed> {
+        // Deflating an image is work for a processor, and is done off the
+        // task's thread.
+        let encoded = tokio::task::spawn_blocking(move || png(&image))
+            .await
+            .expect("deflating an image does not panic");
+        read(&printed(&self.program, &READ, encoded).await?)
     }
-}
-
-/// How a run of the program is named in what fails.
-fn run_of(asked: &[&str]) -> String {
-    format!("`{PROGRAM} {}`", asked.join(" "))
 }
 
 /// What the program prints on its standard output, run with `asked` and with
@@ -169,46 +164,18 @@ fn run_of(asked: &[&str]) -> String {
 /// with what it said on its standard error, where it is ended for what it
 /// used, and where what it printed is no text.
 async fn printed(program: &Program, asked: &[&str], given: Vec<u8>) -> Result<String, OcrFailed> {
-    let ran = program
+    let answered = program
         .answer(Asked {
             arguments: asked,
-            input: given,
+            input: Input::Bytes(given),
             ..Asked::default()
         })
         .await;
-    let run = run_of(asked);
-    let output = ran.map_err(|unanswered| {
-        OcrFailed(match unanswered {
-            Unanswered::Failed { status, said } => {
-                let code = status
-                    .code()
-                    .map_or_else(|| status.to_string(), |code| code.to_string());
-                let said = String::from_utf8_lossy(&said);
-                format!("{run} exited with {code}: {}", said.trim())
-            }
-            Unanswered::OutOfTime => format!(
-                "{run} was not done in {} seconds, and was ended",
-                PAGE_READ_TIMEOUT.as_secs()
-            ),
-            Unanswered::TooMuchOutput => {
-                format!("{run} printed more than {LARGEST_TABLE} bytes")
-            }
-            Unanswered::NotStarted(error) if error.kind() == ErrorKind::NotFound => format!(
-                "the `{PROGRAM}` program is not installed: {} was not found",
-                program.path.display()
-            ),
-            Unanswered::NotStarted(error) => {
-                format!("the `{PROGRAM}` program did not start: {error}")
-            }
-            Unanswered::NoDirectory(error) => {
-                format!("{run} was given no directory of its own: {error}")
-            }
-            Unanswered::Lost(error) => format!("{run} was not followed to its end: {error}"),
-        })
-    })?;
+    let output = answered.map_err(|unanswered| OcrFailed(program.told(asked, &unanswered)))?;
     String::from_utf8(output).map_err(|undecoded| {
         OcrFailed(format!(
-            "{run} printed what is no text: {}",
+            "{} printed what is no text: {}",
+            program.named(asked),
             undecoded.utf8_error()
         ))
     })

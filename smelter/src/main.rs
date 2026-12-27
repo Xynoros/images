@@ -25,6 +25,7 @@ use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Semaphore;
 use xynolog::bus::Bus;
 use xynolog::identity::kb_did;
 use xynolog::service_texts::{
@@ -38,7 +39,7 @@ use xynolog_http_transport::agent::AgentToken;
 use xynolog_http_transport::service_account::{Credential, SecretCredential, ServiceToken};
 use xynolog_observability::telemetry;
 use xynolog_pdf_text::extraction::PdfExtractor;
-use xynolog_pdfium::PdfiumReader;
+use xynolog_pdfium_reader::PdfiumReader;
 use xynolog_service::archivist::Archivist;
 use xynolog_service::connect::connected;
 use xynolog_service::follower::Cursors;
@@ -61,6 +62,9 @@ use xynolog_vectors_drivers::factory::{
 // jemalloc, whose count of what is in use the heap gauge reads.
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
+/// Where the image has the program that opens a PDF.
+const PDFIUM: &str = "/usr/local/bin/xynolog-pdfium";
 
 /// Where the image has the OCR engine's program.
 const TESSERACT: &str = "/usr/bin/tesseract";
@@ -190,10 +194,19 @@ async fn serve(started: Started) -> Result<(), String> {
     let timing = TransportTiming::default();
     let client_timing = ClientTiming::default();
 
-    // The anchored text's stamp is read from what is installed: a Smelter with no PDFium or no OCR engine to ask
-    // says so here, before it follows anything.
-    let reader = PdfiumReader::new().map_err(|e| e.to_string())?;
-    let engine = TesseractEngine::running(PathBuf::from(TESSERACT));
+    let pdfs_at_once = usize::try_from(document.pdfs_at_once).map_err(|_| {
+        format!(
+            "pdfsAtOnce is {}, more than this machine counts",
+            document.pdfs_at_once
+        )
+    })?;
+    let turns = Arc::new(Semaphore::new(pdfs_at_once));
+
+    // The anchored text's stamp is read from what is installed: a Smelter with no PDF reader or no OCR engine to
+    // ask says so here, before it follows anything.
+    let reader = PdfiumReader::running(PathBuf::from(PDFIUM), turns.clone());
+    let reader = reader.await.map_err(|e| e.to_string())?;
+    let engine = TesseractEngine::running(PathBuf::from(TESSERACT), turns);
     let engine = engine.await.map_err(|e| e.to_string())?;
     let extractor = PdfExtractor::new(reader, engine);
     let anchored_stamp = anchored::stamp_of(&extractor);
@@ -277,12 +290,7 @@ async fn serve(started: Started) -> Result<(), String> {
         timing: client_timing,
         cursors,
         chunking: started.chunking,
-        pdfs_at_once: usize::try_from(document.pdfs_at_once).map_err(|_| {
-            format!(
-                "pdfsAtOnce is {}, more than this machine counts",
-                document.pdfs_at_once
-            )
-        })?,
+        pdfs_at_once,
     });
     xynolog_logging::info("Following the record", json!({}));
 

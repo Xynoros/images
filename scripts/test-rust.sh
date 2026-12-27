@@ -39,8 +39,10 @@
 # packages/rust/pdfium/fetch.sh as the Smelter's image build fetches it, with
 # its library where musl's loader looks. They are built as
 # the Smelter's image builds them, dynamic against musl, so PDFium is linked
-# when the binary is (pdfium-render's PDFIUM_DYNAMIC_LIB_PATH), into a target
-# of their own beside the first. The supervisor is tested there too: its
+# when the program that reads PDFs is (pdfium-render's
+# PDFIUM_DYNAMIC_LIB_PATH), into a target of their own beside the first. That
+# program is put where the image has it, /usr/local/bin/xynolog-pdfium, before
+# the tests that run it from there. The supervisor is tested there too: its
 # tests run it beside shared/supervise.sh, whose `sh` and `wget` are
 # busybox's there, as they are in the images, and as root, which
 # `/xynolog-state` needs. The first container lints the crates of the
@@ -156,6 +158,8 @@ alpine() {
       cd /tmp/images/packages/rust
       picked=""
       for crate in "$@"; do picked="$picked -p $crate"; done
+      cargo build $picked --locked
+      cp /target/debug/xynolog-pdfium /usr/local/bin/xynolog-pdfium
       status=0
       cargo test $picked --locked --no-fail-fast || status=1
       sh /tmp/images/packages/rust/pdfium/check-pdfium-api.sh || status=1

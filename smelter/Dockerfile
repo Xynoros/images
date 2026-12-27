@@ -1,6 +1,7 @@
-# The smelter image: the Smelter's binary, built here from the repository,
-# with PDFium, the library it reads a PDF with, and the `tesseract` program it
-# reads a scanned page with, beside it; and nothing of its source: no .rs, no
+# The smelter image: the Smelter's binary and the program it reads a PDF with,
+# both built here from the repository, with PDFium, the library that program
+# links, and the `tesseract` program it reads a scanned page with, beside them;
+# and nothing of their source: no .rs, no
 # Cargo files, no target/, no toolchain, no protocol/specs/ (the spec is
 # compiled into the binary), and no Node. Nothing is built, installed or
 # fetched when the container starts: the entrypoint execs the binary.
@@ -82,6 +83,8 @@ COPY packages/rust/pdf-text/Cargo.toml packages/rust/pdf-text/
 COPY packages/rust/pdf-text/src packages/rust/pdf-text/src
 COPY packages/rust/pdfium/Cargo.toml packages/rust/pdfium/
 COPY packages/rust/pdfium/src packages/rust/pdfium/src
+COPY packages/rust/pdfium-reader/Cargo.toml packages/rust/pdfium-reader/
+COPY packages/rust/pdfium-reader/src packages/rust/pdfium-reader/src
 COPY packages/rust/service/Cargo.toml packages/rust/service/
 COPY packages/rust/service/src packages/rust/service/src
 COPY packages/rust/service-account/Cargo.toml packages/rust/service-account/
@@ -128,20 +131,21 @@ RUN cargo auditable build --release --locked -p xynolog-supervisor && \
 # PDFium, as packages/rust/pdfium/pdfium.json pins it for the architecture the
 # image is built for: fetched, held to its sha256 and unpacked whole at
 # /opt/pdfium by packages/rust/pdfium/fetch.sh, which the Rust workspace's tests
-# fetch it with too. The builder links the binary against it, and the image
+# fetch it with too. The builder links the PDF program against it, and the image
 # ships it.
 FROM chef AS pdfium
 COPY packages/rust/pdfium/pdfium.json packages/rust/pdfium/fetch.sh /pdfium/
 RUN sh /pdfium/fetch.sh /tmp /opt/pdfium
 
-# The Smelter's own builder (lint:rust-images), which builds its binary alone:
-# the binary loads PDFium, a shared library, so it is linked against musl
-# dynamically, where the other images' binaries are static. The dependencies
-# compile first, from the recipe, and the binary after, from the source, both
+# The Smelter's own builder (lint:rust-images), which builds its binary and the
+# program it runs to read a PDF (packages/rust/pdfium). That program loads
+# PDFium, a shared library, so the two are linked against musl dynamically,
+# where the other images' binaries are static. The dependencies compile
+# first, from the recipe, and the binaries after, from the source, both
 # with crt-static off, so what the first compiled is what the second links;
 # pdfium-render's PDFIUM_DYNAMIC_LIB_PATH is where the link finds PDFium. The
 # registry and target/ stay in the layers, which is what a build cache keeps;
-# the last step removes target/ once the binary is out of it.
+# the last step removes target/ once the binaries are out of it.
 FROM chef AS builder
 ARG SDK_ARTIFACT_BUNDLE
 COPY .local/sdk-artifacts/${SDK_ARTIFACT_BUNDLE}/cargo-local /sdk/cargo-local
@@ -155,10 +159,10 @@ ENV RUSTFLAGS="-C target-feature=-crt-static" \
 # and leaves its manifest, which names no version, at cargo's 0.0.0, so the
 # skeleton's lockfile is never current. The build below is --locked against
 # the repository's Cargo.lock.
-RUN cargo chef cook --release -p xynolog-smelter --recipe-path /recipe.json
+RUN cargo chef cook --release -p xynolog-smelter -p xynolog-pdfium --recipe-path /recipe.json
 COPY --from=planner /build /build
-RUN cargo auditable build --release --locked -p xynolog-smelter && \
-    cp target/release/xynolog-smelter / && \
+RUN cargo auditable build --release --locked -p xynolog-smelter -p xynolog-pdfium && \
+    cp target/release/xynolog-smelter target/release/xynolog-pdfium / && \
     rm -rf target
 
 FROM ${RUNTIME_SMELTER_IMAGE}
@@ -176,6 +180,7 @@ RUN addgroup --system --gid 1001 xynolog && \
 COPY --from=pdfium /opt/pdfium /opt/pdfium
 RUN ln -s /opt/pdfium/lib/libpdfium.so /usr/lib/libpdfium.so
 COPY --from=builder /xynolog-smelter /usr/local/bin/xynolog-smelter
+COPY --from=builder /xynolog-pdfium /usr/local/bin/xynolog-pdfium
 COPY LICENSE smelter/NOTICE /home/xynolog/
 COPY --from=supervisor /xynolog-supervisor /usr/local/bin/supervise
 COPY shared/boot.sh /usr/local/bin/boot.sh

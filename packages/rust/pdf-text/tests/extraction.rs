@@ -25,7 +25,8 @@ use xynolog_pdf_text::ocr_engine::{
     OcrEngine, OcrFailed, OcrLine, OcrParagraph, OcrRead, OcrWord, Rect,
 };
 use xynolog_pdf_text::pdf_reader::{
-    FormField, Matrix, PdfEncrypted, PdfReader, PdfUnreadable, Pixels, Run, Unopened,
+    FormField, Matrix, PdfEncrypted, PdfReader, PdfUnreadable, Pixels, ReaderFailed, Run, Unopened,
+    Unread,
 };
 use xynolog_pdf_text::scripted::{
     ScriptedDocument, ScriptedImage, ScriptedOcrEngine, ScriptedOpened, ScriptedPage,
@@ -135,12 +136,19 @@ fn painting(images: Vec<ScriptedImage>) -> ScriptedPage {
     }
 }
 
-/// A page its reader cannot read.
-fn unreadable() -> ScriptedPage {
+/// A page nothing is handed over of, for this.
+fn unread(unread: Unread) -> ScriptedPage {
     ScriptedPage {
-        unreadable: true,
+        unread: Some(unread),
         ..ScriptedPage::default()
     }
+}
+
+/// A page its reader cannot read.
+fn unreadable() -> ScriptedPage {
+    unread(Unread::Unreadable(PdfUnreadable(
+        "the page does not parse".to_owned(),
+    )))
 }
 
 /// A page that draws these lines from its top left, 20 points apart.
@@ -332,7 +340,7 @@ impl Derived {
         self.extractor.reader().decoded()
     }
 
-    fn asked(&self) -> Vec<Vec<Pixels>> {
+    fn asked(&self) -> Vec<Pixels> {
         self.extractor.engine().asked()
     }
 }
@@ -449,7 +457,7 @@ async fn a_document_whose_pages_all_have_text_has_none_of_its_images_decoded_and
     let pictured = ScriptedPage {
         runs: line("a page with a picture", 72.0, 720.0),
         images: vec![scan(1)],
-        unreadable: false,
+        unread: None,
     };
     let derived = derive(
         Ok(document(vec![pictured])),
@@ -516,7 +524,7 @@ async fn a_scan_the_engine_reads_nothing_from_is_declined_and_the_engine_was_han
     let derived = derive(Ok(scanned(vec![scan(1)])), &[]).await;
     assert_eq!(derived.outcome, no_text_layer());
     assert_eq!(derived.decoded(), [(1, 0)]);
-    assert_eq!(derived.asked(), [vec![pixels(1)]]);
+    assert_eq!(derived.asked(), [pixels(1)]);
 }
 
 #[tokio::test]
@@ -592,11 +600,44 @@ async fn the_texts_of_one_pages_images_are_a_line_feed_apart_and_two_pages_an_em
     assert_eq!(out.text, "one\nthree\n\nfour");
     assert_eq!(quoted(out), ["one", "three", "four"]);
     assert_eq!(pages(out), [1, 1, 2]);
-    // The engine is asked once for each page, with that page's images, in the order of the pages.
+    // The engine is asked once for each image, in the order of the pages.
     assert_eq!(
         derived.asked(),
-        [vec![pixels(1), pixels(2), pixels(3)], vec![pixels(4)]]
+        [pixels(1), pixels(2), pixels(3), pixels(4)]
     );
+}
+
+/// An engine that notes how many images `reader` had decoded each time it was
+/// asked.
+struct Watching {
+    reader: ScriptedPdfReader,
+    decoded: Mutex<Vec<usize>>,
+}
+
+impl OcrEngine for Watching {
+    fn stamp(&self) -> &str {
+        "watching-1"
+    }
+
+    async fn read(&self, _image: Pixels) -> Result<OcrRead, OcrFailed> {
+        let decoded = self.reader.decoded().len();
+        self.decoded.lock().expect("no test panicked").push(decoded);
+        Ok(OcrRead::default())
+    }
+}
+
+#[tokio::test]
+async fn an_image_is_read_before_the_next_is_decoded_however_often_its_page_places_it() {
+    let reader = reader_of(Ok(scanned(vec![scan(1); 40])));
+    let engine = Watching {
+        reader: reader.clone(),
+        decoded: Mutex::default(),
+    };
+    let extractor = PdfExtractor::new(reader, engine);
+    let outcome = extractor.extract(CONTENT.to_vec()).await;
+    assert_eq!(outcome, Ok(no_text_layer()));
+    let decoded = extractor.engine().decoded.lock().expect("no test panicked");
+    assert_eq!(*decoded, (1..=40).collect::<Vec<_>>());
 }
 
 #[tokio::test]
@@ -717,7 +758,7 @@ async fn an_image_over_the_budget_is_passed_over_and_the_image_after_it_is_read(
     )
     .await;
     assert_eq!(derived.decoded(), [(1, 1)]);
-    assert_eq!(derived.asked(), [vec![pixels(1)]]);
+    assert_eq!(derived.asked(), [pixels(1)]);
     assert!(matches!(
         derived.outcome,
         ExtractionOutcome::ExtractedText(_)
@@ -759,7 +800,7 @@ async fn a_page_nothing_was_read_from_is_named_and_the_method_stays_that_of_the_
     assert_eq!(out.unread_pages, Some(vec![2]));
     assert_eq!(out.ocr_confidence, None);
     assert_eq!(quoted(out), ["native", "page", "text"]);
-    assert_eq!(derived.asked(), [vec![pixels(1)]]);
+    assert_eq!(derived.asked(), [pixels(1)]);
 }
 
 #[tokio::test]
@@ -800,11 +841,11 @@ async fn only_the_images_of_pages_with_no_text_are_decoded() {
     let pictured = ScriptedPage {
         runs: line("a page with a picture", 72.0, 720.0),
         images: vec![scan(1)],
-        unreadable: false,
+        unread: None,
     };
     let derived = derive(Ok(document(vec![pictured, painting(vec![scan(2)])])), &[]).await;
     assert_eq!(derived.decoded(), [(2, 0)]);
-    assert_eq!(derived.asked(), [vec![pixels(2)]]);
+    assert_eq!(derived.asked(), [pixels(2)]);
 }
 
 #[tokio::test]
@@ -1237,21 +1278,8 @@ impl OcrEngine for Failing {
         "failing-1"
     }
 
-    async fn read(&self, _images: &[Pixels]) -> Result<Vec<OcrRead>, OcrFailed> {
+    async fn read(&self, _image: Pixels) -> Result<OcrRead, OcrFailed> {
         Err(OcrFailed("the engine failed".to_owned()))
-    }
-}
-
-/// An engine that answers for no image, however many it is handed.
-struct Silent;
-
-impl OcrEngine for Silent {
-    fn stamp(&self) -> &str {
-        "silent-1"
-    }
-
-    async fn read(&self, _images: &[Pixels]) -> Result<Vec<OcrRead>, OcrFailed> {
-        Ok(Vec::new())
     }
 }
 
@@ -1263,7 +1291,7 @@ impl OcrEngine for Unanswering {
         "unanswering-1"
     }
 
-    async fn read(&self, _images: &[Pixels]) -> Result<Vec<OcrRead>, OcrFailed> {
+    async fn read(&self, _image: Pixels) -> Result<OcrRead, OcrFailed> {
         std::future::pending().await
     }
 }
@@ -1290,17 +1318,24 @@ async fn a_failure_of_the_engine_is_raised_as_it_is_and_the_document_is_let_go_o
 }
 
 #[tokio::test]
-async fn an_engine_that_answers_for_fewer_images_than_it_was_handed_fails_and_the_document_is_let_go_of()
- {
-    let extractor = PdfExtractor::new(reader_of(Ok(scanned(vec![scan(1)]))), Silent);
+async fn a_failure_of_the_reader_is_raised_as_it_is_and_declines_nothing() {
+    let failed = ReaderFailed("the reader was ended".to_owned());
+    let derived = PdfExtractor::new(
+        reader_of(Err(Unopened::Failed(failed.clone()))),
+        engine_reading(&[]),
+    );
+    assert_eq!(
+        derived.extract(CONTENT.to_vec()).await,
+        Err(ExtractionFailed::Reader(failed.clone()))
+    );
+    let page = unread(Unread::Failed(failed.clone()));
+    let opened = document(vec![page_of(&["a line of text"]), page]);
+    let extractor = PdfExtractor::new(reader_of(Ok(opened.clone())), engine_reading(&[]));
     assert_eq!(
         extractor.extract(CONTENT.to_vec()).await,
-        Err(ExtractionFailed::Answers {
-            images: 1,
-            answers: 0
-        })
+        Err(ExtractionFailed::Reader(failed))
     );
-    assert_eq!(extractor.reader().closed(), [scanned(vec![scan(1)])]);
+    assert_eq!(extractor.reader().closed(), [opened]);
 }
 
 #[test]

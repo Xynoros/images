@@ -11,11 +11,12 @@
 #      to read one, it refuses promptly and by name — exit 1, naming the
 #      document it cannot read — rather than waiting on a broker or a gateway.
 #      Prompt is START_BOUND_MS, from spawning its command to its exit,
-#      measured inside the container. The Smelter's binary names PDFium and
-#      the GCC runtime as libraries it needs, so its refusal is also the
-#      loader finding both.
-#   4. The Smelter's alone: it has the `tesseract` program, with its English
-#      data.
+#      measured inside the container. The Smelter's binary names the GCC
+#      runtime as a library it needs, so its refusal is also the loader
+#      finding that.
+#   4. The Smelter's alone: it has the `xynolog-pdfium` program, which loads
+#      PDFium and says which one it is; and the `tesseract` program, with its
+#      English data.
 #
 # Run by the local-build session once every image is built, so nothing else builds
 # while it times the refusal, and by the image publish workflow before it
@@ -84,6 +85,18 @@ echo "✓ $IMAGE refused ${ms} ms after its command started (bound ${START_BOUND
 if [ "$SERVICE" != smelter ]; then
   exit 0
 fi
+
+# The program's stamp names the PDFium it has loaded. It is run as the Smelter
+# runs it, with no variable set. An answer begins with its length, in bytes
+# that are no text.
+answer=$("$RT" run --rm --entrypoint /usr/bin/env "$IMAGE" -i /usr/local/bin/xynolog-pdfium stamp 2>&1 | tr -d '\000') || true
+stamp=$(echo "$answer" | sed -n 's/^.*\(pdfium-[0-9].*\)$/\1/p')
+if [ -z "$stamp" ]; then
+  echo "✗ $IMAGE has no xynolog-pdfium program that says which PDFium it has:"
+  echo "$answer"
+  exit 1
+fi
+echo "✓ $IMAGE has the xynolog-pdfium program, with PDFium: $stamp"
 
 # The program names the directory of its data, and then each language it has
 # data for, on a line of its own.

@@ -1,10 +1,12 @@
-//! The PDFium this process is linked against is the build this crate's
+//! The PDFium the program is linked against is the build this crate's
 //! pdfium.json pins, and the reader's stamp names it, and the pdfium-render
 //! the workspace's Cargo.lock locks.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::sync::Semaphore;
 use xynolog_pdf_text::pdf_reader::PdfReader;
-use xynolog_pdfium::PdfiumReader;
+use xynolog_pdfium_reader::PdfiumReader;
 
 /// The build this crate's pdfium.json pins.
 fn pinned_build() -> u64 {
@@ -32,9 +34,14 @@ fn locked(package: &str) -> String {
     (*version).to_owned()
 }
 
-#[test]
-fn the_stamp_is_the_pinned_pdfium_s_version_and_the_locked_pdfium_render_s() {
-    let reader = PdfiumReader::new().expect("the PDFium reader is made");
+#[tokio::test]
+async fn the_stamp_is_the_pinned_pdfium_s_version_and_the_locked_pdfium_render_s() {
+    let reader = PdfiumReader::running(
+        PathBuf::from(env!("CARGO_BIN_EXE_xynolog-pdfium")),
+        Arc::new(Semaphore::new(1)),
+    )
+    .await
+    .expect("the PDFium reader is made");
     let stamp = reader.stamp();
     let (pdfium, binding) = stamp
         .split_once('+')

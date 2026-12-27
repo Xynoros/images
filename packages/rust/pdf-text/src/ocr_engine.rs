@@ -78,10 +78,7 @@ pub trait OcrEngine: Send + Sync {
     /// of the same pixels.
     fn stamp(&self) -> &str;
 
-    /// What is read of each image, one answer for each, in the order of the
-    /// images.
-    fn read(
-        &self,
-        images: &[Pixels],
-    ) -> impl Future<Output = Result<Vec<OcrRead>, OcrFailed>> + Send;
+    /// What is read of one image. Decoded, an image can be 144 MB, so an
+    /// engine is never handed two at once.
+    fn read(&self, image: Pixels) -> impl Future<Output = Result<OcrRead, OcrFailed>> + Send;
 }

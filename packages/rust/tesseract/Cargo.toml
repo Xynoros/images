@@ -8,13 +8,13 @@ description = "The Smelter's OCR engine: the `tesseract` program, run once for e
 [dependencies]
 # The digest of the language data, which the stamp names.
 sha2.workspace = true
-tokio = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["rt", "sync"] }
 xynolog-bounded-program.workspace = true
 xynolog-pdf-text.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt", "macros", "sync", "time"] }
+tokio = { workspace = true, features = ["rt", "macros", "time"] }
 xynolog.workspace = true
 # The legible scan's image, decoded as the Smelter decodes it.
-xynolog-pdfium.workspace = true
+xynolog-pdfium-reader.workspace = true
 xynolog-protocol-data.workspace = true

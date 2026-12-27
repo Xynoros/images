@@ -203,7 +203,8 @@ what the model catalogue says of it.
 
 **Typst ships in the image** (pinned), at `/usr/local/bin/typst`, so generation can produce
 PDFs with real page geometry rather than recovered coordinates. The worker runs it as a
-program, and links no library of Typst's.
+program, and links no library of Typst's. One source is compiled at a time, whichever engine
+or knowledge base it is for: a compile may use half of the memory a Worker is given.
 
 ## Working on it
 

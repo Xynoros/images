@@ -73,19 +73,22 @@ USER root
 ARG WEAVER_PROGRAM
 COPY --from=weaver ${WEAVER_PROGRAM} ${WEAVER_PROGRAM}
 # The Smelter's is not: it runs with the packages its image installs, which
-# are the ones that image's apk names as asked for, and with PDFium. Its C
-# library and those packages are its Alpine release's, so it runs on an image
-# of that release alone.
+# are the ones that image's apk names as asked for, and with the program it
+# opens a PDF with, which links PDFium. Their C library and those packages are
+# its Alpine release's, so they run on an image of that release alone.
 COPY --from=smelter /etc/alpine-release /etc/apk/world /tmp/smelter/
 RUN --network=none --mount=type=bind,from=packages,source=/packages,target=/packages \
     smelter="$(cut -d. -f1,2 /tmp/smelter/alpine-release)"; here="$(cut -d. -f1,2 /etc/alpine-release)"; \
     [ "$smelter" = "$here" ] || { echo "The Smelter's image is on Alpine $smelter and this one on $here" >&2; exit 1; }; \
     xargs apk add --no-cache --no-network --allow-untrusted --repositories-file /dev/null --repository /packages < /tmp/smelter/world && rm -r /tmp/smelter
 COPY --from=smelter /opt/pdfium /opt/pdfium
-# A link, as in the Smelter's image: the Smelter reads PDFium's VERSION beside
-# the library the link leads to, and COPY would copy that library in its place.
+# A link, as in the Smelter's image: PDFium's VERSION is read beside the library
+# the link leads to, and COPY would copy that library in its place.
 RUN ln -s /opt/pdfium/lib/libpdfium.so /usr/lib/libpdfium.so
 ARG SMELTER_PROGRAM
 COPY --from=smelter ${SMELTER_PROGRAM} ${SMELTER_PROGRAM}
-RUN out="$(ldd ${SMELTER_PROGRAM} 2>&1)"; echo "$out"; ! echo "$out" | grep -q Error
+COPY --from=smelter /usr/local/bin/xynolog-pdfium /usr/local/bin/xynolog-pdfium
+RUN for program in ${SMELTER_PROGRAM} /usr/local/bin/xynolog-pdfium; do \
+      out="$(ldd "$program" 2>&1)"; echo "$out"; ! echo "$out" | grep -q Error || exit 1; \
+    done
 USER xynolog

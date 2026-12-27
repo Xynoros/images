@@ -24,7 +24,8 @@ The first four are the Rust SDK's crates, which live in the [SDK repository](htt
 | [xynolog-logging](./logging/README.md) | Not published | A Rust service's log lines, on stdout, at the level and in the format its configuration document names. It links no network crate |
 | [xynolog-observability](./observability/README.md) | Not published | What a Rust service reports about itself: telemetry exported over OTLP, and the readings it takes of itself |
 | [xynolog-pdf-text](./pdf-text/README.md) | Not published | How a PDF becomes a text, and where each word of it is on its pages, with no reader's or OCR engine's library in it: the traits of both, and every rule of extraction |
-| [xynolog-pdfium](./pdfium/README.md) | Not published | The reader of PDFs: PDFium, on the one thread every call into it is made on, and the build of it that is pinned |
+| [xynolog-pdfium](./pdfium/README.md) | Not published | The program that alone links PDFium, which answers one question about one PDF, and the build of PDFium that is pinned |
+| [xynolog-pdfium-reader](./pdfium-reader/README.md) | Not published | The reader of PDFs: it runs `xynolog-pdfium`, once for each question about a document |
 | [xynolog-service](./service/README.md) | Not published | What a Rust service of a knowledge base does beside the Archivist: it follows the record, works in lanes, reads the catalog and the Archivist's own surface, confirms its knowledge base, and answers for its health |
 | [xynolog-service-account](./service-account/README.md) | Not published | A service's own account at its knowledge base's issuer, read from the environment by a service that proves it with a secret |
 | [xynolog-smelter-follow](./smelter-follow/README.md) | Not published | What the Smelter does as it follows the record: the events it applies, the work a start plans, the rebuild of anchored text, and what it logs |

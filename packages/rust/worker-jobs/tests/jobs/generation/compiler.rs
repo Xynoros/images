@@ -7,7 +7,9 @@ use std::fs::{self, OpenOptions};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::sync::Semaphore;
 
 use xynolog_typst::{LandedCompile, Refused, TypstCompiler};
 
@@ -32,7 +34,10 @@ impl Compiler {
         symlink(on_path(), directory.join("typst")).expect("a link to the program");
         symlink(recording, directory.join("recording")).expect("a link to what keeps the sources");
         Compiler {
-            program: TypstCompiler::running(directory.join("recording")),
+            program: TypstCompiler::running(
+                directory.join("recording"),
+                Arc::new(Semaphore::new(1)),
+            ),
             directory,
         }
     }
@@ -92,7 +97,7 @@ fn on_path() -> PathBuf {
 
 /// The PDF `source` compiles to.
 pub async fn pdf_of(source: &str) -> Vec<u8> {
-    TypstCompiler::running(on_path())
+    TypstCompiler::running(on_path(), Arc::new(Semaphore::new(1)))
         .compile(source)
         .await
         .expect("the compiler is run")
@@ -101,7 +106,7 @@ pub async fn pdf_of(source: &str) -> Vec<u8> {
 
 /// What the compiler says of a `source` it refuses.
 pub async fn refusal_of(source: &str) -> String {
-    let Err(Refused(said)) = TypstCompiler::running(on_path())
+    let Err(Refused(said)) = TypstCompiler::running(on_path(), Arc::new(Semaphore::new(1)))
         .compile(source)
         .await
         .expect("the compiler is run")
@@ -122,7 +127,7 @@ pub async fn landing_of(source: &str, claims: &[&str]) -> Result<LandedCompile, 
             before.chars().count() + claim.chars().count()
         })
         .collect();
-    TypstCompiler::running(on_path())
+    TypstCompiler::running(on_path(), Arc::new(Semaphore::new(1)))
         .compile_landing(source, &ends)
         .await
         .expect("the compiler is run")

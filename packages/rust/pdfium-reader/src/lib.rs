@@ -1,0 +1,262 @@
+//! The Smelter's PDF reader: it asks PDFium, which is linked by a program of
+//! its own, `xynolog-pdfium`.
+//!
+//! A PDF can crash the library that opens it, or have it run without end. So
+//! no service links PDFium. [`PdfiumReader`] runs the program once for each
+//! question about a document, within the bounds `xynolog_bounded_program`
+//! holds it to, and a program that a document ends is a question with no
+//! answer: `ReaderFailed`, and never a document that is unreadable.
+//!
+//! **The document** is one file, which has no name and which every run is
+//! handed open. So a large document is not copied for each question, and
+//! nothing of it is left once what is held of it here is dropped.
+//!
+//! **The pages** are asked for from one on, and a run answers for that page
+//! and for those after it that it comes to. What it read of the words is held
+//! until a page is asked for that is not among it.
+//!
+//! **What is answered** may be what a document had the program say. It is read
+//! as that: bytes that are no answer are a reader that failed.
+//!
+//! A document is asked one question at a time, and each run waits for one of
+//! the turns the reader was made with.
+
+#![forbid(unsafe_code)]
+
+pub mod carried;
+pub mod question;
+
+use carried::Carried;
+use question::{Pages, Question, Refused};
+use std::fs::File;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::sync::{Mutex, Semaphore};
+use xynolog_bounded_program::{Asked, Input, Limits, Program, unnamed};
+use xynolog_pdf_text::pdf_reader::{
+    FormField, PdfDocument, PdfReader, PdfUnreadable, Pixels, PlacedImage, ReaderFailed, Run,
+    Unopened, Unread,
+};
+
+/// The memory one run of the program may name, in bytes: the document, the
+/// largest image that is decoded, and what decoding one takes, which for JPEG
+/// 2000 is some 16 bytes for each pixel.
+///
+/// PDFium also answers that an image has no pixels when it has no memory for
+/// them, and says no more. So a limit that is too low loses a page and tells
+/// nobody. The largest image is decoded within this one by a test of the
+/// program's.
+const LARGEST_MEMORY: u64 = 1536 * 1024 * 1024;
+
+/// Reads PDFs with the `xynolog-pdfium` program. See the crate's
+/// documentation.
+pub struct PdfiumReader {
+    installed: Installed,
+    stamp: String,
+}
+
+impl PdfiumReader {
+    /// A reader that runs the program at `path`, its whole path, each time
+    /// once it has one of `turns`. It is run once here, for its stamp, and
+    /// fails where it does not answer.
+    pub async fn running(
+        path: PathBuf,
+        turns: Arc<Semaphore>,
+    ) -> Result<PdfiumReader, ReaderFailed> {
+        let installed = Installed { path, turns };
+        let stamp = answered(&installed, Question::Stamp, Input::Nothing).await?;
+        Ok(PdfiumReader { installed, stamp })
+    }
+}
+
+/// Where the program is, and the turns its runs wait for.
+#[derive(Clone)]
+struct Installed {
+    path: PathBuf,
+    turns: Arc<Semaphore>,
+}
+
+/// What the program answers `question` with, about the document it is handed
+/// as its input.
+async fn answered<T: Carried + Send + 'static>(
+    installed: &Installed,
+    question: Question,
+    input: Input,
+) -> Result<T, ReaderFailed> {
+    let program = Program {
+        path: installed.path.clone(),
+        variables: Vec::new(),
+        limits: Limits {
+            time: question.time(),
+            memory: LARGEST_MEMORY,
+            output: question.largest_answer(),
+        },
+        turns: installed.turns.clone(),
+    };
+    let arguments = question.arguments();
+    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    let answer = program
+        .answer(Asked {
+            arguments: &arguments,
+            input,
+            ..Asked::default()
+        })
+        .await
+        .map_err(|unanswered| ReaderFailed(program.told(&arguments, &unanswered)))?;
+    // An answer can be megabytes, and is read off the task's thread.
+    tokio::task::spawn_blocking(move || carried::whole(&answer))
+        .await
+        .expect("reading an answer does not panic")
+        .ok_or_else(|| {
+            ReaderFailed(format!(
+                "{} printed what is no answer",
+                program.named(&arguments)
+            ))
+        })
+}
+
+impl PdfReader for PdfiumReader {
+    type Document = PdfiumDocument;
+
+    fn stamp(&self) -> &str {
+        &self.stamp
+    }
+
+    async fn open(&self, content: Vec<u8>) -> Result<PdfiumDocument, Unopened> {
+        let failed = |why: String| Unopened::Failed(ReaderFailed(why));
+        let content = unnamed(content)
+            .await
+            .map_err(|error| failed(format!("the document was not written to a file: {error}")))?;
+        let mut document = PdfiumDocument {
+            installed: self.installed.clone(),
+            content,
+            pages: 0,
+            words: Mutex::new(Held {
+                from: 1,
+                pages: Vec::new(),
+            }),
+        };
+        let first = document.asked::<Result<Pages<Run>, Refused>>(Question::Words { from: 1 });
+        let first = first.await.map_err(Unopened::Failed)??;
+        document.pages = first.count;
+        document.words.get_mut().pages = first.read;
+        Ok(document)
+    }
+}
+
+/// A document the program has opened, and opens again for each question.
+pub struct PdfiumDocument {
+    installed: Installed,
+    content: File,
+    pages: u64,
+    words: Mutex<Held>,
+}
+
+/// The words of some pages, one after another, the first of them `from`.
+struct Held {
+    from: u64,
+    pages: Vec<Result<Vec<Run>, PdfUnreadable>>,
+}
+
+impl Held {
+    fn page(&self, page: u64) -> Option<&Result<Vec<Run>, PdfUnreadable>> {
+        self.pages
+            .get(usize::try_from(page.checked_sub(self.from)?).ok()?)
+    }
+}
+
+impl PdfiumDocument {
+    /// A page the document does not have is a caller's mistake, as an index
+    /// past a slice's end is.
+    fn has(&self, page: u64) {
+        if !(1..=self.pages).contains(&page) {
+            panic!("the document has no page {page}");
+        }
+    }
+
+    async fn asked<T: Carried + Send + 'static>(
+        &self,
+        question: Question,
+    ) -> Result<T, ReaderFailed> {
+        let content = self
+            .content
+            .try_clone()
+            .map_err(|error| ReaderFailed(format!("the document was not handed over: {error}")))?;
+        answered(&self.installed, question, Input::File(content)).await
+    }
+
+    /// What the program answers of the document once it has opened it, which it
+    /// has done before.
+    async fn asked_of<T: Carried + Send + 'static>(&self, question: Question) -> Result<T, Unread> {
+        self.asked::<Result<T, Refused>>(question)
+            .await
+            .map_err(Unread::Failed)?
+            .map_err(|refused| {
+                Unread::Failed(ReaderFailed(format!(
+                    "a document that was opened did not open again: {refused:?}"
+                )))
+            })
+    }
+}
+
+/// What a run that was asked for a page and answered for none came to.
+fn none_of(page: u64) -> Unread {
+    Unread::Failed(ReaderFailed(format!(
+        "the program was asked for page {page}, and answered for no page"
+    )))
+}
+
+impl PdfDocument for PdfiumDocument {
+    fn page_count(&self) -> u64 {
+        self.pages
+    }
+
+    async fn runs(&self, page: u64) -> Result<Vec<Run>, Unread> {
+        self.has(page);
+        // Held while the program is asked, so that who asks for the pages after this one waits for them.
+        let mut words = self.words.lock().await;
+        if words.page(page).is_none() {
+            let read: Pages<Run> = self.asked_of(Question::Words { from: page }).await?;
+            *words = Held {
+                from: page,
+                pages: read.read,
+            };
+        }
+        let read = words.page(page).ok_or_else(|| none_of(page))?;
+        read.clone().map_err(Unread::Unreadable)
+    }
+
+    async fn form_fields(&self) -> Result<Vec<FormField>, Unread> {
+        let mut fields = Vec::new();
+        let mut page = 1;
+        while page <= self.pages {
+            let read: Pages<FormField> = self.asked_of(Question::Fields { from: page }).await?;
+            if read.read.is_empty() {
+                return Err(none_of(page));
+            }
+            for of_page in read.read {
+                fields.extend(of_page.map_err(Unread::Unreadable)?);
+                page += 1;
+            }
+        }
+        Ok(fields)
+    }
+
+    async fn placed_images(&self, page: u64) -> Result<Vec<PlacedImage>, Unread> {
+        self.has(page);
+        self.asked_of::<Result<_, PdfUnreadable>>(Question::Images { page })
+            .await?
+            .map_err(Unread::Unreadable)
+    }
+
+    async fn decode(&self, page: u64, image: &PlacedImage) -> Result<Option<Pixels>, Unread> {
+        self.has(page);
+        let image = image.index;
+        self.asked_of::<Result<_, PdfUnreadable>>(Question::Pixels { page, image })
+            .await?
+            .map_err(Unread::Unreadable)
+    }
+}
+
+#[cfg(test)]
+mod tests;

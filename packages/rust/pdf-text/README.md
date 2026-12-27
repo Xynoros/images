@@ -6,7 +6,7 @@ name the document is declined by.
 **Not published.** It is a crate of this workspace, built into the
 [Smelter](../../../smelter/README.md). It reads no file and no pixels itself.
 What does is behind two traits, `PdfReader` and `OcrEngine`, which
-[`xynolog-pdfium`](../pdfium/README.md) and
+[`xynolog-pdfium-reader`](../pdfium-reader/README.md) and
 [`xynolog-tesseract`](../tesseract/README.md) implement.
 `scripts/check-dependency-boundaries.sh` holds that this crate links neither,
 no library of PDFium's or Tesseract's, and no network crate, and its

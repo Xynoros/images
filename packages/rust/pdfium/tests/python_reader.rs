@@ -18,10 +18,12 @@
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::sync::Semaphore;
 use xynolog_pdf_text::anchoring::anchor_runs;
-use xynolog_pdf_text::pdf_reader::{PdfDocument, PdfReader, Run, Unopened};
-use xynolog_pdfium::{PdfiumDocument, PdfiumReader};
+use xynolog_pdf_text::pdf_reader::{PdfDocument, PdfReader, Run, Unopened, Unread};
+use xynolog_pdfium_reader::{PdfiumDocument, PdfiumReader};
 use xynolog_protocol_data::{
     SmelterExtractionCasesBytes, SmelterExtractionCasesCasesItem, smelter_extraction_cases,
 };
@@ -43,6 +45,14 @@ const UNREADABLE: &str = "PdfUnreadable";
 
 fn failed(name: &str) -> Value {
     json!({ "error": name })
+}
+
+/// Holds that a part of the document `name` that was not handed over is one
+/// the reader cannot read, and not one it failed at.
+fn unreadable(name: &str, why: Unread) {
+    if let Unread::Failed(why) = why {
+        panic!("{name}: the reader failed: {why}");
+    }
 }
 
 /// Every document the table reads with PDFium, by its SHA-256: each fixture,
@@ -99,6 +109,7 @@ async fn dump(reader: &PdfiumReader, name: &str, content: &[u8]) -> Value {
             entry.insert("open".to_owned(), failed(UNREADABLE));
             return Value::Object(entry);
         }
+        Err(Unopened::Failed(why)) => panic!("{name}: the reader failed: {why}"),
     };
     entry.insert("open".to_owned(), json!({ "pages": document.page_count() }));
     let (mut runs, mut anchored, mut images) = (Vec::new(), Vec::new(), Vec::new());
@@ -127,12 +138,13 @@ async fn dump(reader: &PdfiumReader, name: &str, content: &[u8]) -> Value {
                     .collect();
                 anchored.push(json!({ "text": text.text, "items": items }));
             }
-            Err(_) => {
+            Err(why) => {
+                unreadable(name, why);
                 runs.push(failed(UNREADABLE));
                 anchored.push(failed(UNREADABLE));
             }
         }
-        images.push(page_images(&document, page).await);
+        images.push(page_images(name, &document, page).await);
     }
     entry.insert("runs".to_owned(), Value::Array(runs));
     entry.insert("anchored".to_owned(), Value::Array(anchored));
@@ -154,7 +166,10 @@ async fn dump(reader: &PdfiumReader, name: &str, content: &[u8]) -> Value {
                 })
                 .collect(),
         ),
-        Err(_) => failed(UNREADABLE),
+        Err(why) => {
+            unreadable(name, why);
+            failed(UNREADABLE)
+        }
     };
     entry.insert("fields".to_owned(), fields);
     entry.insert("images".to_owned(), Value::Array(images));
@@ -162,14 +177,22 @@ async fn dump(reader: &PdfiumReader, name: &str, content: &[u8]) -> Value {
 }
 
 /// The images of one page, each decoded, in the record's shape.
-async fn page_images(document: &PdfiumDocument, page: u64) -> Value {
-    let Ok(placed) = document.placed_images(page).await else {
-        return failed(UNREADABLE);
+async fn page_images(name: &str, document: &PdfiumDocument, page: u64) -> Value {
+    let placed = match document.placed_images(page).await {
+        Ok(placed) => placed,
+        Err(why) => {
+            unreadable(name, why);
+            return failed(UNREADABLE);
+        }
     };
     let mut images = Vec::new();
     for image in &placed {
-        let Ok(pixels) = document.decode(page, image).await else {
-            return failed(UNREADABLE);
+        let pixels = match document.decode(page, image).await {
+            Ok(pixels) => pixels,
+            Err(why) => {
+                unreadable(name, why);
+                return failed(UNREADABLE);
+            }
         };
         let matrix = &image.matrix;
         let placing: Vec<Value> = [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f]
@@ -202,7 +225,12 @@ async fn every_document_is_read_as_the_python_reader_read_it() {
         .as_array()
         .expect("the record's documents are a list");
     let mut documents = documents();
-    let reader = PdfiumReader::new().expect("the PDFium reader is made");
+    let reader = PdfiumReader::running(
+        PathBuf::from(env!("CARGO_BIN_EXE_xynolog-pdfium")),
+        Arc::new(Semaphore::new(1)),
+    )
+    .await
+    .expect("the PDFium reader is made");
     let (mut dumped, mut differing) = (Vec::new(), Vec::new());
     for entry in recorded {
         let name = entry["name"].as_str().expect("a document has a name");

@@ -21,26 +21,40 @@
 //! it, and most programs end themselves for that. A caller who stops waiting
 //! for a run ends it.
 //!
-//! The limits are those of the one process that is started, and it is that
-//! process that is ended. A program that starts others is none to run here.
+//! **How many there are at once.** The runs of a service have its memory
+//! between them, whatever program each is of. How many it holds is the
+//! service's to know, so it makes that many turns and hands the same ones to
+//! each [`Program`]. A run waits for one, in the order they are asked for, and
+//! the wait is none of the run's time.
+//!
+//! Whatever the program started is ended with it, however it ended. The memory
+//! is each process's own limit, though: what another process of the run takes,
+//! or what is kept in a file that is held in memory, is not counted. So a run
+//! is also marked as the first that the system ends where memory runs out.
 //!
 //! The limits are Linux's to hold. Where a system does not take them the
 //! program is not started, which is [`Unanswered::NotStarted`].
 
 #![deny(unsafe_code)]
 
+mod group;
 mod limits;
 
+use std::borrow::Cow;
 use std::ffi::OsString;
-use std::fs::DirBuilder;
-use std::io::{Error, ErrorKind};
-use std::os::unix::fs::DirBuilderExt;
+use std::fs::{DirBuilder, File};
+use std::io::{Error, ErrorKind, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::Semaphore;
 use uuid::Uuid;
+
+use group::Group;
 
 /// A program that is run for one document at a time, and what each run of it
 /// may use.
@@ -52,6 +66,10 @@ pub struct Program {
     /// Every variable it is told, by name.
     pub variables: Vec<(&'static str, &'static str)>,
     pub limits: Limits,
+    /// As many as the runs that may be under way at once, of this program and
+    /// of every other that has the same ones. A run holds one until it has
+    /// ended.
+    pub turns: Arc<Semaphore>,
 }
 
 /// What one run may use.
@@ -74,9 +92,22 @@ pub struct Asked<'a> {
     /// The files in the run's directory when it begins, by name. The program
     /// begins in that directory.
     pub files: Vec<(&'static str, Vec<u8>)>,
-    /// What it reads on its standard input. A program that ends without
-    /// having read all of it has said, by how it ended, all it will.
-    pub input: Vec<u8>,
+    pub input: Input,
+}
+
+/// What a program reads on its standard input.
+#[derive(Debug, Default)]
+pub enum Input {
+    #[default]
+    Nothing,
+    /// A program that ends without having read all of it has said, by how it
+    /// ended, all it will.
+    Bytes(Vec<u8>),
+    /// A file that is open. The program is handed the file itself and no copy
+    /// of what is in it, so a large one costs each question nothing. How far a
+    /// file has been read is the file's, and one for all who have it: a
+    /// program that is handed it after another maps it, or opens it anew.
+    File(File),
 }
 
 /// Why a run has no answer.
@@ -103,31 +134,46 @@ pub enum Unanswered {
 
 impl Program {
     /// What the program prints on its standard output, asked `asked`, where it
-    /// ends well.
+    /// ends well. It is started once it has a turn.
     pub async fn answer(&self, asked: Asked<'_>) -> Result<Vec<u8>, Unanswered> {
+        // Let go of last, once the program has ended. Where the caller stops waiting the program has only been told to end by
+        // then, and the system may still be taking its memory back as the next one starts.
+        let _turn = self
+            .turns
+            .acquire()
+            .await
+            .expect("the turns are not closed");
         let mut named = self.path.file_name().unwrap_or_default().to_owned();
         named.push(format!("-{}", Uuid::new_v4()));
         // Let go of after the program, which is dropped first and ended by it.
         let directory = Directory::holding(named, asked.files)
             .await
             .map_err(Unanswered::NoDirectory)?;
+        let (stdin, input) = match asked.input {
+            Input::Nothing => (Stdio::null(), Vec::new()),
+            Input::Bytes(input) => (Stdio::piped(), input),
+            Input::File(file) => (file.into(), Vec::new()),
+        };
         let mut command = Command::new(&self.path);
         command
             .args(asked.arguments)
             .current_dir(&directory.0)
             .env_clear()
             .envs(self.variables.iter().copied())
-            .stdin(Stdio::piped())
+            .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .process_group(0)
             .kill_on_drop(true);
         limits::on(&mut command, &self.limits);
         let mut program = command.spawn().map_err(Unanswered::NotStarted)?;
-        let run = follow(&mut program, asked.input, self.limits.output);
+        let group = Group::of(&program);
+        let run = follow(&mut program, input, self.limits.output);
         let ended = match tokio::time::timeout(self.limits.time, run).await {
             Ok(ended) => ended,
             Err(_) => Err(Unanswered::OutOfTime),
         };
+        drop(group);
         if ended.is_err() {
             program.kill().await.map_err(Unanswered::Lost)?;
         }
@@ -140,6 +186,49 @@ impl Program {
             Ok(output)
         } else {
             Err(Unanswered::Failed { status, said })
+        }
+    }
+
+    /// The program's own name, which is its file's.
+    fn name(&self) -> Cow<'_, str> {
+        self.path.file_name().unwrap_or_default().to_string_lossy()
+    }
+
+    /// How a run asked `arguments` is named in what is said of it.
+    pub fn named(&self, arguments: &[&str]) -> String {
+        format!("`{} {}`", self.name(), arguments.join(" "))
+    }
+
+    /// How a run asked `arguments` ended with no answer, in words, for a
+    /// caller that makes nothing else of it.
+    pub fn told(&self, arguments: &[&str], unanswered: &Unanswered) -> String {
+        let (named, run) = (self.name(), self.named(arguments));
+        match unanswered {
+            Unanswered::NoDirectory(error) => {
+                format!("{run} was given no directory of its own: {error}")
+            }
+            Unanswered::NotStarted(error) if error.kind() == ErrorKind::NotFound => format!(
+                "the `{named}` program is not installed: {} was not found",
+                self.path.display()
+            ),
+            Unanswered::NotStarted(error) => {
+                format!("the `{named}` program did not start: {error}")
+            }
+            Unanswered::Failed { status, said } => {
+                let code = status
+                    .code()
+                    .map_or_else(|| status.to_string(), |code| code.to_string());
+                let said = String::from_utf8_lossy(said);
+                format!("{run} exited with {code}: {}", said.trim())
+            }
+            Unanswered::OutOfTime => format!(
+                "{run} was not done in {} seconds, and was ended",
+                self.limits.time.as_secs()
+            ),
+            Unanswered::TooMuchOutput => {
+                format!("{run} printed more than {} bytes", self.limits.output)
+            }
+            Unanswered::Lost(error) => format!("{run} was not followed to its end: {error}"),
         }
     }
 }
@@ -156,7 +245,7 @@ struct Printed {
 /// read all of its input waits for neither. The first thing to go wrong ends
 /// the following, and not the program.
 async fn follow(program: &mut Child, input: Vec<u8>, most: u64) -> Result<Printed, Unanswered> {
-    let stdin = program.stdin.take().expect("its input is a pipe");
+    let stdin = program.stdin.take();
     let stdout = program.stdout.take().expect("its output is a pipe");
     let stderr = program.stderr.take().expect("its error is a pipe");
     let ended = async { program.wait().await.map_err(Unanswered::Lost) };
@@ -173,8 +262,12 @@ async fn follow(program: &mut Child, input: Vec<u8>, most: u64) -> Result<Printe
     })
 }
 
-/// Writes all of `input`, and ends it.
-async fn hand(mut stdin: ChildStdin, input: Vec<u8>) -> Result<(), Unanswered> {
+/// Writes all of `input` to `stdin`, where the program has its input from here,
+/// and ends it.
+async fn hand(stdin: Option<ChildStdin>, input: Vec<u8>) -> Result<(), Unanswered> {
+    let Some(mut stdin) = stdin else {
+        return Ok(());
+    };
     match stdin.write_all(&input).await {
         Err(error) if error.kind() != ErrorKind::BrokenPipe => Err(Unanswered::Lost(error)),
         _ => Ok(()),
@@ -192,6 +285,27 @@ async fn printed(from: impl AsyncRead + Unpin, most: u64) -> Result<Vec<u8>, Una
         return Err(Unanswered::TooMuchOutput);
     }
     Ok(all)
+}
+
+/// A file that holds `content` and has no name, open to be read: for
+/// [`Input::File`], where several runs are handed the same input. It is gone
+/// once nothing has it open.
+pub async fn unnamed(content: Vec<u8>) -> Result<File, Error> {
+    let path = std::env::temp_dir().join(format!("handed-over-{}", Uuid::new_v4()));
+    tokio::task::spawn_blocking(move || {
+        let mut writing = File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        // Its name is taken from it before anything is in it, so that nothing leaves it behind.
+        let reading = File::open(&path);
+        std::fs::remove_file(&path)?;
+        writing.write_all(&content)?;
+        reading
+    })
+    .await
+    .expect("writing a file does not panic")
 }
 
 /// A directory made for one run. It is removed when this is dropped, and so

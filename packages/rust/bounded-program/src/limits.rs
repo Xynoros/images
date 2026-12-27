@@ -1,9 +1,9 @@
 //! What a program's process may use, put on it before the program begins.
 //!
-//! This is the one place with unsafe code. It runs in the new process between
-//! its start and its program's, a copy of the service's in which one thread is
-//! left and any lock another thread held stays held. So it asks for no memory,
-//! and makes the system's calls and no other.
+//! What is here runs in the new process between its start and its program's, a
+//! copy of the service's in which one thread is left and any lock another
+//! thread held stays held. So it asks for no memory, and makes the system's
+//! calls and no other.
 
 #![allow(unsafe_code)]
 
@@ -12,8 +12,10 @@ use tokio::process::Command;
 
 use crate::Limits;
 
-/// Has `command`'s process held to `limits` before its program begins. How
-/// long it runs is not among them: whoever waits for it sees to that.
+/// Has `command`'s process held to `limits` before its program begins, and
+/// marked as the first the system ends where it runs out of memory all the
+/// same: it would end the largest otherwise, which is the service. How long it
+/// runs is not among them: whoever waits for it sees to that.
 pub(crate) fn on(command: &mut Command, limits: &Limits) {
     let ceilings = [
         (libc::RLIMIT_AS, limits.memory),
@@ -36,8 +38,38 @@ pub(crate) fn on(command: &mut Command, limits: &Limits) {
                 };
                 done(libc::setrlimit(what, &limit))?;
             }
+            #[cfg(target_os = "linux")]
+            first_to_go()?;
             Ok(())
         });
+    }
+}
+
+/// Marks this process, and what it becomes and starts, as the first to end
+/// for want of memory. Any process may mark itself so.
+///
+/// # Safety
+///
+/// It asks for no memory and takes no lock, so it is one to call between a
+/// process's start and its program's.
+#[cfg(target_os = "linux")]
+unsafe fn first_to_go() -> Result<()> {
+    const MOST: &[u8] = b"1000";
+    // SAFETY: the path ends in a NUL, what is written is as long as it is said to be, and the file is this function's.
+    unsafe {
+        let mark = libc::open(
+            c"/proc/self/oom_score_adj".as_ptr(),
+            libc::O_WRONLY | libc::O_CLOEXEC,
+        );
+        done(mark)?;
+        let written = libc::write(mark, MOST.as_ptr().cast(), MOST.len());
+        let marked = if written == -1 {
+            Err(Error::last_os_error())
+        } else {
+            Ok(())
+        };
+        libc::close(mark);
+        marked
     }
 }
 

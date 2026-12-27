@@ -48,6 +48,8 @@ use std::io::ErrorKind;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::ExitStatus;
+use std::sync::Arc;
+use tokio::sync::Semaphore;
 use xynolog::service_texts::worker_messages_said_compile_timed_out;
 use xynolog::text_offsets::Offsets;
 use xynolog::timing::PDF_COMPILE_TIMEOUT;
@@ -135,8 +137,9 @@ pub struct TypstCompiler {
 }
 
 impl TypstCompiler {
-    /// A compiler that runs the `typst` program at `path`, its whole path.
-    pub fn running(path: PathBuf) -> TypstCompiler {
+    /// A compiler that runs the `typst` program at `path`, its whole path, each
+    /// time once it has one of `turns`.
+    pub fn running(path: PathBuf, turns: Arc<Semaphore>) -> TypstCompiler {
         TypstCompiler {
             program: Program {
                 path,
@@ -146,6 +149,7 @@ impl TypstCompiler {
                     memory: LARGEST_MEMORY,
                     output: LARGEST_PDF,
                 },
+                turns,
             },
         }
     }

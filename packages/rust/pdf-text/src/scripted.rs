@@ -9,6 +9,7 @@
 use crate::ocr_engine::{OcrEngine, OcrFailed, OcrRead};
 use crate::pdf_reader::{
     FormField, Matrix, PdfDocument, PdfReader, PdfUnreadable, Pixels, PlacedImage, Run, Unopened,
+    Unread,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -26,13 +27,13 @@ pub struct ScriptedImage {
 /// One page of a scripted document: the words drawn on it and the images it
 /// paints.
 ///
-/// A page stated `unreadable` is one its reader cannot read: whatever is asked
-/// of it is `PdfUnreadable`.
+/// A page with `unread` stated is one nothing is handed over of: whatever is
+/// asked of it is answered with that.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ScriptedPage {
     pub runs: Vec<Run>,
     pub images: Vec<ScriptedImage>,
-    pub unreadable: bool,
+    pub unread: Option<Unread>,
 }
 
 /// A document as a test states it: its pages from the first, and its form's
@@ -65,18 +66,16 @@ pub struct ScriptedOpened {
 }
 
 impl ScriptedOpened {
-    fn page(&self, page: u64) -> Result<&ScriptedPage, PdfUnreadable> {
+    fn page(&self, page: u64) -> Result<&ScriptedPage, Unread> {
         let stated = usize::try_from(page)
             .ok()
             .and_then(|page| page.checked_sub(1))
             .and_then(|index| self.document.pages.get(index))
             .unwrap_or_else(|| panic!("the document has no page {page}"));
-        if stated.unreadable {
-            return Err(PdfUnreadable(format!(
-                "page {page} is one no reader can read"
-            )));
+        match &stated.unread {
+            Some(unread) => Err(unread.clone()),
+            None => Ok(stated),
         }
-        Ok(stated)
     }
 }
 
@@ -91,15 +90,15 @@ impl PdfDocument for ScriptedOpened {
         self.document.pages.len() as u64
     }
 
-    async fn runs(&self, page: u64) -> Result<Vec<Run>, PdfUnreadable> {
+    async fn runs(&self, page: u64) -> Result<Vec<Run>, Unread> {
         Ok(self.page(page)?.runs.clone())
     }
 
-    async fn form_fields(&self) -> Result<Vec<FormField>, PdfUnreadable> {
+    async fn form_fields(&self) -> Result<Vec<FormField>, Unread> {
         Ok(self.document.fields.clone())
     }
 
-    async fn placed_images(&self, page: u64) -> Result<Vec<PlacedImage>, PdfUnreadable> {
+    async fn placed_images(&self, page: u64) -> Result<Vec<PlacedImage>, Unread> {
         Ok(self
             .page(page)?
             .images
@@ -114,11 +113,7 @@ impl PdfDocument for ScriptedOpened {
             .collect())
     }
 
-    async fn decode(
-        &self,
-        page: u64,
-        image: &PlacedImage,
-    ) -> Result<Option<Pixels>, PdfUnreadable> {
+    async fn decode(&self, page: u64, image: &PlacedImage) -> Result<Option<Pixels>, Unread> {
         held(&self.asked).decoded.push((page, image.index));
         Ok(self.page(page)?.images[image.index].pixels.clone())
     }
@@ -130,7 +125,9 @@ impl PdfDocument for ScriptedOpened {
 /// `documents` gives, for some bytes, the document they are, or why opening
 /// them fails. `opened` is the bytes of every document asked for, in order;
 /// `closed` every document that was let go of; and `decoded` every image that
-/// was decoded, as its page and its place among the page's images.
+/// was decoded, as its page and its place among the page's images. A clone is
+/// the same reader.
+#[derive(Clone)]
 pub struct ScriptedPdfReader {
     stamp: String,
     documents: HashMap<Vec<u8>, Result<ScriptedDocument, Unopened>>,
@@ -189,12 +186,11 @@ impl PdfReader for ScriptedPdfReader {
 /// other image.
 ///
 /// `reads` gives, for the bytes of some images' pixels, what is read of them.
-/// `asked` is the images of every call, in order: an engine is asked once for
-/// each page it is to read, and a test can hold that.
+/// `asked` is the image of every call, in order.
 pub struct ScriptedOcrEngine {
     stamp: String,
     reads: HashMap<Vec<u8>, OcrRead>,
-    asked: Mutex<Vec<Vec<Pixels>>>,
+    asked: Mutex<Vec<Pixels>>,
 }
 
 impl ScriptedOcrEngine {
@@ -209,7 +205,7 @@ impl ScriptedOcrEngine {
         }
     }
 
-    pub fn asked(&self) -> Vec<Vec<Pixels>> {
+    pub fn asked(&self) -> Vec<Pixels> {
         held(&self.asked).clone()
     }
 }
@@ -219,11 +215,9 @@ impl OcrEngine for ScriptedOcrEngine {
         &self.stamp
     }
 
-    async fn read(&self, images: &[Pixels]) -> Result<Vec<OcrRead>, OcrFailed> {
-        held(&self.asked).push(images.to_vec());
-        Ok(images
-            .iter()
-            .map(|image| self.reads.get(image.rgb()).cloned().unwrap_or_default())
-            .collect())
+    async fn read(&self, image: Pixels) -> Result<OcrRead, OcrFailed> {
+        let read = self.reads.get(image.rgb()).cloned().unwrap_or_default();
+        held(&self.asked).push(image);
+        Ok(read)
     }
 }

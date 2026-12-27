@@ -3,23 +3,27 @@ name = "xynolog-pdfium"
 edition = "2024"
 publish = false
 license = "Apache-2.0"
-description = "The Smelter's PDF reader: PDFium, through pdfium-render's raw bindings, on the one thread every call into PDFium is made on. Those calls are its only unsafe code. It starts no process."
+description = "The program that alone links PDFium, through pdfium-render's raw bindings. It answers one question about one PDF, and ends. It starts no process."
 
 [dependencies]
 # PDFium's calls, bound to the libpdfium.so the binary is linked against
 # (`static`: DT_NEEDED, through pdfium-render's PDFIUM_DYNAMIC_LIB_PATH at
-# build time), and safe to make from the one thread that makes them all
-# (`thread_safe`). `pdfium_7881` is the API of the PDFium that pdfium.json
+# build time). `thread_safe` is needed though the program has one thread:
+# pdfium-render 0.9.7 starts PDFium only where that is on, and every call
+# crashes without it. `pdfium_7881` is the API of the PDFium that pdfium.json
 # pins, by check-pdfium-api.sh's rule. No feature of this crate's own: the
 # workspace's --all-features would turn two of pdfium-render's APIs on at once.
 pdfium-render = { workspace = true, features = ["thread_safe", "static", "pdfium_7881"] }
-tokio = { workspace = true, features = ["sync"] }
+# The document is mapped into memory from the file it is handed over in.
+libc.workspace = true
 xynolog-pdf-text.workspace = true
+# What it is asked, and how its answers are written.
+xynolog-pdfium-reader.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
 sha2.workspace = true
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "sync", "time"] }
 xynolog.workspace = true
 xynolog-protocol-data.workspace = true
 # The extraction table is run with the real engine as well as this reader.

@@ -3,7 +3,9 @@
 //! it cites.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Semaphore;
 
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
@@ -488,7 +490,8 @@ async fn the_budget_is_held_to_the_pdf_that_is_made_which_is_the_marked_one() {
 async fn a_compiler_that_cannot_be_run_fails_the_job_and_asks_the_model_for_no_repair() {
     let rig = Rig::for_a_job();
     let mut compiler = Compiler::recording();
-    compiler.program = TypstCompiler::running(PathBuf::from("/nowhere/typst"));
+    compiler.program =
+        TypstCompiler::running(PathBuf::from("/nowhere/typst"), Arc::new(Semaphore::new(1)));
     let writer = Writer::writing(&["= Title"]);
 
     let made = rig.compiled(pdf_job(json!({})), &writer, &compiler).await;

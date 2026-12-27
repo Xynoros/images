@@ -908,8 +908,8 @@ impl OcrEngine for Engine {
         self.0.stamp()
     }
 
-    async fn read(&self, images: &[Pixels]) -> Result<Vec<OcrRead>, OcrFailed> {
-        self.0.read(images).await
+    async fn read(&self, image: Pixels) -> Result<OcrRead, OcrFailed> {
+        self.0.read(image).await
     }
 }
 

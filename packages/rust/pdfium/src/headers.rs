@@ -40,15 +40,13 @@ pub(crate) fn bitmap_channels(format: c_int) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{PdfiumReader, stamp};
+    use crate::stamp;
     use pdfium_render::prelude::{FPDF_PAGEOBJ_FORM, FPDF_PAGEOBJ_IMAGE, FPDF_PAGEOBJ_UNKNOWN};
     use std::collections::BTreeMap;
 
     /// Every `#define` with a value in the headers shipped with the PDFium
     /// this process is linked against, by name: each value it is given.
     fn defines() -> BTreeMap<String, Vec<String>> {
-        // Binds PDFium, so that its library is mapped.
-        PdfiumReader::new().expect("the PDFium reader is made");
         let include = stamp::root()
             .expect("the PDFium this process is linked against was unpacked whole")
             .join("include");

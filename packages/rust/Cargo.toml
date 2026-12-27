@@ -21,6 +21,7 @@ members = [
     "observability",
     "pdf-text",
     "pdfium",
+    "pdfium-reader",
     "service",
     "service-account",
     "smelter-follow",
@@ -62,7 +63,7 @@ xynolog-librarian-answers = { path = "librarian-answers" }
 xynolog-logging = { path = "logging" }
 xynolog-observability = { path = "observability" }
 xynolog-pdf-text = { path = "pdf-text" }
-xynolog-pdfium = { path = "pdfium" }
+xynolog-pdfium-reader = { path = "pdfium-reader" }
 # The tests' reader of Protocol's printed tree: a dev-dependency alone.
 xynolog-protocol-data = "=0.8.5-dev.20261227005026.gc16347b"
 xynolog-service = { path = "service" }

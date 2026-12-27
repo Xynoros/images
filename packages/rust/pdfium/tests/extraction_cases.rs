@@ -14,13 +14,15 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Semaphore;
 use xynolog::text_offsets::Offsets;
 use xynolog::types::{
     ExtractedText, ExtractionDeclinedReason, ExtractionMethod, ExtractionOutcome, PdfClass,
 };
 use xynolog_pdf_text::extraction::PdfExtractor;
-use xynolog_pdfium::PdfiumReader;
+use xynolog_pdfium_reader::PdfiumReader;
 use xynolog_protocol_data::{
     SmelterExtractionCases, SmelterExtractionCasesBytes, SmelterExtractionCasesCasesItem,
     SmelterExtractionCasesRead, smelter_extraction_cases,
@@ -55,15 +57,23 @@ fn count(stated: i64) -> u64 {
 
 /// What the Smelter's own reader and engine derive of a document.
 async fn derived(document: Vec<u8>) -> ExtractionOutcome {
-    let reader = PdfiumReader::new().expect("the PDFium reader is made");
-    let engine = TesseractEngine::running(PathBuf::from("/usr/bin/tesseract"))
-        .await
-        .expect("the Tesseract engine is made");
+    let reader = PdfiumReader::running(
+        PathBuf::from(env!("CARGO_BIN_EXE_xynolog-pdfium")),
+        Arc::new(Semaphore::new(1)),
+    )
+    .await
+    .expect("the PDFium reader is made");
+    let engine = TesseractEngine::running(
+        PathBuf::from("/usr/bin/tesseract"),
+        Arc::new(Semaphore::new(1)),
+    )
+    .await
+    .expect("the Tesseract engine is made");
     let extractor = PdfExtractor::new(reader, engine);
     tokio::time::timeout(WITHIN, extractor.extract(document))
         .await
         .unwrap_or_else(|_| panic!("the document was not derived within {WITHIN:?}"))
-        .expect("the engine does not fail")
+        .expect("neither the reader nor the engine fails")
 }
 
 /// How many items on a page select a stretch of the text that has a word in it.

@@ -39,7 +39,7 @@ use std::time::Duration;
 
 use futures::future::join_all;
 use serde_json::{Value, json};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 use tokio_util::sync::CancellationToken;
 use xynolog::bus::Bus;
 use xynolog::client::{ClientOptions, XynologClient};
@@ -79,6 +79,11 @@ const DOCUMENT: Document = Document {
 
 /// Where the image has the compiler a generation's PDF is made with.
 const TYPST: &str = "/usr/local/bin/typst";
+
+/// How many compiles are under way at once, whichever engine or knowledge base
+/// each is for. One may use half of the memory a Worker is given, and the
+/// other half is the Worker's own.
+const COMPILES_AT_ONCE: usize = 1;
 
 /// A knowledge base of the document, as the service is started for it.
 struct Entry {
@@ -194,7 +199,10 @@ async fn serve(started: Started) -> Result<i32, String> {
             .map_err(|e| format!("cannot build the HTTP client: {e}"))?,
         timing: TransportTiming::default(),
         client_timing: ClientTiming::default(),
-        compiler: Arc::new(TypstCompiler::running(PathBuf::from(TYPST))),
+        compiler: Arc::new(TypstCompiler::running(
+            PathBuf::from(TYPST),
+            Arc::new(Semaphore::new(COMPILES_AT_ONCE)),
+        )),
     };
     let working = join_all(entries.iter().zip(&*served).map(|(entry, knowledge_base)| {
         knowledge_base.served(means.timing.reconnect, &stopping, || {

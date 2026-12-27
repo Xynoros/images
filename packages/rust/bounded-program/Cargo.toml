@@ -7,7 +7,7 @@ description = "One run of a program for one document: in a directory of its own,
 
 [dependencies]
 libc.workspace = true
-tokio = { workspace = true, features = ["process", "io-util", "rt", "time"] }
+tokio = { workspace = true, features = ["process", "io-util", "rt", "sync", "time"] }
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
