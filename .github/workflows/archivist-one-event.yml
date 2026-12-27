@@ -15,8 +15,6 @@ env:
   # The run that built them: main, the change, and the change with the allocator
   # told from inside to give memory back at once (inside).
   BUILT_BY: 52049232847
-  # The same, told from outside.
-  GIVEN_BACK: dirty_decay_ms:0,muzzy_decay_ms:0
 
 concurrency:
   group: archivist-one-event-2gb
@@ -32,8 +30,11 @@ jobs:
       matrix:
         include:
           - name: requests, given 2 GB
-            builds: main change change-given-back
+            after: 0 100 1000
             asks: killed.py --runs 8
+          - name: what giving memory back sooner costs
+            after: 10000 0 100 1000
+            asks: cost.py --runs 4
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/download-artifact@v8
@@ -50,10 +51,9 @@ jobs:
           uname -a; nproc; free -m
           . /etc/os-release; docker pull --quiet "ubuntu:$VERSION_ID"
           chmod +x "$BUILT"/*
-          for name in ${{ matrix.builds }}; do
-            program="$BUILT/${name%-given-back}"
-            [[ "$name" == *-given-back ]] && program+="@$GIVEN_BACK"
-            builds+=(--archivist "$name=$program")
+          # The change, giving memory back after so many ms. The allocator's own is 10000.
+          for after in ${{ matrix.after }}; do
+            builds+=(--archivist "after-$after-ms=$BUILT/change@dirty_decay_ms:$after,muzzy_decay_ms:0")
           done
           python3 start-time/${{ matrix.asks }} "${builds[@]}" --work "$RUNNER_TEMP/work" 2>&1 | tee "$RUNNER_TEMP/said.txt"
           { echo "### ${{ matrix.name }}"; echo; grep '^|\|^$' "$RUNNER_TEMP/said.txt"; } >> "$GITHUB_STEP_SUMMARY"
