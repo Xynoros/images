@@ -9,72 +9,49 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 env:
-  # A start that reads 32 at once, telling what is in memory; on top of it, one
-  # event of a large stream held at a time; and on top of that, no text of a
-  # large view held.
-  NOW: a6292125
-  EVENTS: 6037426c
-  TEXT: cb2e3adb
+  # The run that built them: a start that reads 32 at once, telling what is in
+  # memory (now); on top of it, one event of a large stream held at a time
+  # (one-event); and on top of that, no text of a large view held (no-text).
+  BUILT_BY: 52029124201
+  # jemalloc gives back at once what the program has let go.
+  GIVEN_BACK: dirty_decay_ms:0,muzzy_decay_ms:0
 
 concurrency:
   group: archivist-memory
   cancel-in-progress: true
 
 jobs:
-  sdk:
-    uses: xynolog/sdk/.github/workflows/upstream.yml@5b13daa22fcacfa3139c7a3e3ad7ae0011f561a9
-    with:
-      languages: rust
-      release: false
-
-  build:
-    needs: sdk
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: read
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          submodules: true
-          fetch-depth: 0
-      - uses: ./.github/actions/sign-in-to-ghcr
-      - uses: actions/download-artifact@v8
-        with:
-          name: sdk-artifacts
-          path: ${{ runner.temp }}/sdk-artifacts
-      - name: Build the Archivist
-        env:
-          SDK_ARTIFACTS: ${{ runner.temp }}/sdk-artifacts
-        run: start-time/build.sh "$RUNNER_TEMP/built" "now=$NOW" "one-event=$EVENTS" "no-text=$TEXT"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: archivist-for-memory
-          path: ${{ runner.temp }}/built
-          retention-days: 3
-
   measure:
     name: ${{ matrix.name }}
-    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: no limit
-            asks: --log 1x50000 --log 5x50000 --log 10x50000 --runs 6
-          - name: given 2 GB
+          - name: several long histories, no limit
+            builds: now now-given-back one-event one-event-given-back no-text-given-back
+            asks: --log 5x50000 --log 10x50000 --runs 6
+          - name: several long histories, given 2 GB
+            builds: now now-given-back one-event one-event-given-back
             asks: --log 5x50000 --log 10x50000 --runs 8 --limit 2g
+          - name: one long history, given 2 GB
+            builds: now one-event no-text
+            asks: --log 1x75000 --log 1x100000 --log 1x150000 --log 1x200000 --log 1x300000 --runs 4 --limit 2g
+          - name: many short histories, no limit
+            builds: now now-given-back
+            asks: --log 50000x5 --runs 6
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/download-artifact@v8
         with:
           name: archivist-for-memory
           path: ${{ runner.temp }}/built
+          run-id: ${{ env.BUILT_BY }}
+          github-token: ${{ github.token }}
       - name: Measure
         env:
           BUILT: ${{ runner.temp }}/built
@@ -82,7 +59,11 @@ jobs:
           free -m
           . /etc/os-release; docker pull --quiet "ubuntu:$VERSION_ID"
           chmod +x "$BUILT"/*
-          for name in now one-event no-text; do builds+=(--archivist "$name=$BUILT/$name"); done
+          for name in ${{ matrix.builds }}; do
+            program="$BUILT/${name%-given-back}"
+            [[ "$name" == *-given-back ]] && program+="@$GIVEN_BACK"
+            builds+=(--archivist "$name=$program")
+          done
           python3 start-time/memory.py "${builds[@]}" ${{ matrix.asks }} --work "$RUNNER_TEMP/memory" | tee "$RUNNER_TEMP/said.txt"
           { echo "### ${{ matrix.name }}"; echo; grep '^|\|^$' "$RUNNER_TEMP/said.txt"; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7

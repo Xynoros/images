@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """What the Archivist holds in memory while it starts on long histories.
 
-    memory.py --archivist NAME=PROGRAM ... --work DIRECTORY --log RESOURCESxEVENTS ... [--runs N] [--limit 2g]
+    memory.py --archivist NAME=PROGRAM[@SETTING] ... --work DIRECTORY --log RESOURCESxEVENTS ... [--runs N] [--limit 2g]
 
 Its builds log what is in memory at each step of a large stream's rebuild. A
 start finds the views either right (restart) or not there (first). With --limit
-the Archivist runs in a container that is given so much memory, and no swap.
+the Archivist runs in a container that is given so much memory, and no swap. A
+SETTING is jemalloc's own, as its manual has them: it is given in the variable
+jemalloc reads.
 """
 
 import argparse
@@ -19,6 +21,7 @@ from pathlib import Path
 import measure
 
 STATES = ("restart", "first")
+SETTING = "_RJEM_MALLOC_CONF"
 
 
 def under(limit, work, programs):
@@ -27,7 +30,7 @@ def under(limit, work, programs):
     return (
         "docker", "run", "--rm", "--network", "host", "--memory", limit, "--memory-swap", limit,
         "--user", f"{os.getuid()}:{os.getgid()}", "--env", "XYNOLOG_OIDC_CLIENT_ID", "--env", "XYNOLOG_OIDC_CLIENT_SECRET",
-        "--volume", f"{work}:{work}", "--volume", f"{programs}:{programs}:ro", "--volume", "/etc/ssl/certs:/etc/ssl/certs:ro",
+        *(("--env", SETTING) if SETTING in os.environ else ()), "--volume", f"{work}:{work}", "--volume", f"{programs}:{programs}:ro", "--volume", "/etc/ssl/certs:/etc/ssl/certs:ro",
         f"ubuntu:{platform.freedesktop_os_release()['VERSION_ID']}",
     )
 
@@ -51,12 +54,16 @@ def main():
         work.mkdir(parents=True)
         root, state = work / "kb", work / "state"
         measure.make_log(root, resources, events)
-        measure.start(builds[0][1], work, root, state, args.port, gateway)
+        measure.start(builds[0][1].partition("@")[0], work, root, state, args.port, gateway)
         outcomes = set()
         for run in range(args.runs):
             turned = builds[run % len(builds):] + builds[:run % len(builds)]
             for kind in STATES:
-                for name, program in turned:
+                for name, asked_for in turned:
+                    program, _, setting = asked_for.partition("@")
+                    os.environ.pop(SETTING, None)
+                    if setting:
+                        os.environ[SETTING] = setting
                     into = state if kind == "restart" else work / "first-state"
                     if kind == "first":
                         shutil.rmtree(into, ignore_errors=True)
