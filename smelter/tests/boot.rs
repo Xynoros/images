@@ -73,7 +73,6 @@ fn document() -> Value {
         "embedding": {"type": "ollama", "model": "nomic-embed-text", "baseUrl": "http://127.0.0.1:1"},
         "vectors": {"type": "qdrant", "host": "127.0.0.1", "port": 1, "tokenEnv": "QDRANT_TOKEN"},
         "chunking": {"chunkSize": 512, "overlap": 64},
-        "pdfsAtOnce": 1,
         "cursorsPath": "/tmp/xynolog/smelter-cursors.json",
         "port": 24101,
         "logLevel": "warn",
@@ -100,23 +99,17 @@ fn written(name: &str, document: &Value) -> PathBuf {
 }
 
 /// A Smelter to be started with `arguments`, and nothing in its environment
-/// but `environment` and the machine's `PATH`.
+/// but `environment`.
 fn smelter(arguments: &[&str], environment: &[(&str, &str)]) -> Command {
-    let mut smelter = service(
+    service(
         env!("CARGO_BIN_EXE_xynolog-smelter"),
         arguments,
         environment,
-    );
-    // Where the programs it runs are found: what it starts is the `tesseract` its machine has.
-    smelter.env(
-        "PATH",
-        std::env::var("PATH").expect("the tests run with a PATH"),
-    );
-    smelter
+    )
 }
 
 /// What a Smelter started with `arguments` and nothing in its environment
-/// but `environment` and the machine's `PATH` said, refusing to start.
+/// but `environment` said, refusing to start.
 async fn refused(arguments: &[&str], environment: &[(&str, &str)]) -> String {
     process::refused(smelter(arguments, environment)).await
 }
@@ -268,7 +261,7 @@ async fn stood_in(knowledge_base: KnowledgeBase) -> StoodIn {
 /// The stream the Smelter asks its knowledge base on, opened: the channels
 /// `confirming_channels` names, which
 /// `packages/rust/service/tests/knowledge_base.rs` holds to be the answer's
-/// replies and not `smelt:rebuild-anchors`, which it cannot answer yet.
+/// replies alone.
 fn asked_on() -> String {
     format!("opened {}", confirming_channels().join(" "))
 }
@@ -315,24 +308,6 @@ async fn where_the_knowledge_base_says_it_is_another_it_refuses_naming_both_and_
             "The knowledge base at the gateway is did:web:example.github.io:other-kb, and the document names did:web:example.github.io:example-kb"
         )
     );
-}
-
-/// It is started with its secret, and it runs programs that open what somebody
-/// else made, as its own user.
-#[tokio::test]
-async fn it_is_hidden_from_its_own_user() {
-    let (issuer, port) = listening().await;
-    let realm = format!("http://127.0.0.1:{port}/realms/xynolog");
-    let running = started_on("hidden", &with("identity", json!({"issuer": realm})))
-        .spawn()
-        .expect("it is started");
-
-    let _unanswered = dialled(&issuer).await;
-    let pid = running.id().expect("it is running");
-    let refused = std::fs::read(format!("/proc/{pid}/environ")).expect_err("it is hidden");
-    assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
-    tell_to_stop(pid).await;
-    exited(running.wait_with_output()).await;
 }
 
 #[tokio::test]

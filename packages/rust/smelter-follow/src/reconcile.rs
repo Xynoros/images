@@ -1,5 +1,5 @@
-//! The work a Smelter plans when it starts: what its index and its
-//! anchored-text store hold, held to what the catalog says they should.
+//! The work a Smelter plans when it starts: what its index holds, held to what
+//! the catalog says it should.
 //!
 //! Protocol's `specs/src/smelter/reconcile-cases.json` is the rule, and
 //! protocol/contract/SMELTER.md § Reconcile says it in prose;
@@ -8,11 +8,11 @@
 //! nothing and logs nothing. The reads are the Smelter's, and so is doing
 //! the work.
 //!
-//! **A checksum is compared as it is written.** The checksum on a resource's
-//! points, the key of an anchored-text entry and the checksum the catalog
-//! states for a resource's display are each the SHA-256 of the
-//! bytes, in lower-case hex and with nothing before it: the Archivist writes
-//! that, and the Smelter writes the other two. A plan compares them as text.
+//! **A checksum is compared as it is written.** The checksums on a resource's
+//! points, and those the catalog states for its display and for its anchored
+//! text, are each the SHA-256 of the bytes, in lower-case hex and with
+//! nothing before it: the Archivist writes that, and so does the Smelter. A
+//! plan compares them as text.
 //!
 //! **So is a media type.** A resource's points state the media type its
 //! bytes were read as, which is the one the Archivist answered them with: the
@@ -21,9 +21,13 @@
 //! as text.
 //!
 //! **A decline is remembered.** A resource whose bytes gave no text has no
-//! points, and the index remembers which bytes those were and what they were
-//! read as. A plan does not set out to index such a resource again while the
-//! catalog states those bytes and that type of it.
+//! points, and the index remembers which bytes those were, what they were
+//! read as, and which anchored text said so. A plan does not set out to index
+//! such a resource again while the catalog states the same of it.
+//!
+//! **A resource whose text is derived and that has none is left as it is.**
+//! There is nothing to index until somebody adds a text of its present bytes.
+//! What the index holds of it stays, whatever that was made from.
 //!
 //! **Entity types are compared as sets:** in no order, and a type stated
 //! twice is stated once. A resource's are compared, and so are those of an
@@ -35,26 +39,78 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use xynolog::anchored_text::anchored_text_checksum;
 use xynolog::annotations::{annotation_exact_text, entity_types};
-use xynolog::media_types::{TextSource, text_source_of, yields_geometry_of};
+use xynolog::media_types::{TextSource, text_source_of};
 use xynolog::resources::{primary_representation, resource_entity_types};
 use xynolog::types::{Annotation, AnnotationId, ResourceDescriptor, ResourceId};
 use xynolog_vectors::store::{AnnotationStamp, Declined, ResourceStamp};
 
+/// Where the text of a resource is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Text {
+    /// It is the display's bytes, decoded.
+    Decoded,
+    /// It is the anchored text of this checksum; `None` where the resource has
+    /// none that was read from the bytes its display has now.
+    Derived(Option<String>),
+}
+
 /// What the catalog says of a resource whose media type has text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Embeddable {
-    /// The checksum of its display: of the bytes a Smelter
-    /// would read. `None` where the catalog states none.
+    /// The checksum of its display. `None` where the catalog states none.
     pub checksum: Option<String>,
-    /// The media type of its display, as the catalog states
-    /// it: what a Smelter would read its bytes as.
+    /// The media type of its display, as the catalog states it.
     pub media_type: String,
+    pub text: Text,
     /// Its entity types, which its points are to carry.
     pub entity_types: BTreeSet<String>,
-    /// Whether reading its text gives where each run of it is on a page:
-    /// whether its bytes should have an anchored-text entry.
-    pub yields_geometry: bool,
+}
+
+/// What the index says something of a resource's was made from, its points or
+/// what is remembered of its decline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MadeFrom<'a> {
+    pub checksum: Option<&'a str>,
+    pub media_type: Option<&'a str>,
+    pub anchored_text: Option<&'a str>,
+}
+
+impl<'a> From<&'a ResourceStamp> for MadeFrom<'a> {
+    fn from(points: &'a ResourceStamp) -> MadeFrom<'a> {
+        MadeFrom {
+            checksum: points.content_checksum.as_deref(),
+            media_type: points.media_type.as_deref(),
+            anchored_text: points.anchored_text_checksum.as_deref(),
+        }
+    }
+}
+
+impl<'a> From<&'a Declined> for MadeFrom<'a> {
+    fn from(declined: &'a Declined) -> MadeFrom<'a> {
+        MadeFrom {
+            checksum: Some(&declined.content_checksum),
+            media_type: Some(&declined.media_type),
+            anchored_text: declined.anchored_text_checksum.as_deref(),
+        }
+    }
+}
+
+impl Embeddable {
+    /// Whether `made` is known to be of the text the resource has: of its
+    /// bytes, read as its media type, and of its anchored text where its text
+    /// is one. A catalog that states no checksum does not say which bytes the
+    /// resource has, so nothing is known to be of them.
+    pub fn is_of_its_text(&self, made: MadeFrom<'_>) -> bool {
+        self.checksum.is_some()
+            && made.checksum == self.checksum.as_deref()
+            && made.media_type == Some(self.media_type.as_str())
+            && match &self.text {
+                Text::Decoded => true,
+                Text::Derived(text) => text.is_some() && made.anchored_text == text.as_deref(),
+            }
+    }
 }
 
 /// One item of planned work.
@@ -65,9 +121,6 @@ pub enum Work {
     /// Rewrite the entity types a resource's points carry. Nothing is
     /// embedded.
     Restamp(ResourceId),
-    /// Derive a resource's anchored text again. Nothing is embedded, and the
-    /// index is not touched.
-    Reanchor(ResourceId),
     /// Take a resource's points out, and what is remembered of its decline.
     Purge(ResourceId),
     /// Index an annotation that quotes text, on a resource of the catalog.
@@ -86,7 +139,7 @@ pub enum Work {
     PurgeAnnotation(AnnotationId),
 }
 
-/// What the index and the anchored-text store hold when a start reads them.
+/// What the index holds when a start reads it.
 #[derive(Debug, Clone, Default)]
 pub struct Held {
     /// The stamp of each resource the index holds points for.
@@ -96,8 +149,6 @@ pub struct Held {
     /// Each annotation the index holds a point for. A plan reads its entity
     /// types alone.
     pub annotations: BTreeMap<AnnotationId, AnnotationStamp>,
-    /// The keys of the anchored-text store.
-    pub anchored: BTreeSet<String>,
 }
 
 /// Whether an annotation quotes text: whether the text its target quotes has
@@ -106,32 +157,39 @@ pub fn quotes_text(annotation: &Annotation) -> bool {
     !annotation_exact_text(annotation).trim().is_empty()
 }
 
+/// What the catalog says of a resource, where its media type has text. Whether
+/// a type has text, and whether that is derived, is asked of the type
+/// (`xynolog::media_types`), and which anchored text a resource has is the
+/// rule every reader takes one by (`xynolog::anchored_text`). A resource with
+/// no display has no media type, and so no text.
+pub fn embeddable(resource: &ResourceDescriptor) -> Option<Embeddable> {
+    let display = primary_representation(resource)?;
+    let text = match text_source_of(&display.media_type) {
+        TextSource::None => return None,
+        TextSource::Decode => Text::Decoded,
+        TextSource::Derived => {
+            Text::Derived(anchored_text_checksum(resource).ok().map(str::to_owned))
+        }
+    };
+    Some(Embeddable {
+        checksum: display.checksum.clone(),
+        media_type: display.media_type.clone(),
+        text,
+        entity_types: resource_entity_types(resource).iter().cloned().collect(),
+    })
+}
+
 /// The resources whose media type has text, each with what the catalog says
-/// of it. Whether a type has text, and whether reading it gives places on a
-/// page, is asked of the type (`xynolog::media_types`). A resource with no
-/// display has no media type, and so no text.
+/// of it.
 pub fn classify_embeddable(resources: &[ResourceDescriptor]) -> BTreeMap<ResourceId, Embeddable> {
     resources
         .iter()
-        .filter_map(|resource| {
-            let representation = primary_representation(resource)?;
-            let media_type = representation.media_type.as_str();
-            if text_source_of(media_type) == TextSource::None {
-                return None;
-            }
-            let embeddable = Embeddable {
-                checksum: representation.checksum.clone(),
-                media_type: media_type.to_owned(),
-                entity_types: resource_entity_types(resource).iter().cloned().collect(),
-                yields_geometry: yields_geometry_of(media_type),
-            };
-            Some((resource.id.clone(), embeddable))
-        })
+        .filter_map(|resource| Some((resource.id.clone(), embeddable(resource)?)))
         .collect()
 }
 
-/// The work that brings an index and an anchored-text store to what the
-/// catalog says, in an order it can be done in.
+/// The work that brings an index to what the catalog says, in an order it can
+/// be done in.
 ///
 /// `embeddable` is `classify_embeddable`'s answer for the catalog's
 /// resources, and `live` every annotation of every resource of the catalog,
@@ -159,50 +217,29 @@ pub fn plan_reconcile(
         .collect();
 
     for (resource, catalog) in embeddable {
-        let unanchored =
-            |checksum: &String| catalog.yields_geometry && !held.anchored.contains(checksum);
-        let Some(indexed) = held.resources.get(resource) else {
-            let remembered = held.declined.get(resource);
-            let declined_as_stated = remembered.is_some_and(|remembered| {
-                catalog.checksum.as_ref() == Some(&remembered.content_checksum)
-                    && catalog.media_type == remembered.media_type
-            });
-            if !declined_as_stated {
-                // No points, and no decline of the bytes and the type the catalog states. A catalog that
-                // states no checksum does not say that the bytes are the ones that were declined.
-                work.push(Work::Embed(resource.clone()));
-            } else if catalog.checksum.as_ref().is_some_and(unanchored) {
-                // Declined, and the store has lost what the document was declined by: that is derived
-                // again.
-                work.push(Work::Reanchor(resource.clone()));
+        let points = held.resources.get(resource);
+        let to_embed = match (&catalog.text, points) {
+            (Text::Derived(None), _) => false,
+            (_, None) => !held
+                .declined
+                .get(resource)
+                .is_some_and(|declined| catalog.is_of_its_text(declined.into())),
+            // A catalog that states no checksum does not say whether the bytes changed: points read as the
+            // type it states are left alone.
+            (_, Some(points)) if catalog.checksum.is_none() => {
+                points.media_type.as_ref() != Some(&catalog.media_type)
             }
-            continue;
+            (_, Some(points)) => !catalog.is_of_its_text(points.into()),
         };
-        if catalog
-            .checksum
-            .as_ref()
-            .is_some_and(|checksum| indexed.content_checksum.as_ref() != Some(checksum))
-        {
-            // Points made from earlier bytes, or points that state no checksum at all. Indexing reads the
-            // entity types afresh too.
+        if to_embed {
+            // Indexing reads the entity types afresh too.
             work.push(Work::Embed(resource.clone()));
-            continue;
-        }
-        if indexed.media_type.as_ref() != Some(&catalog.media_type) {
-            // The same bytes, read as another type or as none that is stated: another text.
-            work.push(Work::Embed(resource.clone()));
-            continue;
-        }
-        let carried: BTreeSet<&String> = indexed.entity_types.iter().collect();
-        if carried != catalog.entity_types.iter().collect() {
+        } else if let Some(points) = points {
             // A tag changes no byte, so the checksums say nothing of it.
-            work.push(Work::Restamp(resource.clone()));
-        }
-        // Beside a restamp or alone: each mends its own half. A catalog that states no checksum does not
-        // say whether the bytes changed, so nothing is derived again for it. The store is asked by the
-        // checksum, which is what names the bytes, and not by the resource.
-        if catalog.checksum.as_ref().is_some_and(unanchored) {
-            work.push(Work::Reanchor(resource.clone()));
+            let carried: BTreeSet<&String> = points.entity_types.iter().collect();
+            if carried != catalog.entity_types.iter().collect() {
+                work.push(Work::Restamp(resource.clone()));
+            }
         }
     }
 

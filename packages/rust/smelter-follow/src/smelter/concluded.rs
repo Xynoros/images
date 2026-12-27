@@ -37,8 +37,8 @@ impl<K: Kit> Inner<K> {
                 said::not_indexed(
                     resource,
                     declined.reason,
-                    &declined.content_type,
-                    &declined.checksum,
+                    &declined.source.media_type,
+                    &declined.source.checksum,
                 )
                 .write();
                 // A decline is a decision, and the index is made to agree with it: a resource whose bytes give
@@ -47,18 +47,20 @@ impl<K: Kit> Inner<K> {
                     // A type that has no text: the catalog says as much, and a start plans nothing of it.
                     self.index.delete_resource_vectors(resource).await?;
                 } else {
-                    // A type that has text, and bytes that gave none: remembered by their checksum, so that a
-                    // start does not read them again to learn the same.
+                    // A type that has text, and bytes that gave none: remembered by their checksum, and by
+                    // the anchored text's that says so, so that a start does not read them again to learn the
+                    // same.
                     let remembered = DeclinedPoints {
-                        content_checksum: declined.checksum.clone(),
-                        media_type: declined.content_type.clone(),
+                        content_checksum: declined.source.checksum.clone(),
+                        anchored_text_checksum: declined.source.anchored_text_checksum.clone(),
+                        media_type: declined.source.media_type.clone(),
                         reason: declined.reason.as_str().to_owned(),
                     };
                     self.index.decline_resource(resource, &remembered).await?;
                 }
                 self.settle(SmeltSettled {
                     resource_id: resource.clone(),
-                    content_checksum: declined.checksum,
+                    content_checksum: declined.source.checksum,
                     outcome: SmeltSettledOutcome::Skipped,
                     reason: Some(declined.reason),
                 })

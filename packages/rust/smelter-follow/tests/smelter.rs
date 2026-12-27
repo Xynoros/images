@@ -1,44 +1,41 @@
 //! The Smelter through a rig, rule by rule of protocol/contract/SMELTER.md.
 //!
 //! The Smelter is a real one (`rig::Rig`), over a transport a test scripts,
-//! an index in the process, a provider that keeps what it was asked, and the
-//! Archivist's anchored-text store played in the process
-//! (`rig::PlayedStore`). What stands in for the Archivist is the rig's
-//! `World`. A test changes it as a record is changed, and each change answers
-//! its event: delivered, it is a change the Smelter followed, and kept back,
-//! one it missed.
+//! an index in the process, and a provider that keeps what it was asked. What
+//! stands in for the Archivist is the rig's `World`. A test changes it as a
+//! record is changed, and each change answers its event: delivered, it is a
+//! change the Smelter followed, and kept back, one it missed.
 //!
-//! What the Smelter logs goes to the process's standard output, which no
-//! test reads. Where a Python test held a line of the log, the port holds
-//! what was done; the lines of the protocol's table are held as values
-//! (`tests/messages.rs`).
+//! What the Smelter logs goes to the process's standard output. One test here
+//! reads it: that a text which cannot be used is said to be unread. Where a
+//! Python test held another line of the log, the port holds what was done; the
+//! lines of the protocol's table are held as values (`tests/messages.rs`).
 
 mod rig;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use futures::FutureExt;
 use rig::{
-    DIMENSIONS, Indexed, PlayedStore, Provider, Rig, Setup, World, a_while, checksum_of, drawn,
-    held_by, id, indexed, point, scanned, skipped, until, within,
+    DIMENSIONS, Indexed, Provider, Rig, Setup, Signal, World, a_while, checksum_of, declining,
+    held_by, id, indexed, point, read_from_pixels, saying, skipped, until, within,
 };
 use serde_json::{Map, Value, json};
+use xynolog::anchored_text::unpack_anchored_text;
 use xynolog::errors::{TransportError, TransportErrorCode};
-use xynolog::service_texts::smelter_messages_refusals_rebuild_incomplete;
 use xynolog::transport::Frame;
 use xynolog::types::{
-    AnnotationId, BusFrame, ConnectionState, ExtractionDeclined, ExtractionDeclinedKind,
-    ExtractionDeclinedReason, ExtractionMethod, ExtractionOutcome, FollowerFollowingSweep, KbDid,
-    Motivation, SmelterHealthIndex, SmelterHealthReconcile, SmelterHealthReconcilePhase,
+    AnnotationId, BusFrame, ConnectionState, FollowerFollowingSweep, KbDid, Motivation,
+    SmelterHealthIndex, SmelterHealthReconcile, SmelterHealthReconcilePhase,
     SmelterReconcileSummary,
 };
-use xynolog_pdf_text::extraction::LARGEST_PDF_BYTES;
-use xynolog_pdf_text::pdf_reader::{PdfEncrypted, PdfUnreadable, ReaderFailed, Unopened};
-use xynolog_pdf_text::scripted::ScriptedDocument;
+use xynolog_logging::testing::{line_of, logged_by, logging};
+use xynolog_protocol_data::smelter_messages;
 use xynolog_service::content::Content;
-use xynolog_smelter_follow::anchored::AnchoredTexts;
+use xynolog_smelter_follow::said;
 use xynolog_text::{Chunking, chunk_text};
 use xynolog_vectors::store::{
     AnnotationPayload, Declined, ResourceStamp, SearchFilter, SearchOptions, VectorReader,
@@ -51,46 +48,19 @@ const LATER: &[u8] = b"Charles Babbage designed the engine it was for.";
 const NEWER: &[u8] = b"Neither of them saw it run.";
 /// A text of more than one chunk, when it is cut by `small`.
 const LONG: &[u8] = b"Ada Lovelace wrote the first program. Charles Babbage designed the engine it was for. Neither of them saw it run.";
+/// Bytes that are text and nothing but white space.
+const BLANK: &[u8] = b"  \n\t  ";
 const PNG: &[u8] = b"\x89PNG and the bytes of a picture";
-const SCAN: &[u8] = b"%PDF the bytes of a scan";
 const PDF: &[u8] = b"%PDF the bytes of a document";
 const OTHER_PDF: &[u8] = b"%PDF the bytes of another document";
-/// Bytes stored as a PDF that are none: a rig's reader opens only the bytes it
-/// was told of.
-const NO_PDF: &[u8] = b"%PDF bytes the reader was told nothing of";
+/// What the anchored texts of a document say.
+const ITS_WORDS: &str = "The treaty was signed at St. Louis.";
+const OTHER_WORDS: &str = "The treaty of 1804 was signed at St. Louis.";
+/// The bytes of a file that is no anchored text.
+const NO_ANCHORED_TEXT: &[u8] = b"{\"text\": \"no line\"}";
 
 const MARKDOWN: &str = "text/markdown";
 const A_PDF: &str = "application/pdf";
-
-/// A document with text of its own.
-fn written() -> ScriptedDocument {
-    drawn(&["Ada Lovelace wrote the first program"])
-}
-
-/// A rig whose reader of PDFs knows each of `pdfs` as a document with text
-/// of its own.
-fn reading(pdfs: &[&[u8]]) -> Setup {
-    Setup {
-        pdfs: pdfs
-            .iter()
-            .map(|pdf| (pdf.to_vec(), Ok::<_, Unopened>(written())))
-            .collect(),
-        ..Setup::default()
-    }
-}
-
-/// The correlation id of each answer, in order.
-fn correlations(answers: &[BusFrame]) -> Vec<String> {
-    answers
-        .iter()
-        .map(|answer| {
-            answer
-                .correlation_id
-                .clone()
-                .expect("an answer names its command")
-        })
-        .collect()
-}
 
 fn small() -> Chunking {
     Chunking::new(8, 2).expect("8 tokens cut a text")
@@ -121,24 +91,51 @@ fn strings(each: &[&str]) -> Vec<String> {
 }
 
 /// What a resource's points say of it, when they were made from `data`, read
-/// as `media_type`.
-fn stamp_as(
-    data: &[u8],
-    entity_types: &[&str],
-    machine_read: bool,
-    media_type: &str,
-) -> ResourceStamp {
+/// as `media_type` and decoded.
+fn stamp_as(data: &[u8], entity_types: &[&str], media_type: &str) -> ResourceStamp {
     ResourceStamp {
         content_checksum: Some(checksum_of(data)),
+        anchored_text_checksum: None,
         media_type: Some(media_type.to_owned()),
         entity_types: strings(entity_types),
-        machine_read,
+        machine_read: false,
     }
 }
 
 /// What a resource's points say of it, when they were made from Markdown.
 fn stamp(data: &[u8], entity_types: &[&str]) -> ResourceStamp {
-    stamp_as(data, entity_types, false, MARKDOWN)
+    stamp_as(data, entity_types, MARKDOWN)
+}
+
+/// What a PDF's points say of it, when they were made from this anchored text
+/// of `data`.
+fn stamp_of(data: &[u8], anchored_text: &[u8]) -> ResourceStamp {
+    ResourceStamp {
+        anchored_text_checksum: Some(checksum_of(anchored_text)),
+        ..stamp_as(data, &[], A_PDF)
+    }
+}
+
+/// What is remembered of a PDF that was skipped for what this anchored text
+/// of `data` says.
+fn declined_by(data: &[u8], anchored_text: &[u8], reason: &str) -> Declined {
+    Declined {
+        content_checksum: checksum_of(data),
+        anchored_text_checksum: Some(checksum_of(anchored_text)),
+        media_type: A_PDF.to_owned(),
+        reason: reason.to_owned(),
+    }
+}
+
+/// What is remembered of a resource whose bytes were decoded and are nothing
+/// but white space.
+fn blank(data: &[u8]) -> Declined {
+    Declined {
+        content_checksum: checksum_of(data),
+        anchored_text_checksum: None,
+        media_type: "text/plain".to_owned(),
+        reason: "empty".to_owned(),
+    }
 }
 
 fn by_name<T>(entries: Vec<(&str, T)>) -> BTreeMap<String, T> {
@@ -165,7 +162,6 @@ struct CameTo {
     unavailable: u64,
     failed: u64,
     restamped: u64,
-    reanchored: u64,
     resources_purged: u64,
     annotations: u64,
     annotations_restamped: u64,
@@ -182,7 +178,6 @@ impl CameTo {
             resources_unavailable: self.unavailable,
             resources_failed: self.failed,
             resources_restamped: self.restamped,
-            resources_reanchored: self.reanchored,
             resource_vectors_deleted: self.resources_purged,
             annotations_embedded: self.annotations,
             annotations_restamped: self.annotations_restamped,
@@ -244,25 +239,25 @@ async fn it_reads_the_record_from_the_archivist_over_the_bus_and_a_resources_ann
 }
 
 #[tokio::test]
-async fn it_answers_one_command_and_emits_one_signal() {
-    let rig = Rig::start(reading(&[PDF])).await;
+async fn it_answers_no_command_and_emits_one_signal() {
+    let rig = Rig::start(Setup::default()).await;
     rig.happened(&[
         rig.world.put("res-1", TEXT, MARKDOWN),
         rig.world.tag("res-1", "Person"),
         rig.world
             .annotate("res-1", "ann-1", Some("Ada Lovelace"), &[]),
         rig.world.put("img-1", PNG, "image/png"),
+        rig.world.put("pdf-1", PDF, A_PDF),
+        rig.world.add_text("pdf-1", &saying(ITS_WORDS)),
     ])
     .await;
-    rig.world.put("pdf-1", PDF, A_PDF);
+    rig.world.put("pdf-2", PDF, A_PDF);
     rig.smelter
         .reconcile()
         .await
         .expect("the reconcile is done");
-    rig.rebuild("c-1", None);
-    rig.settled().await;
 
-    // Beside what it asks of the Archivist, it says a decision and the answer to a rebuild, and records nothing.
+    // Beside what it asks of the Archivist, it says a decision, and records nothing.
     let asked: BTreeSet<String> = rig
         .transport
         .faulty
@@ -278,13 +273,7 @@ async fn it_answers_one_command_and_emits_one_signal() {
         .map(|frame| frame.bus_frame.channel)
         .filter(|channel| !asked.contains(channel))
         .collect();
-    assert_eq!(
-        emitted,
-        BTreeSet::from([
-            "smelt:settled".to_owned(),
-            "smelt:rebuild-anchors-ok".to_owned()
-        ])
-    );
+    assert_eq!(emitted, BTreeSet::from(["smelt:settled".to_owned()]));
     rig.close().await;
 }
 
@@ -873,7 +862,6 @@ async fn a_type_whose_bytes_are_its_text_is_decoded() {
             by_name(vec![("res-1", vec![text(TEXT)])]),
             "{content_type}"
         );
-        assert!(rig.reader.opened().is_empty());
         rig.close().await;
     }
 }
@@ -900,7 +888,7 @@ async fn bytes_in_a_charset_the_encoding_standard_reads_are_the_text_it_reads_th
         );
         assert_eq!(
             held.stamps,
-            by_name(vec![("res-1", stamp_as(data, &[], false, content_type))]),
+            by_name(vec![("res-1", stamp_as(data, &[], content_type))]),
             "{content_type}"
         );
         assert_eq!(
@@ -955,33 +943,6 @@ async fn a_text_in_a_charset_no_reader_decodes_is_an_event_that_fails() {
         assert_eq!(rig.smelter.following().stopped, 1, "{content_type}");
         rig.close().await;
     }
-}
-
-#[tokio::test]
-async fn a_pdfs_text_is_derived_from_the_document() {
-    let rig = Rig::start(reading(&[PDF])).await;
-    rig.happened(&[rig.world.put("pdf-1", PDF, A_PDF)]).await;
-
-    let Some(ExtractionOutcome::ExtractedText(derived)) = rig.store.kept(&checksum_of(PDF)) else {
-        panic!("the document's text is kept");
-    };
-    assert!(
-        derived
-            .text
-            .contains("Ada Lovelace wrote the first program")
-    );
-    let held = rig.indexed().await;
-    // Read from the document's own text, and so with no mark of pixels.
-    assert_eq!(
-        held.stamps,
-        by_name(vec![("pdf-1", stamp_as(PDF, &[], false, A_PDF))])
-    );
-    assert_eq!(
-        held.chunks,
-        by_name(vec![("pdf-1", vec![derived.text.clone()])])
-    );
-    assert_eq!(rig.reader.opened(), vec![PDF.to_vec()]);
-    rig.close().await;
 }
 
 #[tokio::test]
@@ -1083,28 +1044,32 @@ async fn a_point_carries_its_chunks_text_the_checksum_of_the_bytes_and_the_resou
 
 #[tokio::test]
 async fn text_read_from_pixels_is_marked_on_every_point_made_from_it() {
-    let (document, read) = scanned(7, &["Ada", "Lovelace", "wrote", "it"]);
+    let read = read_from_pixels(ITS_WORDS);
     let rig = Rig::start(Setup {
-        pdfs: vec![(SCAN.to_vec(), Ok(document))],
-        reads: vec![read],
         chunking: Chunking::new(2, 0).expect("2 tokens cut a text"),
         ..Setup::default()
     })
     .await;
-    rig.happened(&[rig.world.put("scan-1", SCAN, A_PDF)]).await;
+    rig.happened(&[
+        rig.world.put("scan-1", PDF, A_PDF),
+        rig.world.add_text("scan-1", &read),
+    ])
+    .await;
 
-    let Some(ExtractionOutcome::ExtractedText(derived)) = rig.store.kept(&checksum_of(SCAN)) else {
-        panic!("the scan's text is kept");
-    };
-    assert_eq!(derived.method, ExtractionMethod::Ocr);
     assert_eq!(
         rig.indexed().await.stamps,
-        by_name(vec![("scan-1", stamp_as(SCAN, &[], true, A_PDF))])
+        by_name(vec![(
+            "scan-1",
+            ResourceStamp {
+                machine_read: true,
+                ..stamp_of(PDF, &read)
+            }
+        )])
     );
     let every = rig
         .index
         .search_resources(
-            &deterministic_vector("Ada", DIMENSIONS),
+            &deterministic_vector("The", DIMENSIONS),
             &limited(100, None),
         )
         .await
@@ -1120,8 +1085,10 @@ async fn only_a_resource_whose_bytes_gave_text_has_points() {
     rig.happened(&[
         rig.world.put("res-1", TEXT, MARKDOWN),
         rig.world.put("img-1", PNG, "image/png"),
-        rig.world.put("res-2", b"  \n\t  ", "text/plain"),
-        rig.world.put("pdf-1", NO_PDF, A_PDF),
+        rig.world.put("res-2", BLANK, "text/plain"),
+        rig.world.put("pdf-1", PDF, A_PDF),
+        rig.world.add_text("pdf-1", &declining("corrupt")),
+        rig.world.put("pdf-2", PDF, A_PDF),
     ])
     .await;
 
@@ -1217,23 +1184,20 @@ async fn an_annotation_that_quotes_no_text_or_only_white_space_has_no_point() {
 #[tokio::test]
 async fn an_annotation_takes_the_mark_of_pixels_from_its_resources_points_and_works_nothing_out_again()
  {
-    let (document, read) = scanned(7, &["Ada", "Lovelace", "wrote", "it"]);
-    let rig = Rig::start(Setup {
-        pdfs: vec![(SCAN.to_vec(), Ok(document))],
-        reads: vec![read],
-        ..Setup::default()
-    })
-    .await;
+    let read = read_from_pixels("Ada Lovelace wrote it");
+    let rig = Rig::start(Setup::default()).await;
     rig.happened(&[
-        rig.world.put("scan-1", SCAN, A_PDF),
+        rig.world.put("scan-1", PDF, A_PDF),
+        rig.world.add_text("scan-1", &read),
         rig.world
             .annotate("scan-1", "ann-1", Some("Ada Lovelace"), &[]),
     ])
     .await;
-    // The same scan under another name, whose bytes could not be read: it has no points, and there is no mark to read.
+    // The same scan under another name, whose text could not be read: it has no points, and there is no mark to read.
     rig.world.held().unread.insert("scan-2".to_owned());
     rig.happened(&[
-        rig.world.put("scan-2", SCAN, A_PDF),
+        rig.world.put("scan-2", PDF, A_PDF),
+        rig.world.add_text("scan-2", &read),
         rig.world
             .annotate("scan-2", "ann-2", Some("Ada Lovelace"), &[]),
     ])
@@ -1246,9 +1210,12 @@ async fn an_annotation_takes_the_mark_of_pixels_from_its_resources_points_and_wo
             ("ann-2", point("scan-2", "Ada Lovelace", &[], false)),
         ])
     );
-    // The bytes were asked for once for each resource, and for neither annotation, and opened once.
-    assert_eq!(rig.world.held().read_of, strings(&["scan-1", "scan-2"]));
-    assert_eq!(rig.reader.opened(), vec![SCAN.to_vec()]);
+    // The first one's text was asked for at its making and is left alone when it is added, and the second's at
+    // both; neither annotation asked for any.
+    assert_eq!(
+        rig.world.held().texts_of,
+        strings(&["scan-1", "scan-2", "scan-2"])
+    );
     rig.close().await;
 }
 
@@ -1567,36 +1534,6 @@ async fn an_event_that_fails_stops_its_resources_record_until_the_next_sweep_and
 }
 
 #[tokio::test]
-async fn a_pdf_the_reader_fails_at_is_not_declined_and_holds_up_no_other_resource() {
-    let breaking: &[u8] = b"%PDF bytes that end what reads them";
-    let failed = Unopened::Failed(ReaderFailed("the reader was ended".to_owned()));
-    let rig = Rig::start(Setup {
-        pdfs: vec![
-            (breaking.to_vec(), Err(failed)),
-            (PDF.to_vec(), Ok(written())),
-        ],
-        ..Setup::default()
-    })
-    .await;
-
-    rig.happened(&[
-        rig.world.put("breaks", breaking, A_PDF),
-        rig.world.put("res-1", PDF, A_PDF),
-        rig.world.put("res-2", TEXT, MARKDOWN),
-    ])
-    .await;
-
-    // The others are indexed. Of the one that failed nothing is said or stored: no text, and no reason it has none.
-    let mut signals = rig.signals();
-    signals.sort_by_key(|signal| format!("{signal:?}"));
-    assert_eq!(signals, vec![indexed("res-1", PDF), indexed("res-2", TEXT)]);
-    assert_eq!(rig.store.keys().len(), 1);
-    assert_eq!(rig.store.kept(&checksum_of(breaking)), None);
-    assert_eq!(rig.smelter.following().stopped, 1);
-    rig.close().await;
-}
-
-#[tokio::test]
 async fn planned_work_takes_its_turn_among_a_resources_events_and_puts_back_nothing_a_later_event_changed()
  {
     // A resource the record holds and no cursor names: the Smelter's start is a reconcile, which plans to index it.
@@ -1634,53 +1571,8 @@ async fn planned_work_takes_its_turn_among_a_resources_events_and_puts_back_noth
 
 // ── What it decides ────────────────────────────────────────────────────
 
-/// Bytes a Smelter declines, the type they are stored under, and what a
-/// rig's reader and its engine are told of them.
-fn declined_for(reason: &str) -> (Vec<u8>, &'static str, Setup) {
-    let reading = |pdfs, reads| Setup {
-        pdfs,
-        reads,
-        ..Setup::default()
-    };
-    match reason {
-        "no-extractor" => (PNG.to_vec(), "image/png", Setup::default()),
-        // Nothing but white space, which U+0085 and U+3000 are.
-        "empty" => (
-            " \n\t\u{85}\u{3000}".as_bytes().to_vec(),
-            "text/plain",
-            Setup::default(),
-        ),
-        "no-text-layer" => {
-            // A scan in which the engine reads nothing.
-            let (document, read) = scanned(3, &[]);
-            (
-                PDF.to_vec(),
-                A_PDF,
-                reading(vec![(PDF.to_vec(), Ok(document))], vec![read]),
-            )
-        }
-        "encrypted" => {
-            let refused =
-                Unopened::Encrypted(PdfEncrypted("the document asks for a password".to_owned()));
-            (
-                PDF.to_vec(),
-                A_PDF,
-                reading(vec![(PDF.to_vec(), Err(refused))], Vec::new()),
-            )
-        }
-        "corrupt" => {
-            let refused = Unopened::Unreadable(PdfUnreadable("the bytes are no PDF".to_owned()));
-            (
-                PDF.to_vec(),
-                A_PDF,
-                reading(vec![(PDF.to_vec(), Err(refused))], Vec::new()),
-            )
-        }
-        // Declined by its size alone, before a reader is handed it: the reader is told nothing.
-        "too-large" => (vec![0; LARGEST_PDF_BYTES + 1], A_PDF, Setup::default()),
-        _ => panic!("{reason} is no reason a resource is skipped for"),
-    }
-}
+/// Nothing but white space, which U+0085 and U+3000 are.
+const WHITE_SPACE: &str = " \n\t\u{85}\u{3000}";
 
 #[tokio::test]
 async fn every_decision_is_signalled_with_the_resource_the_checksum_and_the_outcome() {
@@ -1744,10 +1636,15 @@ async fn indexed_is_signalled_once_the_points_are_written() {
     rig.close().await;
 }
 
-async fn a_skipped_resource_has_no_points(reason: &str) {
-    let (data, content_type, setup) = declined_for(reason);
-    let checksum = checksum_of(&data);
-    let rig = Rig::start(setup).await;
+/// A resource that had text is given `data`, and then `anchored_text` of it
+/// where there is one: it is skipped for `reason`.
+async fn a_skipped_resource_has_no_points(
+    data: &[u8],
+    content_type: &str,
+    anchored_text: Option<&[u8]>,
+    reason: &str,
+) {
+    let rig = Rig::start(Setup::default()).await;
     let index = rig.index.clone();
     let at_the_signal = before_each_signal(&rig, move || {
         let index = index.clone();
@@ -1759,14 +1656,19 @@ async fn a_skipped_resource_has_no_points(reason: &str) {
     assert_eq!(rig.index.count().await.expect("counted"), 1);
     rig.provider.forget_asked();
 
-    rig.happened(&[rig.world.put("res-1", &data, content_type)])
+    rig.happened(&[rig.world.put("res-1", data, content_type)])
         .await;
+    if let Some(anchored_text) = anchored_text {
+        rig.happened(&[rig.world.add_text("res-1", anchored_text)])
+            .await;
+    }
 
     assert_eq!(rig.index.count().await.expect("counted"), 0);
-    // A decline of a type that has text is remembered, by the bytes and the type. One of a type with none is
-    // not: the catalog says that much of it.
+    // A decline of a type that has text is remembered, by the bytes, the type and the anchored text that says so.
+    // One of a type with none is not: the catalog says that much of it.
     let kept = Declined {
-        content_checksum: checksum.clone(),
+        content_checksum: checksum_of(data),
+        anchored_text_checksum: anchored_text.map(checksum_of),
         media_type: content_type.to_owned(),
         reason: reason.to_owned(),
     };
@@ -1781,17 +1683,10 @@ async fn a_skipped_resource_has_no_points(reason: &str) {
     assert_eq!(seen.len(), 2);
     assert!(seen[1].stamps.is_empty());
     assert_eq!(seen[1].declined, remembered);
+    // What is signalled is the checksum of the resource's bytes, and never of its anchored text's.
     assert_eq!(
         rig.signals(),
-        vec![
-            indexed("res-1", TEXT),
-            (
-                "res-1".to_owned(),
-                checksum,
-                "skipped".to_owned(),
-                Some(reason.to_owned())
-            )
-        ]
+        vec![indexed("res-1", TEXT), skipped("res-1", data, reason)]
     );
     assert!(rig.provider.asked().is_empty());
     rig.close().await;
@@ -1799,48 +1694,43 @@ async fn a_skipped_resource_has_no_points(reason: &str) {
 
 #[tokio::test]
 async fn a_resource_of_a_type_with_no_text_is_skipped_and_has_no_points() {
-    a_skipped_resource_has_no_points("no-extractor").await;
+    a_skipped_resource_has_no_points(PNG, "image/png", None, "no-extractor").await;
 }
 
 #[tokio::test]
 async fn a_resource_whose_text_is_white_space_is_skipped_and_has_no_points() {
-    a_skipped_resource_has_no_points("empty").await;
+    a_skipped_resource_has_no_points(WHITE_SPACE.as_bytes(), "text/plain", None, "empty").await;
 }
 
 #[tokio::test]
-async fn a_scan_the_engine_reads_nothing_of_is_skipped_and_has_no_points() {
-    a_skipped_resource_has_no_points("no-text-layer").await;
+async fn a_document_whose_anchored_text_is_white_space_is_skipped_and_has_no_points() {
+    a_skipped_resource_has_no_points(PDF, A_PDF, Some(&saying(WHITE_SPACE)), "empty").await;
 }
 
 #[tokio::test]
-async fn an_encrypted_document_is_skipped_and_has_no_points() {
-    a_skipped_resource_has_no_points("encrypted").await;
-}
-
-#[tokio::test]
-async fn a_corrupt_document_is_skipped_and_has_no_points() {
-    a_skipped_resource_has_no_points("corrupt").await;
-}
-
-#[tokio::test]
-async fn a_document_too_large_is_skipped_and_has_no_points() {
-    a_skipped_resource_has_no_points("too-large").await;
+async fn a_document_whose_anchored_text_says_it_was_declined_is_skipped_for_the_reason_it_states() {
+    // Every way there is, as Protocol lists them.
+    let schema = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../protocol/specs/src/components/schemas/ExtractionDeclinedReason.json");
+    let schema: Value =
+        serde_json::from_slice(&std::fs::read(schema).expect("the schema")).expect("a schema");
+    let reasons = schema["enum"].as_array().expect("its words");
+    assert!(!reasons.is_empty());
+    for reason in reasons {
+        let reason = reason.as_str().expect("a word");
+        a_skipped_resource_has_no_points(PDF, A_PDF, Some(&declining(reason)), reason).await;
+    }
 }
 
 #[tokio::test]
 async fn a_decline_is_forgotten_when_the_resource_is_indexed_and_when_it_is_archived() {
-    let blank: &[u8] = b"  \n\t  ";
     let rig = Rig::start(Setup::default()).await;
     rig.happened(&[
-        rig.world.put("res-1", blank, "text/plain"),
-        rig.world.put("res-2", blank, "text/plain"),
+        rig.world.put("res-1", BLANK, "text/plain"),
+        rig.world.put("res-2", BLANK, "text/plain"),
     ])
     .await;
-    let kept = Declined {
-        content_checksum: checksum_of(blank),
-        media_type: "text/plain".to_owned(),
-        reason: "empty".to_owned(),
-    };
+    let kept = blank(BLANK);
     assert_eq!(
         rig.indexed().await.declined,
         by_name(vec![("res-1", kept.clone()), ("res-2", kept)])
@@ -1861,8 +1751,7 @@ async fn a_decline_is_forgotten_when_the_resource_is_indexed_and_when_it_is_arch
 
 #[tokio::test]
 async fn a_skipped_resource_keeps_the_points_of_its_annotations() {
-    let (data, content_type, setup) = declined_for("empty");
-    let rig = Rig::start(setup).await;
+    let rig = Rig::start(Setup::default()).await;
     rig.happened(&[
         rig.world.put("res-1", TEXT, MARKDOWN),
         rig.world
@@ -1870,7 +1759,7 @@ async fn a_skipped_resource_keeps_the_points_of_its_annotations() {
     ])
     .await;
 
-    rig.happened(&[rig.world.put("res-1", &data, content_type)])
+    rig.happened(&[rig.world.put("res-1", BLANK, "text/plain")])
         .await;
 
     let held = rig.indexed().await;
@@ -1948,126 +1837,508 @@ async fn a_signal_that_cannot_be_sent_does_not_undo_what_was_indexed() {
     rig.close().await;
 }
 
-// ── The anchored-text store ────────────────────────────────────────────
+// ── The anchored text ──────────────────────────────────────────────────
+
+/// The points of a PDF, `pdf-1`, that were made of what an anchored text
+/// says.
+async fn assert_is_indexed_as(rig: &Rig, data: &[u8], anchored_text: &[u8], words: &str) {
+    let held = rig.indexed().await;
+    assert_eq!(held.stamps["pdf-1"], stamp_of(data, anchored_text));
+    assert_eq!(held.chunks["pdf-1"], strings(&[words]));
+    assert!(held.declined.is_empty());
+}
 
 #[tokio::test]
-async fn what_deriving_a_pdfs_text_came_to_is_stored_under_the_checksum_a_decline_as_well_as_a_text()
- {
-    let rig = Rig::start(reading(&[PDF])).await;
+async fn a_document_with_no_anchored_text_is_not_read_and_nothing_is_decided_of_it() {
+    let rig = Rig::start(Setup::default()).await;
     rig.happened(&[
         rig.world.put("pdf-1", PDF, A_PDF),
-        rig.world.put("pdf-2", NO_PDF, A_PDF),
+        rig.world
+            .annotate("pdf-1", "ann-1", Some("the treaty"), &[]),
+        rig.world.clone_of("pdf-2", "pdf-1"),
     ])
     .await;
 
-    let Some(ExtractionOutcome::ExtractedText(derived)) = rig.store.kept(&checksum_of(PDF)) else {
-        panic!("the document's text is kept under its checksum");
-    };
-    assert!(
-        derived
-            .text
-            .contains("Ada Lovelace wrote the first program")
-    );
+    let held = rig.indexed().await;
+    assert!(held.stamps.is_empty());
+    assert!(held.declined.is_empty());
+    // What an annotation on it quotes is text, whether or not the document has one.
     assert_eq!(
-        rig.store.kept(&checksum_of(NO_PDF)),
-        Some(ExtractionOutcome::ExtractionDeclined(ExtractionDeclined {
-            kind: ExtractionDeclinedKind::Declined,
-            declined: ExtractionDeclinedReason::Corrupt,
-        }))
+        held.annotations,
+        by_name(vec![("ann-1", point("pdf-1", "the treaty", &[], false))])
     );
-    let mut both = vec![checksum_of(PDF), checksum_of(NO_PDF)];
-    both.sort();
-    assert_eq!(rig.store.list().await.expect("listed"), both);
+    assert!(rig.world.held().read_of.is_empty());
+    assert!(rig.world.held().texts_of.is_empty());
+    assert!(rig.signals().is_empty());
+    // Each event was applied: that there is no text yet is no failure.
+    assert_eq!(rig.smelter.events_processed(), 3);
+    assert_eq!(rig.smelter.following().stopped, 0);
     rig.close().await;
 }
 
 #[tokio::test]
-async fn an_entry_is_stored_before_the_decision_is_signalled() {
-    let rig = Rig::start(reading(&[PDF])).await;
-    let store = rig.store.clone();
-    let stored = before_each_signal(&rig, move || {
-        let store = store.clone();
-        async move { store.keys() }
-    });
-
+async fn a_document_is_indexed_from_the_anchored_text_it_is_given_and_its_own_bytes_are_not_read() {
+    let its_text = saying(ITS_WORDS);
+    let rig = Rig::start(Setup::default()).await;
     rig.happened(&[rig.world.put("pdf-1", PDF, A_PDF)]).await;
-    rig.happened(&[rig.world.put("pdf-2", NO_PDF, A_PDF)]).await;
+    rig.happened(&[rig.world.add_text("pdf-1", &its_text)])
+        .await;
 
-    // At each signal the entry of the bytes it speaks of was there: a text's, and then a decline's.
-    let mut both = vec![checksum_of(PDF), checksum_of(NO_PDF)];
-    both.sort();
+    // The points say which bytes the text was read from, and which text it was.
+    assert_is_indexed_as(&rig, PDF, &its_text, ITS_WORDS).await;
+    assert!(rig.world.held().read_of.is_empty());
+    assert_eq!(rig.world.held().texts_of, strings(&["pdf-1"]));
+    // Whoever waits knows the document by its bytes, and not by its text's.
+    assert_eq!(rig.signals(), vec![indexed("pdf-1", PDF)]);
+    rig.close().await;
+}
+
+#[tokio::test]
+async fn a_file_beside_a_resource_whose_bytes_are_its_text_is_not_read_for_it_whatever_it_is() {
+    let rig = Rig::start(Setup::default()).await;
+    rig.happened(&[rig.world.put("res-1", TEXT, MARKDOWN)])
+        .await;
+    let before = rig.indexed().await;
+
+    rig.happened(&[rig.world.add_text("res-1", &saying(ITS_WORDS))])
+        .await;
+
+    assert_eq!(rig.indexed().await, before);
+    assert!(rig.world.held().texts_of.is_empty());
+    assert_eq!(rig.signals(), vec![indexed("res-1", TEXT)]);
+    rig.close().await;
+}
+
+#[tokio::test]
+async fn a_newer_anchored_text_of_the_same_bytes_is_what_is_indexed_from_then_on() {
+    let (its_text, corrected) = (read_from_pixels(ITS_WORDS), saying(OTHER_WORDS));
+    let rig = Rig::start(Setup::default()).await;
+    rig.happened(&[
+        rig.world.put("pdf-1", PDF, A_PDF),
+        rig.world.add_text("pdf-1", &its_text),
+    ])
+    .await;
+    assert!(rig.indexed().await.stamps["pdf-1"].machine_read);
+
+    rig.happened(&[rig.world.add_text("pdf-1", &corrected)])
+        .await;
+
+    // It was written out by somebody, and so carries no mark of pixels.
+    assert_is_indexed_as(&rig, PDF, &corrected, OTHER_WORDS).await;
     assert_eq!(
-        *stored.lock().expect("stored"),
-        vec![vec![checksum_of(PDF)], both]
+        rig.signals(),
+        vec![indexed("pdf-1", PDF), indexed("pdf-1", PDF)]
+    );
+    rig.close().await;
+}
+
+#[tokio::test]
+async fn a_document_that_was_declined_is_indexed_from_a_text_of_it_and_skipped_again_where_a_newer_one_says_so()
+ {
+    let (declined, its_text) = (declining("no-text-layer"), saying(ITS_WORDS));
+    let rig = Rig::start(Setup::default()).await;
+    rig.happened(&[
+        rig.world.put("pdf-1", PDF, A_PDF),
+        rig.world.add_text("pdf-1", &declined),
+    ])
+    .await;
+    assert_eq!(
+        rig.indexed().await.declined,
+        by_name(vec![(
+            "pdf-1",
+            declined_by(PDF, &declined, "no-text-layer")
+        )])
+    );
+
+    rig.happened(&[rig.world.add_text("pdf-1", &its_text)])
+        .await;
+    assert_is_indexed_as(&rig, PDF, &its_text, ITS_WORDS).await;
+
+    let declined = declining("corrupt");
+    rig.happened(&[rig.world.add_text("pdf-1", &declined)])
+        .await;
+    let held = rig.indexed().await;
+    assert!(held.stamps.is_empty());
+    assert_eq!(
+        held.declined,
+        by_name(vec![("pdf-1", declined_by(PDF, &declined, "corrupt"))])
     );
     assert_eq!(
         rig.signals(),
-        vec![indexed("pdf-1", PDF), skipped("pdf-2", NO_PDF, "corrupt")]
+        vec![
+            skipped("pdf-1", PDF, "no-text-layer"),
+            indexed("pdf-1", PDF),
+            skipped("pdf-1", PDF, "corrupt")
+        ]
     );
     rig.close().await;
 }
 
+/// The event that adds what a resource was already indexed from, or skipped
+/// for, changes nothing, and nothing is read or signalled a second time.
+async fn what_is_indexed_already_is_left_as_it_is(rig: Rig, added: Value, signalled: &[Signal]) {
+    let before = rig.indexed().await;
+    assert_eq!(rig.signals(), signalled);
+    let (read_of, texts_of) = {
+        let held = rig.world.held();
+        (held.read_of.clone(), held.texts_of.clone())
+    };
+
+    let applied = rig.smelter.events_processed();
+    rig.happened(&[added]).await;
+
+    assert_eq!(rig.smelter.events_processed(), applied + 1);
+    assert_eq!(rig.indexed().await, before);
+    assert_eq!(rig.signals(), signalled);
+    assert_eq!(rig.world.held().read_of, read_of);
+    assert_eq!(rig.world.held().texts_of, texts_of);
+    rig.close().await;
+}
+
 #[tokio::test]
-async fn text_that_has_no_places_on_a_page_has_no_entry() {
+async fn an_anchored_text_that_is_added_where_the_document_was_indexed_from_it_already_changes_nothing()
+ {
+    let rig = Rig::start(Setup::default()).await;
+    // The document's making is taken once its text is there, as a start that catches up takes it.
+    let created = rig.world.put("pdf-1", PDF, A_PDF);
+    let added = rig.world.add_text("pdf-1", &saying(ITS_WORDS));
+    rig.happened(&[created]).await;
+    what_is_indexed_already_is_left_as_it_is(rig, added, &[indexed("pdf-1", PDF)]).await;
+}
+
+#[tokio::test]
+async fn an_anchored_text_that_is_added_where_the_document_was_skipped_for_it_already_changes_nothing()
+ {
+    let rig = Rig::start(Setup::default()).await;
+    let created = rig.world.put("pdf-1", PDF, A_PDF);
+    let added = rig.world.add_text("pdf-1", &declining("encrypted"));
+    rig.happened(&[created]).await;
+    let signalled = [skipped("pdf-1", PDF, "encrypted")];
+    what_is_indexed_already_is_left_as_it_is(rig, added, &signalled).await;
+}
+
+#[tokio::test]
+async fn a_display_that_is_added_where_the_resource_was_indexed_from_it_already_changes_nothing() {
+    let rig = Rig::start(Setup::default()).await;
+    let created = rig.world.put("res-1", TEXT, MARKDOWN);
+    rig.happened(std::slice::from_ref(&created)).await;
+    let added = display_added(&rig.world.put("res-1", TEXT, MARKDOWN));
+    what_is_indexed_already_is_left_as_it_is(rig, added, &[indexed("res-1", TEXT)]).await;
+}
+
+#[tokio::test]
+async fn an_anchored_text_of_bytes_the_document_no_longer_has_changes_nothing() {
     let rig = Rig::start(Setup::default()).await;
     rig.happened(&[
-        rig.world.put("res-1", TEXT, MARKDOWN),
-        rig.world.put("res-2", b"  \n\t  ", "text/plain"),
-        rig.world.put("img-1", PNG, "image/png"),
+        rig.world.put("pdf-1", PDF, A_PDF),
+        rig.world.put("pdf-1", OTHER_PDF, A_PDF),
     ])
     .await;
 
-    assert!(rig.store.list().await.expect("listed").is_empty());
-    assert!(rig.reader.opened().is_empty());
+    // Somebody was reading the first bytes when the document was given the second.
+    let read_from = checksum_of(PDF);
+    rig.happened(&[rig
+        .world
+        .add_text_of("pdf-1", &read_from, &saying(ITS_WORDS))])
+        .await;
+
+    assert!(rig.indexed().await.stamps.is_empty());
+    assert!(rig.world.held().texts_of.is_empty());
+    assert!(rig.signals().is_empty());
     rig.close().await;
 }
 
 #[tokio::test]
-async fn bytes_whose_outcome_is_stored_are_not_derived_again_and_the_stored_outcome_is_what_is_indexed()
- {
-    let first = Rig::start(reading(&[PDF])).await;
-    first
-        .happened(&[first.world.put("pdf-1", PDF, A_PDF)])
-        .await;
-    // The same bytes under another name are opened no second time.
-    first
-        .happened(&[first.world.put("pdf-2", PDF, A_PDF)])
-        .await;
-
-    assert_eq!(first.reader.opened(), vec![PDF.to_vec()]);
-    let derived = first.indexed().await.chunks["pdf-1"].clone();
-    assert_eq!(first.indexed().await.chunks["pdf-2"], derived);
-    let kept = first.kept();
-    first.close().await;
-
-    // A Smelter over the same store whose reader would make nothing of the bytes: it indexes what the store holds.
-    let later = Rig::start_with(kept, Setup::default()).await;
-    later
-        .happened(&[later.world.put("pdf-3", PDF, A_PDF)])
+async fn a_document_given_new_bytes_keeps_the_points_of_the_old_until_it_has_a_text_of_the_new() {
+    let (its_text, of_the_new) = (saying(ITS_WORDS), saying(OTHER_WORDS));
+    let rig = Rig::start(Setup::default()).await;
+    rig.happened(&[
+        rig.world.put("pdf-1", PDF, A_PDF),
+        rig.world.add_text("pdf-1", &its_text),
+    ])
+    .await;
+    rig.happened(&[rig.world.put("pdf-1", OTHER_PDF, A_PDF)])
         .await;
 
-    assert!(later.reader.opened().is_empty());
-    assert_eq!(later.indexed().await.chunks["pdf-3"], derived);
-    assert_eq!(later.signals(), vec![indexed("pdf-3", PDF)]);
-    later.close().await;
+    // It is found by its old words, and nothing is said of the new bytes.
+    assert_is_indexed_as(&rig, PDF, &its_text, ITS_WORDS).await;
+    assert_eq!(rig.signals(), vec![indexed("pdf-1", PDF)]);
+
+    // The points are the resource's as before: they follow its entity types.
+    rig.happened(&[rig.world.tag("pdf-1", "Treaty")]).await;
+    assert_eq!(
+        rig.indexed().await.stamps["pdf-1"],
+        ResourceStamp {
+            entity_types: strings(&["Treaty"]),
+            ..stamp_of(PDF, &its_text)
+        }
+    );
+    rig.happened(&[rig.world.untag("pdf-1", "Treaty")]).await;
+
+    rig.happened(&[rig.world.add_text("pdf-1", &of_the_new)])
+        .await;
+    assert_is_indexed_as(&rig, OTHER_PDF, &of_the_new, OTHER_WORDS).await;
+    assert_eq!(
+        rig.signals(),
+        vec![indexed("pdf-1", PDF), indexed("pdf-1", OTHER_PDF)]
+    );
+    rig.close().await;
 }
 
 #[tokio::test]
-async fn an_entry_that_cannot_be_written_does_not_stop_the_indexing() {
-    let rig = Rig::start(reading(&[PDF])).await;
-    rig.store.fail(true);
+async fn a_document_given_new_bytes_that_have_no_text_is_taken_out_when_it_is_archived() {
+    let rig = Rig::start(Setup::default()).await;
+    rig.happened(&[
+        rig.world.put("pdf-1", PDF, A_PDF),
+        rig.world.add_text("pdf-1", &saying(ITS_WORDS)),
+    ])
+    .await;
+    rig.happened(&[rig.world.put("pdf-1", OTHER_PDF, A_PDF)])
+        .await;
+    assert_eq!(rig.index.count().await.expect("counted"), 1);
+
+    rig.happened(&[rig.world.archive("pdf-1")]).await;
+
+    assert_eq!(rig.index.count().await.expect("counted"), 0);
+    rig.close().await;
+}
+
+#[tokio::test]
+async fn what_is_remembered_of_a_skipped_document_stays_when_it_is_given_bytes_that_have_no_text() {
+    let declined = declining("no-text-layer");
+    let rig = Rig::start(Setup::default()).await;
+    rig.happened(&[
+        rig.world.put("pdf-1", PDF, A_PDF),
+        rig.world.add_text("pdf-1", &declined),
+    ])
+    .await;
+    rig.happened(&[rig.world.put("pdf-1", OTHER_PDF, A_PDF)])
+        .await;
+
+    assert_eq!(
+        rig.indexed().await.declined,
+        by_name(vec![(
+            "pdf-1",
+            declined_by(PDF, &declined, "no-text-layer")
+        )])
+    );
+    assert_eq!(rig.signals(), vec![skipped("pdf-1", PDF, "no-text-layer")]);
+    rig.close().await;
+}
+
+#[tokio::test]
+async fn a_document_whose_earlier_bytes_come_back_is_indexed_from_the_text_they_had_and_signalled()
+{
+    let its_text = saying(ITS_WORDS);
+    let rig = Rig::start(Setup::default()).await;
+    rig.happened(&[
+        rig.world.put("pdf-1", PDF, A_PDF),
+        rig.world.add_text("pdf-1", &its_text),
+    ])
+    .await;
+    rig.happened(&[rig.world.put("pdf-1", OTHER_PDF, A_PDF)])
+        .await;
+    // The points are still those of the first bytes, and so the index says what it is about to say again. Whoever
+    // saw the bytes come back waits for the signal all the same.
+    assert_is_indexed_as(&rig, PDF, &its_text, ITS_WORDS).await;
 
     rig.happened(&[rig.world.put("pdf-1", PDF, A_PDF)]).await;
 
-    let held = rig.indexed().await;
+    assert_is_indexed_as(&rig, PDF, &its_text, ITS_WORDS).await;
     assert_eq!(
-        held.stamps,
-        by_name(vec![("pdf-1", stamp_as(PDF, &[], false, A_PDF))])
+        rig.signals(),
+        vec![indexed("pdf-1", PDF), indexed("pdf-1", PDF)]
     );
-    assert!(held.chunks["pdf-1"][0].contains("Ada Lovelace wrote the first program"));
-    assert_eq!(rig.signals(), vec![indexed("pdf-1", PDF)]);
-    assert_eq!(rig.store.kept(&checksum_of(PDF)), None);
     rig.close().await;
+}
+
+#[tokio::test]
+async fn an_anchored_text_replaced_while_it_is_read_is_left_for_the_one_the_document_has_by_then() {
+    let (its_text, newer) = (saying(ITS_WORDS), saying(OTHER_WORDS));
+    let rig = Rig::start(Setup::default()).await;
+    let created = rig.world.put("pdf-1", PDF, A_PDF);
+    rig.world.add_text("pdf-1", &its_text);
+    let held = rig.world.hold_the_next_read();
+    rig.deliver(&[created]);
+    within(held.began.notified()).await;
+
+    // The one it asks for is not there any more by the time its file is read.
+    let added = rig.world.add_text("pdf-1", &newer);
+    held.let_go.notify_one();
+    until(|| !rig.signals().is_empty()).await;
+
+    assert_is_indexed_as(&rig, PDF, &newer, OTHER_WORDS).await;
+    assert_eq!(rig.world.held().texts_of, strings(&["pdf-1", "pdf-1"]));
+
+    // Its own event finds it indexed.
+    rig.happened(&[added]).await;
+    assert_eq!(rig.signals(), vec![indexed("pdf-1", PDF)]);
+    rig.close().await;
+}
+
+#[tokio::test]
+async fn a_document_given_new_bytes_while_its_text_is_read_is_left_until_there_is_a_text_of_them() {
+    let rig = Rig::start(Setup::default()).await;
+    let created = rig.world.put("pdf-1", PDF, A_PDF);
+    rig.world.add_text("pdf-1", &saying(ITS_WORDS));
+    let held = rig.world.hold_the_next_read();
+    rig.deliver(&[created]);
+    within(held.began.notified()).await;
+
+    rig.world.put("pdf-1", OTHER_PDF, A_PDF);
+    held.let_go.notify_one();
+    rig.settled().await;
+
+    assert!(rig.indexed().await.stamps.is_empty());
+    assert_eq!(rig.world.held().texts_of, strings(&["pdf-1"]));
+    assert!(rig.signals().is_empty());
+    assert_eq!(rig.smelter.following().stopped, 0);
+    rig.close().await;
+}
+
+#[tokio::test]
+async fn a_document_archived_while_its_text_is_read_has_no_point() {
+    let rig = Rig::start(Setup::default()).await;
+    let created = rig.world.put("pdf-1", PDF, A_PDF);
+    rig.world.add_text("pdf-1", &saying(ITS_WORDS));
+    let held = rig.world.hold_the_next_read();
+    rig.deliver(&[created]);
+    within(held.began.notified()).await;
+
+    // It is given another text, so that the one asked for is gone, and archived.
+    rig.world.add_text("pdf-1", &saying(OTHER_WORDS));
+    rig.world.archive("pdf-1");
+    held.let_go.notify_one();
+    rig.settled().await;
+
+    assert_eq!(rig.index.count().await.expect("counted"), 0);
+    assert!(rig.signals().is_empty());
+    rig.close().await;
+}
+
+#[tokio::test]
+async fn bytes_whose_type_has_a_derived_text_where_the_description_said_otherwise_are_looked_at_again()
+ {
+    let its_text = saying(ITS_WORDS);
+    let rig = Rig::start(Setup::default()).await;
+    // Its description says it is Markdown when it is asked for, and by the time it is read it is a PDF.
+    let created = rig.world.put("pdf-1", TEXT, MARKDOWN);
+    let held = rig.world.hold_the_next_read();
+    rig.deliver(&[created]);
+    within(held.began.notified()).await;
+    rig.world.put("pdf-1", PDF, A_PDF);
+    rig.world.add_text("pdf-1", &its_text);
+    held.let_go.notify_one();
+    rig.settled().await;
+
+    assert_is_indexed_as(&rig, PDF, &its_text, ITS_WORDS).await;
+    assert_eq!(rig.world.held().read_of, strings(&["pdf-1"]));
+    assert_eq!(rig.world.held().texts_of, strings(&["pdf-1"]));
+    assert_eq!(rig.signals()[0], indexed("pdf-1", PDF));
+    rig.close().await;
+}
+
+/// A document that is indexed is given an anchored text that cannot be used,
+/// by `spoil`: nothing is decided, its points stay, and its text is read
+/// `reads` times more.
+async fn a_text_that_cannot_be_used_is_no_decision(
+    unusable: &[u8],
+    spoil: impl Fn(&World),
+    reads: usize,
+) {
+    logging();
+    let its_text = saying(ITS_WORDS);
+    let rig = Rig::start(Setup::default()).await;
+    rig.happened(&[
+        rig.world.put("pdf-1", PDF, A_PDF),
+        rig.world.add_text("pdf-1", &its_text),
+    ])
+    .await;
+    let had = rig.indexed().await;
+    let added = rig.world.add_text("pdf-1", unusable);
+    spoil(&rig.world);
+
+    rig.happened(&[added]).await;
+
+    assert_eq!(rig.indexed().await, had);
+    assert_eq!(rig.world.held().texts_of.len(), 1 + reads);
+    assert_eq!(rig.signals(), vec![indexed("pdf-1", PDF)]);
+    // It is no failure of the event's either: the document's record goes on.
+    assert_eq!(rig.smelter.events_processed(), 3);
+    assert_eq!(rig.smelter.following().stopped, 0);
+    rig.close().await;
+}
+
+#[tokio::test]
+async fn an_anchored_text_whose_file_has_other_bytes_is_read_once_more_and_then_is_unread() {
+    let other = saying(OTHER_WORDS);
+    let written_over = other.clone();
+    a_text_that_cannot_be_used_is_no_decision(
+        &other,
+        move |world| {
+            world.held().written_over.insert(
+                ("pdf-1".to_owned(), checksum_of(&written_over)),
+                saying("What a checkout put there."),
+            );
+        },
+        2,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_anchored_text_whose_file_cannot_be_read_is_unread_and_asked_for_once() {
+    a_text_that_cannot_be_used_is_no_decision(
+        &saying(OTHER_WORDS),
+        |world| {
+            world.held().unread.insert("pdf-1".to_owned());
+        },
+        1,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_anchored_text_that_does_not_unpack_is_unread_and_asked_for_once() {
+    a_text_that_cannot_be_used_is_no_decision(NO_ANCHORED_TEXT, |_| {}, 1).await;
+}
+
+#[test]
+fn an_anchored_text_that_cannot_be_used_is_said_to_be_unread_once_and_why() {
+    let table = smelter_messages(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../protocol"))
+        .expect("the Smelter's messages are read as their type");
+    let row = table
+        .logged
+        .iter()
+        .find(|row| row.name == "content-unread")
+        .expect("the table states what is said of content that was not read");
+    let not_unpacked = unpack_anchored_text(NO_ANCHORED_TEXT).expect_err("it is no anchored text");
+    for (test, why) in [
+        (
+            "an_anchored_text_whose_file_has_other_bytes_is_read_once_more_and_then_is_unread",
+            format!(
+                "the file read as the anchored text of pdf-1 is not the one of checksum {}",
+                checksum_of(&saying(OTHER_WORDS))
+            ),
+        ),
+        (
+            "an_anchored_text_whose_file_cannot_be_read_is_unread_and_asked_for_once",
+            "the bytes of pdf-1 could not be read".to_owned(),
+        ),
+        (
+            "an_anchored_text_that_does_not_unpack_is_unread_and_asked_for_once",
+            said::words_of(&not_unpacked),
+        ),
+    ] {
+        let mut said = logged_by(test);
+        said.retain(|line| line["message"] == json!(row.message));
+        let carried = Map::from_iter([("error".to_owned(), json!(why))]);
+        assert_eq!(
+            said,
+            [line_of(row, &[("resourceId", "pdf-1")], carried)],
+            "{test}"
+        );
+    }
 }
 
 // ── Reconcile ──────────────────────────────────────────────────────────
@@ -2081,7 +2352,6 @@ fn came_to(eligible: u64, indexed: u64) -> CameTo {
         unavailable: 0,
         failed: 0,
         restamped: 0,
-        reanchored: 0,
         resources_purged: 0,
         annotations: 0,
         annotations_restamped: 0,
@@ -2099,26 +2369,24 @@ async fn reconciled(rig: &Rig) -> SmelterReconcileSummary {
         .expect("the reconcile is done")
 }
 
-/// Begin a reconcile and hold it where it has read and planned and done none
-/// of its work, do `meanwhile`, and then let its work go: what the reconcile
-/// came to.
+/// Begin a reconcile and hold it where it has read everything and planned
+/// nothing, do `meanwhile`, and then let it go on: what the reconcile came
+/// to.
 ///
-/// A rebuild of one document's anchored text is begun first and held at the
-/// read of the document's bytes, and a reconcile's work waits for a
-/// rebuild's. So what `meanwhile` delivers arrives after the reconcile read.
-/// The document, `pdf-held`, is a resource the reconcile indexes. The rig's
-/// reader of PDFs is to know `PDF`.
+/// The last thing it reads is the annotations of the catalog's last resource,
+/// and that read is held with its answer. So what `meanwhile` delivers
+/// arrives, and is applied, after the reconcile read.
 async fn planned_then(rig: &Rig, meanwhile: impl Future<Output = ()>) -> SmelterReconcileSummary {
-    rig.world.put("pdf-held", PDF, A_PDF);
-    let held = rig.world.hold_the_next_read();
-    rig.rebuild("c-held", Some("pdf-held"));
-    within(held.began.notified()).await;
-    // The last thing a reconcile reads is the annotations of each resource of the catalog, one read for each.
-    let resources = rig.world.catalog(Some(false)).len();
-    let read_last = rig.world.held().annotations_of.len() + resources;
+    let catalog = rig.world.catalog(Some(false));
+    let last = catalog.last().expect("a resource")["@id"]
+        .as_str()
+        .expect("a resource's id")
+        .to_owned();
+    let read = rig.world.held().annotations_of.len();
+    let held = rig.world.hold_the_annotations_of(&last);
     let (summary, ()) = tokio::join!(reconciled(rig), async {
-        until(|| rig.world.held().annotations_of.len() == read_last).await;
-        a_while().await;
+        within(held.began.notified()).await;
+        assert_eq!(rig.world.held().annotations_of.len(), read + catalog.len());
         meanwhile.await;
         a_while().await;
         held.let_go.notify_one();
@@ -2129,12 +2397,14 @@ async fn planned_then(rig: &Rig, meanwhile: impl Future<Output = ()>) -> Smelter
 
 #[tokio::test]
 async fn an_empty_index_is_filled_whole_and_a_later_start_plans_nothing() {
-    let first = Rig::start(reading(&[PDF])).await;
+    let its_text = saying(ITS_WORDS);
+    let first = Rig::start(Setup::default()).await;
     let world = &first.world;
     world.put("res-1", TEXT, MARKDOWN);
     world.tag("res-1", "Person");
     world.put("res-2", LATER, MARKDOWN);
     world.put("pdf-1", PDF, A_PDF);
+    world.add_text("pdf-1", &its_text);
     world.put("img-1", PNG, "image/png");
     world.annotate("res-1", "ann-1", Some("Ada Lovelace"), &[]);
     world.annotate("res-2", "ann-2", None, &[]);
@@ -2158,7 +2428,7 @@ async fn an_empty_index_is_filled_whole_and_a_later_start_plans_nothing() {
         by_name(vec![
             ("res-1", stamp(TEXT, &["Person"])),
             ("res-2", stamp(LATER, &[])),
-            ("pdf-1", stamp_as(PDF, &[], false, A_PDF)),
+            ("pdf-1", stamp_of(PDF, &its_text)),
         ])
     );
     assert_eq!(
@@ -2167,10 +2437,6 @@ async fn an_empty_index_is_filled_whole_and_a_later_start_plans_nothing() {
             ("ann-1", point("res-1", "Ada Lovelace", &[], false)),
             ("ann-3", point("img-1", "a caption", &[], false)),
         ])
-    );
-    assert_eq!(
-        first.store.list().await.expect("listed"),
-        vec![checksum_of(PDF)]
     );
     // Each resource it indexed is signalled, as one indexed by an event is.
     let signalled: BTreeSet<_> = first.signals().into_iter().collect();
@@ -2183,17 +2449,20 @@ async fn an_empty_index_is_filled_whole_and_a_later_start_plans_nothing() {
         ])
     );
     assert_eq!(first.signals().len(), 3);
-    let read = first.world.held().read_of.len();
+    // The document's text was read, and none of its own bytes.
+    let read = first.world.held().read_of.clone();
+    assert_eq!(read.len(), 2);
+    assert!(!read.contains(&"pdf-1".to_owned()));
     let kept = first.kept();
     first.close().await;
 
-    let later = Rig::start_with(kept, reading(&[PDF])).await;
+    let later = Rig::start_with(kept, Setup::default()).await;
     assert_eq!(reconciled(&later).await, came_to(3, 3).summary());
 
     assert_eq!(later.indexed().await, held);
     assert!(later.provider.asked().is_empty());
-    assert!(later.reader.opened().is_empty());
-    assert_eq!(later.world.held().read_of.len(), read);
+    assert_eq!(later.world.held().read_of, read);
+    assert_eq!(later.world.held().texts_of, strings(&["pdf-1"]));
     assert!(later.signals().is_empty());
     later.close().await;
 }
@@ -2270,39 +2539,123 @@ async fn points_that_carry_other_entity_types_have_them_rewritten_and_nothing_is
 }
 
 #[tokio::test]
-async fn a_lost_anchored_text_entry_is_derived_again_and_nothing_is_embedded_or_signalled() {
-    let first = Rig::start(reading(&[PDF])).await;
-    first
-        .happened(&[first.world.put("pdf-1", PDF, A_PDF)])
-        .await;
-    let had = first.indexed().await;
-    let Some(derived @ ExtractionOutcome::ExtractedText(_)) = first.store.kept(&checksum_of(PDF))
-    else {
-        panic!("the document's text is kept");
-    };
-    let mut kept = first.kept();
-    first.close().await;
-
-    // The store was cleared while the Smelter was stopped: it starts over a store with nothing in it.
-    kept.store = PlayedStore::default();
-    let later = Rig::start_with(kept, reading(&[PDF])).await;
-    assert!(later.store.list().await.expect("listed").is_empty());
+async fn a_start_indexes_a_document_whose_text_was_added_or_replaced_where_it_did_not_follow() {
+    let (its_text, newer) = (saying(ITS_WORDS), saying(OTHER_WORDS));
+    let rig = Rig::start(Setup::default()).await;
+    let world = &rig.world;
+    rig.happened(&[
+        world.put("pdf-1", PDF, A_PDF),
+        world.add_text("pdf-1", &its_text),
+        world.put("pdf-2", PDF, A_PDF),
+        world.put("pdf-3", PDF, A_PDF),
+        world.add_text("pdf-3", &declining("no-text-layer")),
+        world.put("pdf-4", PDF, A_PDF),
+        world.add_text("pdf-4", &its_text),
+    ])
+    .await;
+    // The first and the third are given another text, and the second its first. The fourth has the one it had.
+    world.add_text("pdf-1", &newer);
+    world.add_text("pdf-2", &newer);
+    world.add_text("pdf-3", &newer);
+    let (signals, read) = (rig.signals().len(), rig.world.held().texts_of.len());
 
     assert_eq!(
-        reconciled(&later).await,
+        reconciled(&rig).await,
         CameTo {
-            reanchored: 1,
-            ..came_to(1, 1)
+            embedded: 3,
+            ..came_to(4, 4)
         }
         .summary()
     );
 
-    assert_eq!(later.store.kept(&checksum_of(PDF)), Some(derived));
-    assert_eq!(later.reader.opened(), vec![PDF.to_vec()]);
-    assert!(later.provider.asked().is_empty());
-    assert_eq!(later.indexed().await, had);
-    assert!(later.signals().is_empty());
-    later.close().await;
+    let held = rig.indexed().await;
+    assert_eq!(
+        held.stamps,
+        by_name(vec![
+            ("pdf-1", stamp_of(PDF, &newer)),
+            ("pdf-2", stamp_of(PDF, &newer)),
+            ("pdf-3", stamp_of(PDF, &newer)),
+            ("pdf-4", stamp_of(PDF, &its_text)),
+        ])
+    );
+    assert!(held.declined.is_empty());
+    assert_eq!(rig.signals().len(), signals + 3);
+    assert_eq!(rig.world.held().texts_of.len(), read + 3);
+    rig.close().await;
+}
+
+#[tokio::test]
+async fn a_start_leaves_a_document_that_has_no_text_of_its_bytes_and_what_the_index_holds_of_it() {
+    let (its_text, declined) = (saying(ITS_WORDS), declining("no-text-layer"));
+    let rig = Rig::start(Setup::default()).await;
+    let world = &rig.world;
+    rig.happened(&[
+        world.put("pdf-1", PDF, A_PDF),
+        world.add_text("pdf-1", &its_text),
+        world.put("pdf-2", PDF, A_PDF),
+        world.add_text("pdf-2", &declined),
+        world.put("pdf-3", PDF, A_PDF),
+    ])
+    .await;
+    // Two are given new bytes, of which nobody has added a text, and one of them a tag.
+    world.put("pdf-1", OTHER_PDF, A_PDF);
+    world.tag("pdf-1", "Treaty");
+    world.put("pdf-2", OTHER_PDF, A_PDF);
+    let (signals, read) = (rig.signals(), rig.world.held().texts_of.clone());
+
+    // Each is a resource with text all the same, and the points of the first are the resource's: they are
+    // restamped.
+    assert_eq!(
+        reconciled(&rig).await,
+        CameTo {
+            restamped: 1,
+            ..came_to(3, 1)
+        }
+        .summary()
+    );
+
+    let held = rig.indexed().await;
+    assert_eq!(
+        held.stamps,
+        by_name(vec![(
+            "pdf-1",
+            ResourceStamp {
+                entity_types: strings(&["Treaty"]),
+                ..stamp_of(PDF, &its_text)
+            }
+        )])
+    );
+    assert_eq!(
+        held.declined,
+        by_name(vec![(
+            "pdf-2",
+            declined_by(PDF, &declined, "no-text-layer")
+        )])
+    );
+    assert_eq!(rig.signals(), signals);
+    assert_eq!(rig.world.held().texts_of, read);
+    assert!(rig.world.held().read_of.is_empty());
+    rig.close().await;
+}
+
+#[tokio::test]
+async fn a_document_given_new_bytes_after_a_reconcile_read_is_left_by_it_and_counted_nowhere() {
+    let rig = Rig::start(Setup::default()).await;
+    // A document with its text that the Smelter missed the making of: its start plans to index it.
+    rig.world.put("pdf-1", PDF, A_PDF);
+    rig.world.add_text("pdf-1", &saying(ITS_WORDS));
+
+    // It is given bytes that have no text before the planned work's turn comes.
+    let summary = planned_then(&rig, async {
+        rig.world.put("pdf-1", OTHER_PDF, A_PDF);
+    })
+    .await;
+
+    assert_eq!(summary, came_to(1, 0).summary());
+    assert!(rig.indexed().await.stamps.is_empty());
+    assert!(rig.world.held().texts_of.is_empty());
+    assert!(rig.signals().is_empty());
+    rig.close().await;
 }
 
 #[tokio::test]
@@ -2379,14 +2732,10 @@ async fn an_annotation_with_no_point_is_indexed_and_a_point_with_no_annotation_i
 
 #[tokio::test]
 async fn where_a_start_indexes_a_resource_and_an_annotation_on_it_the_resource_comes_first() {
-    let (document, read) = scanned(7, &["Ada", "Lovelace", "wrote", "it"]);
-    let rig = Rig::start(Setup {
-        pdfs: vec![(SCAN.to_vec(), Ok(document))],
-        reads: vec![read],
-        ..Setup::default()
-    })
-    .await;
-    rig.world.put("scan-1", SCAN, A_PDF);
+    let rig = Rig::start(Setup::default()).await;
+    rig.world.put("scan-1", PDF, A_PDF);
+    rig.world
+        .add_text("scan-1", &read_from_pixels("Ada Lovelace wrote it"));
     rig.world
         .annotate("scan-1", "ann-1", Some("Ada Lovelace"), &[]);
     rig.world.annotate("scan-1", "ann-2", Some("wrote it"), &[]);
@@ -2483,7 +2832,7 @@ async fn planned_work_whose_resource_no_event_arrived_for_is_done_as_planned_and
 
 #[tokio::test]
 async fn an_annotation_removed_after_a_reconcile_read_is_not_put_back_by_it() {
-    let rig = Rig::start(reading(&[PDF])).await;
+    let rig = Rig::start(Setup::default()).await;
     rig.happened(&[rig.world.put("res-1", TEXT, MARKDOWN)])
         .await;
     // Two annotations the Smelter missed the making of: its start plans to index both.
@@ -2513,7 +2862,7 @@ async fn an_annotation_removed_after_a_reconcile_read_is_not_put_back_by_it() {
 #[tokio::test]
 async fn a_resource_archived_after_a_reconcile_read_is_not_indexed_by_it_and_neither_are_its_annotations()
  {
-    let rig = Rig::start(reading(&[PDF])).await;
+    let rig = Rig::start(Setup::default()).await;
     // A resource and an annotation on it that the Smelter missed the making of: its start plans to index both.
     rig.world.put("res-1", TEXT, MARKDOWN);
     rig.world
@@ -2526,22 +2875,19 @@ async fn a_resource_archived_after_a_reconcile_read_is_not_indexed_by_it_and_nei
     .await;
 
     let held = rig.indexed().await;
-    assert_eq!(
-        held.stamps.keys().cloned().collect::<Vec<_>>(),
-        strings(&["pdf-held"])
-    );
+    assert!(held.stamps.is_empty());
     assert!(held.annotations.is_empty());
     // The archiving showed the Smelter the resource's record it had missed. By the time its making was taken it was
     // archived, so neither that nor the reconcile read any of its bytes.
-    assert_eq!(rig.world.held().read_of, strings(&["pdf-held", "pdf-held"]));
-    // The document was indexed. The archived resource is none of the four things an indexing comes to.
+    assert!(rig.world.held().read_of.is_empty());
+    // The archived resource is none of the four things an indexing comes to.
     assert_eq!(
         (
             summary.resources_embedded,
             summary.resources_unavailable,
             summary.resources_failed
         ),
-        (1, 0, 0)
+        (0, 0, 0)
     );
     assert!(summary.resources_skipped.is_empty());
     rig.close().await;
@@ -2550,7 +2896,7 @@ async fn a_resource_archived_after_a_reconcile_read_is_not_indexed_by_it_and_nei
 #[tokio::test]
 async fn points_a_reconcile_planned_to_take_out_are_kept_where_the_catalog_has_their_resource_again()
  {
-    let rig = Rig::start(reading(&[PDF])).await;
+    let rig = Rig::start(Setup::default()).await;
     rig.happened(&[
         rig.world.put("res-1", TEXT, MARKDOWN),
         rig.world
@@ -2559,6 +2905,7 @@ async fn points_a_reconcile_planned_to_take_out_are_kept_where_the_catalog_has_t
     .await;
     // It is archived, and the Smelter misses the event: its start plans to take out its points and its annotation's.
     rig.world.archive("res-1");
+    rig.world.put("res-2", LATER, MARKDOWN);
 
     // It is unarchived, and the event arrives, and is applied, before the planned work's turn comes.
     let summary = planned_then(&rig, async {
@@ -2635,20 +2982,23 @@ async fn a_point_whose_annotation_the_catalog_does_not_have_is_taken_out_in_its_
 
 #[tokio::test]
 async fn a_start_does_not_read_again_a_resource_it_remembers_declining() {
-    let blank: &[u8] = b"  \n\t  ";
+    let declined = declining("no-text-layer");
     let first = Rig::start(Setup::default()).await;
     first
         .happened(&[
-            first.world.put("res-1", blank, "text/plain"),
-            first.world.put("pdf-1", NO_PDF, A_PDF),
+            first.world.put("res-1", BLANK, "text/plain"),
+            first.world.put("pdf-1", PDF, A_PDF),
+            first.world.add_text("pdf-1", &declined),
         ])
         .await;
     let had = first.indexed().await;
     assert_eq!(
-        had.declined.keys().cloned().collect::<Vec<_>>(),
-        strings(&["pdf-1", "res-1"])
+        had.declined,
+        by_name(vec![
+            ("pdf-1", declined_by(PDF, &declined, "no-text-layer")),
+            ("res-1", blank(BLANK)),
+        ])
     );
-    let read = first.world.held().read_of.len();
     let kept = first.kept();
     first.close().await;
 
@@ -2657,7 +3007,8 @@ async fn a_start_does_not_read_again_a_resource_it_remembers_declining() {
     assert_eq!(reconciled(&later).await, came_to(2, 0).summary());
 
     assert_eq!(later.indexed().await, had);
-    assert_eq!(later.world.held().read_of.len(), read);
+    assert_eq!(later.world.held().read_of, strings(&["res-1"]));
+    assert_eq!(later.world.held().texts_of, strings(&["pdf-1"]));
     assert!(later.signals().is_empty());
     later.close().await;
 }
@@ -2665,10 +3016,9 @@ async fn a_start_does_not_read_again_a_resource_it_remembers_declining() {
 #[tokio::test]
 async fn a_start_indexes_a_declined_resource_whose_bytes_changed_and_a_resource_recorded_again_as_another_type()
  {
-    let blank: &[u8] = b"  \n\t  ";
     let rig = Rig::start(Setup::default()).await;
     rig.happened(&[
-        rig.world.put("res-1", blank, "text/plain"),
+        rig.world.put("res-1", BLANK, "text/plain"),
         rig.world.put("res-2", TEXT, "text/plain"),
     ])
     .await;
@@ -2698,43 +3048,6 @@ async fn a_start_indexes_a_declined_resource_whose_bytes_changed_and_a_resource_
     assert!(held.declined.is_empty());
     assert_eq!(rig.provider.asked().len(), 2);
     rig.close().await;
-}
-
-#[tokio::test]
-async fn a_declined_document_whose_anchored_text_entry_was_lost_has_it_derived_again_and_is_not_indexed()
- {
-    let first = Rig::start(Setup::default()).await;
-    first
-        .happened(&[first.world.put("pdf-1", NO_PDF, A_PDF)])
-        .await;
-    let had = first.indexed().await;
-    let Some(stored @ ExtractionOutcome::ExtractionDeclined(_)) =
-        first.store.kept(&checksum_of(NO_PDF))
-    else {
-        panic!("the document's decline is kept");
-    };
-    let mut kept = first.kept();
-    first.close().await;
-
-    // The store was cleared while the Smelter was stopped: it starts over a store with nothing in it.
-    kept.store = PlayedStore::default();
-    let later = Rig::start_with(kept, Setup::default()).await;
-    assert!(later.store.list().await.expect("listed").is_empty());
-
-    assert_eq!(
-        reconciled(&later).await,
-        CameTo {
-            reanchored: 1,
-            ..came_to(1, 0)
-        }
-        .summary()
-    );
-
-    assert_eq!(later.store.kept(&checksum_of(NO_PDF)), Some(stored));
-    assert_eq!(later.indexed().await, had);
-    assert!(later.provider.asked().is_empty());
-    assert!(later.signals().is_empty());
-    later.close().await;
 }
 
 #[tokio::test]
@@ -2800,193 +3113,13 @@ async fn the_work_of_a_reconcile_is_done_at_most_eight_pieces_at_a_time() {
 }
 
 #[tokio::test]
-async fn a_reconcile_works_on_one_pdf_at_a_time_and_indexes_a_text_beside_it() {
-    let rig = Rig::start(reading(&[PDF, OTHER_PDF])).await;
-    rig.world.put("pdf-1", PDF, A_PDF);
-    rig.world.put("pdf-2", OTHER_PDF, A_PDF);
-    rig.world.put("res-1", TEXT, MARKDOWN);
-    let let_go = rig.provider.hold();
-
-    let (summary, ()) = tokio::join!(reconciled(&rig), async {
-        until(|| rig.provider.asked().len() == 2).await;
-        a_while().await;
-
-        // One PDF's text and the text's are in the provider's hands. The other PDF waits for its turn, and holds
-        // nothing of itself while it waits: its bytes have not been read.
-        assert_eq!(rig.provider.asked().len(), 2);
-        assert_eq!(rig.reader.opened().len(), 1);
-        let read = rig.world.held().read_of.clone();
-        assert_eq!(read.len(), 2);
-        assert!(read.contains(&"res-1".to_owned()));
-
-        let_go.open();
-    });
-
-    assert_eq!(
-        summary,
-        CameTo {
-            embedded: 3,
-            ..came_to(3, 3)
-        }
-        .summary()
-    );
-    let mut opened = rig.reader.opened();
-    opened.sort();
-    let mut both = vec![PDF.to_vec(), OTHER_PDF.to_vec()];
-    both.sort();
-    assert_eq!(opened, both);
-    let mut read = rig.world.held().read_of.clone();
-    read.sort();
-    assert_eq!(read, strings(&["pdf-1", "pdf-2", "res-1"]));
-    rig.close().await;
-}
-
-#[tokio::test]
-async fn a_smelter_told_to_work_on_two_pdfs_at_once_works_on_two_and_a_third_waits() {
-    let third: &[u8] = b"%PDF the bytes of a third document";
-    let rig = Rig::start(Setup {
-        pdfs_at_once: 2,
-        ..reading(&[PDF, OTHER_PDF, third])
-    })
-    .await;
-    let let_go = rig.provider.hold();
-    rig.deliver(&[
-        rig.world.put("pdf-1", PDF, A_PDF),
-        rig.world.put("pdf-2", OTHER_PDF, A_PDF),
-        rig.world.put("pdf-3", third, A_PDF),
-    ]);
-
-    until(|| rig.provider.asked().len() == 2).await;
-    a_while().await;
-
-    // Two are in the provider's hands, and the third has not had its bytes read.
-    assert_eq!(rig.provider.asked().len(), 2);
-    assert_eq!(rig.reader.opened().len(), 2);
-    assert_eq!(rig.world.held().read_of.len(), 2);
-
-    let_go.open();
-    rig.settled().await;
-
-    let held: Vec<_> = rig.indexed().await.stamps.into_keys().collect();
-    assert_eq!(held, strings(&["pdf-1", "pdf-2", "pdf-3"]));
-    let mut opened = rig.reader.opened();
-    opened.sort();
-    let mut all = vec![PDF.to_vec(), OTHER_PDF.to_vec(), third.to_vec()];
-    all.sort();
-    assert_eq!(opened, all);
-    rig.close().await;
-}
-
-#[tokio::test]
-async fn pdfs_that_arrive_together_are_indexed_one_at_a_time_and_a_text_beside_them() {
-    let rig = Rig::start(reading(&[PDF, OTHER_PDF])).await;
-    let let_go = rig.provider.hold();
-    rig.deliver(&[
-        rig.world.put("pdf-1", PDF, A_PDF),
-        rig.world.put("pdf-2", OTHER_PDF, A_PDF),
-        rig.world.put("res-1", TEXT, MARKDOWN),
-    ]);
-
-    until(|| rig.provider.asked().len() == 2).await;
-    a_while().await;
-
-    assert_eq!(rig.provider.asked().len(), 2);
-    assert_eq!(rig.reader.opened().len(), 1);
-    assert_eq!(rig.world.held().read_of.len(), 2);
-
-    let_go.open();
-    rig.settled().await;
-
-    assert_eq!(
-        rig.indexed().await.stamps,
-        by_name(vec![
-            ("pdf-1", stamp_as(PDF, &[], false, A_PDF)),
-            ("pdf-2", stamp_as(OTHER_PDF, &[], false, A_PDF)),
-            ("res-1", stamp(TEXT, &[])),
-        ])
-    );
-    let mut opened = rig.reader.opened();
-    opened.sort();
-    let mut both = vec![PDF.to_vec(), OTHER_PDF.to_vec()];
-    both.sort();
-    assert_eq!(opened, both);
-    rig.close().await;
-}
-
-#[tokio::test]
-async fn bytes_that_are_a_pdf_where_the_description_said_otherwise_are_read_again_in_the_pdf_turn()
-{
-    let rig = Rig::start(reading(&[PDF, OTHER_PDF])).await;
-    let let_go = rig.provider.hold();
-    rig.deliver(&[rig.world.put("pdf-1", PDF, A_PDF)]);
-    until(|| rig.provider.asked().len() == 1).await;
-
-    // Its description says it is a text, and its bytes are a PDF's: they were replaced between the two reads.
-    let created = rig.world.put("res-1", TEXT, MARKDOWN);
-    rig.world.held().content.insert(
-        "res-1".to_owned(),
-        Content {
-            data: OTHER_PDF.to_vec(),
-            content_type: A_PDF.to_owned(),
-        },
-    );
-    rig.deliver(&[created]);
-    a_while().await;
-
-    // Read once, found to be a PDF's, and let go of: the PDF in the turn is the only one opened.
-    assert_eq!(rig.world.held().read_of, strings(&["pdf-1", "res-1"]));
-    assert_eq!(rig.reader.opened(), vec![PDF.to_vec()]);
-
-    let_go.open();
-    rig.settled().await;
-
-    assert_eq!(
-        rig.world.held().read_of,
-        strings(&["pdf-1", "res-1", "res-1"])
-    );
-    assert_eq!(rig.reader.opened(), vec![PDF.to_vec(), OTHER_PDF.to_vec()]);
-    assert_eq!(
-        rig.indexed().await.stamps["res-1"],
-        stamp_as(OTHER_PDF, &[], false, A_PDF)
-    );
-    rig.close().await;
-}
-
-#[tokio::test]
-async fn a_rebuild_waits_for_the_pdf_an_event_is_indexing() {
-    let rig = Rig::start(reading(&[PDF, OTHER_PDF])).await;
-    rig.world.put("pdf-2", OTHER_PDF, A_PDF);
-    let let_go = rig.provider.hold();
-    rig.deliver(&[rig.world.put("pdf-1", PDF, A_PDF)]);
-    until(|| rig.provider.asked().len() == 1).await;
-
-    rig.rebuild("c-1", Some("pdf-2"));
-    a_while().await;
-
-    // The rebuild's document waits for its turn, and its bytes are read when the turn comes.
-    assert_eq!(rig.reader.opened(), vec![PDF.to_vec()]);
-    assert_eq!(rig.world.held().read_of, strings(&["pdf-1"]));
-    assert!(rig.answered("smelt:rebuild-anchors-ok").is_empty());
-
-    let_go.open();
-    rig.settled().await;
-
-    assert_eq!(rig.answered("smelt:rebuild-anchors-ok").len(), 1);
-    assert_eq!(rig.reader.opened(), vec![PDF.to_vec(), OTHER_PDF.to_vec()]);
-    let mut both = vec![checksum_of(PDF), checksum_of(OTHER_PDF)];
-    both.sort();
-    assert_eq!(rig.store.list().await.expect("listed"), both);
-    rig.close().await;
-}
-
-#[tokio::test]
 async fn a_reconcile_reports_what_the_resources_it_set_out_to_index_came_to() {
-    let blank: &[u8] = b"  \n\t  ";
     let rig = Rig::start(Setup::default()).await;
     let world = &rig.world;
     world.put("res-indexed", TEXT, MARKDOWN);
-    world.put("res-empty", blank, "text/plain");
-    world.put("res-corrupt", NO_PDF, A_PDF);
+    world.put("res-empty", BLANK, "text/plain");
+    world.put("res-corrupt", PDF, A_PDF);
+    world.add_text("res-corrupt", &declining("corrupt"));
     world.put("res-unread", LATER, MARKDOWN);
     world.held().unread.insert("res-unread".to_owned());
     world.put("res-failed", NEWER, MARKDOWN);
@@ -3018,8 +3151,8 @@ async fn a_reconcile_reports_what_the_resources_it_set_out_to_index_came_to() {
         signalled,
         BTreeSet::from([
             indexed("res-indexed", TEXT),
-            skipped("res-empty", blank, "empty"),
-            skipped("res-corrupt", NO_PDF, "corrupt"),
+            skipped("res-empty", BLANK, "empty"),
+            skipped("res-corrupt", PDF, "corrupt"),
         ])
     );
     assert_eq!(rig.signals().len(), 3);
@@ -3103,355 +3236,6 @@ async fn reconcile_asks_for_the_catalog_again_while_the_archivist_is_not_there()
         rig.indexed().await.stamps,
         by_name(vec![("res-1", stamp(TEXT, &[]))])
     );
-    rig.close().await;
-}
-
-// ── Rebuild ────────────────────────────────────────────────────────────
-
-#[tokio::test]
-async fn a_rebuild_naming_a_resource_derives_that_resources_anchored_text_and_no_others() {
-    let rig = Rig::start(reading(&[PDF, OTHER_PDF])).await;
-    rig.world.put("pdf-1", PDF, A_PDF);
-    rig.world.put("pdf-2", OTHER_PDF, A_PDF);
-
-    rig.rebuild("c-1", Some("pdf-1"));
-    rig.settled().await;
-
-    let answers = rig.answered("smelt:rebuild-anchors-ok");
-    assert_eq!(answers.len(), 1);
-    assert_eq!(answers[0].correlation_id.as_deref(), Some("c-1"));
-    assert!(rig.answered("smelt:rebuild-anchors-failed").is_empty());
-    assert_eq!(
-        rig.store.list().await.expect("listed"),
-        vec![checksum_of(PDF)]
-    );
-    assert_eq!(rig.reader.opened(), vec![PDF.to_vec()]);
-    assert_eq!(rig.world.held().read_of, strings(&["pdf-1"]));
-    rig.close().await;
-}
-
-#[tokio::test]
-async fn a_rebuild_naming_none_derives_the_anchored_text_of_every_resource_whose_text_has_places_on_a_page()
- {
-    let rig = Rig::start(reading(&[PDF, OTHER_PDF])).await;
-    rig.world.put("pdf-1", PDF, A_PDF);
-    rig.world.put("pdf-2", OTHER_PDF, A_PDF);
-    rig.world.put("res-1", TEXT, MARKDOWN);
-    rig.world.put("img-1", PNG, "image/png");
-
-    rig.rebuild("c-all", None);
-    rig.settled().await;
-
-    assert_eq!(
-        correlations(&rig.answered("smelt:rebuild-anchors-ok")),
-        strings(&["c-all"])
-    );
-    assert!(rig.answered("smelt:rebuild-anchors-failed").is_empty());
-    let mut both = vec![checksum_of(PDF), checksum_of(OTHER_PDF)];
-    both.sort();
-    assert_eq!(rig.store.list().await.expect("listed"), both);
-    let mut read = rig.world.held().read_of.clone();
-    read.sort();
-    assert_eq!(read, strings(&["pdf-1", "pdf-2"]));
-    rig.close().await;
-}
-
-/// Whether a failure answers a command that is none, as EVENT-BUS.md §
-/// Refusals words one: its channel, and then its first fault.
-fn refused_as_none(failure: &BusFrame) -> bool {
-    failure.payload["message"].as_str().is_some_and(|message| {
-        message.starts_with("a frame on smelt:rebuild-anchors is not that channel's: ")
-    })
-}
-
-#[tokio::test]
-async fn a_rebuild_command_that_is_none_is_answered_on_the_failure_channel_and_nothing_is_done() {
-    let rig = Rig::start(reading(&[PDF])).await;
-    rig.world.put("pdf-1", PDF, A_PDF);
-
-    // It names a resource by a number, which is no id.
-    rig.command("smelt:rebuild-anchors", json!({"resourceId": 7}), "c-1");
-    rig.settled().await;
-
-    assert!(rig.answered("smelt:rebuild-anchors-ok").is_empty());
-    let failed = rig.answered("smelt:rebuild-anchors-failed");
-    assert_eq!(correlations(&failed), strings(&["c-1"]));
-    assert!(refused_as_none(&failed[0]), "{:?}", failed[0].payload);
-    assert!(rig.world.held().read_of.is_empty());
-    rig.close().await;
-}
-
-#[tokio::test]
-async fn a_rebuild_command_that_is_none_is_refused_and_the_next_is_answered() {
-    let rig = Rig::start(Setup::default()).await;
-
-    rig.command("smelt:rebuild-anchors", json!({"resourceId": 7}), "c-none");
-    rig.rebuild("c-1", None);
-    rig.settled().await;
-
-    // What was no command is refused, and the command after it is answered.
-    assert_eq!(
-        correlations(&rig.answered("smelt:rebuild-anchors-ok")),
-        strings(&["c-1"])
-    );
-    assert_eq!(
-        correlations(&rig.answered("smelt:rebuild-anchors-failed")),
-        strings(&["c-none"])
-    );
-    rig.close().await;
-}
-
-#[tokio::test]
-async fn a_rebuild_keeps_an_entry_that_is_there_and_derives_nothing_for_it() {
-    let rig = Rig::start(reading(&[PDF])).await;
-    rig.happened(&[rig.world.put("pdf-1", PDF, A_PDF)]).await;
-    let Some(entry @ ExtractionOutcome::ExtractedText(_)) = rig.store.kept(&checksum_of(PDF))
-    else {
-        panic!("the document's text is kept");
-    };
-
-    rig.rebuild("c-1", Some("pdf-1"));
-    rig.rebuild("c-2", None);
-    rig.settled().await;
-
-    assert_eq!(
-        correlations(&rig.answered("smelt:rebuild-anchors-ok")),
-        strings(&["c-1", "c-2"])
-    );
-    // The document was opened once, when the resource was indexed, and by neither rebuild.
-    assert_eq!(rig.reader.opened(), vec![PDF.to_vec()]);
-    assert_eq!(rig.store.kept(&checksum_of(PDF)), Some(entry));
-    rig.close().await;
-}
-
-#[tokio::test]
-async fn a_rebuild_embeds_nothing_and_does_not_touch_the_index() {
-    let first = Rig::start(reading(&[PDF])).await;
-    first
-        .happened(&[
-            first.world.put("pdf-1", PDF, A_PDF),
-            first
-                .world
-                .annotate("pdf-1", "ann-1", Some("Ada Lovelace"), &[]),
-        ])
-        .await;
-    let had = first.indexed().await;
-    let mut kept = first.kept();
-    first.close().await;
-
-    // A Smelter over a store with nothing in it, and an index that holds the document's points.
-    kept.store = PlayedStore::default();
-    let later = Rig::start_with(kept, reading(&[PDF])).await;
-    later.rebuild("c-1", None);
-    later.settled().await;
-
-    assert_eq!(
-        correlations(&later.answered("smelt:rebuild-anchors-ok")),
-        strings(&["c-1"])
-    );
-    assert_eq!(
-        later.store.list().await.expect("listed"),
-        vec![checksum_of(PDF)]
-    );
-    assert!(later.provider.asked().is_empty());
-    assert_eq!(later.indexed().await, had);
-    assert!(later.signals().is_empty());
-    later.close().await;
-}
-
-#[tokio::test]
-async fn a_rebuild_of_a_document_that_is_declined_is_done_and_its_decline_is_what_is_stored() {
-    let (_, _, setup) = declined_for("encrypted");
-    let rig = Rig::start(setup).await;
-    rig.world.put("pdf-1", PDF, A_PDF);
-
-    rig.rebuild("c-1", Some("pdf-1"));
-    rig.settled().await;
-
-    assert_eq!(
-        correlations(&rig.answered("smelt:rebuild-anchors-ok")),
-        strings(&["c-1"])
-    );
-    assert!(rig.answered("smelt:rebuild-anchors-failed").is_empty());
-    assert_eq!(
-        rig.store.kept(&checksum_of(PDF)),
-        Some(ExtractionOutcome::ExtractionDeclined(ExtractionDeclined {
-            kind: ExtractionDeclinedKind::Declined,
-            declined: ExtractionDeclinedReason::Encrypted,
-        }))
-    );
-    rig.close().await;
-}
-
-#[tokio::test]
-async fn a_rebuild_that_could_not_do_every_resource_answers_that_it_failed_and_says_how_many_of_how_many()
- {
-    let rig = Rig::start(reading(&[PDF, OTHER_PDF])).await;
-    rig.world.put("pdf-1", PDF, A_PDF);
-    rig.world.put("pdf-2", OTHER_PDF, A_PDF);
-    rig.world.held().unread.insert("pdf-2".to_owned());
-    // A resource with no such text is none of those a rebuild of everything sets out to do.
-    rig.world.put("res-1", TEXT, MARKDOWN);
-
-    rig.rebuild("c-1", None);
-    rig.settled().await;
-
-    assert!(rig.answered("smelt:rebuild-anchors-ok").is_empty());
-    let failed = rig.answered("smelt:rebuild-anchors-failed");
-    assert_eq!(correlations(&failed), strings(&["c-1"]));
-    assert_eq!(
-        failed[0].payload["message"],
-        json!(smelter_messages_refusals_rebuild_incomplete("1", "2"))
-    );
-    // The one that could be done is done.
-    assert_eq!(
-        rig.store.list().await.expect("listed"),
-        vec![checksum_of(PDF)]
-    );
-    rig.close().await;
-}
-
-#[tokio::test]
-async fn a_rebuild_that_cannot_read_the_catalog_answers_that_it_failed() {
-    let rig = Rig::start(reading(&[PDF])).await;
-    rig.world.put("pdf-1", PDF, A_PDF);
-    rig.failing
-        .lock()
-        .expect("failing")
-        .insert("browse:resources-requested".to_owned());
-
-    rig.rebuild("c-1", None);
-    rig.settled().await;
-
-    assert!(rig.answered("smelt:rebuild-anchors-ok").is_empty());
-    let failed = rig.answered("smelt:rebuild-anchors-failed");
-    assert_eq!(correlations(&failed), strings(&["c-1"]));
-    assert!(failed[0].payload["message"].is_string());
-    // What it could not list, it did not set out to do.
-    assert!(rig.store.list().await.expect("listed").is_empty());
-    rig.close().await;
-}
-
-#[tokio::test]
-async fn rebuilds_are_done_one_at_a_time() {
-    let rig = Rig::start(reading(&[PDF, OTHER_PDF])).await;
-    rig.world.put("pdf-1", PDF, A_PDF);
-    rig.world.put("pdf-2", OTHER_PDF, A_PDF);
-    let held = rig.world.hold_the_next_read();
-
-    rig.rebuild("c-1", Some("pdf-1"));
-    within(held.began.notified()).await;
-    rig.rebuild("c-2", Some("pdf-2"));
-    a_while().await;
-
-    // The second names another resource, whose lane is idle, and still nothing of it is read.
-    assert!(rig.world.held().read_of.is_empty());
-    assert!(rig.answered("smelt:rebuild-anchors-ok").is_empty());
-
-    held.let_go.notify_one();
-    rig.settled().await;
-
-    assert_eq!(
-        correlations(&rig.answered("smelt:rebuild-anchors-ok")),
-        strings(&["c-1", "c-2"])
-    );
-    assert_eq!(rig.world.held().read_of, strings(&["pdf-1", "pdf-2"]));
-    rig.close().await;
-}
-
-#[tokio::test]
-async fn a_rebuild_is_not_done_while_the_work_of_a_reconcile_is() {
-    let rig = Rig::start(reading(&[PDF])).await;
-    // A PDF that is indexed already, and a text the reconcile is to index.
-    rig.happened(&[rig.world.put("pdf-1", PDF, A_PDF)]).await;
-    rig.world.put("res-1", TEXT, MARKDOWN);
-    let asked = rig.provider.asked().len();
-    let let_go = rig.provider.hold();
-
-    let (summary, ()) = tokio::join!(reconciled(&rig), async {
-        until(|| rig.provider.asked().len() == asked + 1).await;
-
-        // The rebuild names the PDF, whose lane is idle, and still it waits: the reconcile's work is being done.
-        rig.rebuild("c-1", Some("pdf-1"));
-        a_while().await;
-
-        assert!(rig.answered("smelt:rebuild-anchors-ok").is_empty());
-
-        let_go.open();
-    });
-
-    assert_eq!(
-        summary,
-        CameTo {
-            embedded: 1,
-            ..came_to(2, 2)
-        }
-        .summary()
-    );
-    rig.settled().await;
-    assert_eq!(
-        correlations(&rig.answered("smelt:rebuild-anchors-ok")),
-        strings(&["c-1"])
-    );
-    rig.close().await;
-}
-
-#[tokio::test]
-async fn the_work_of_a_reconcile_is_not_done_while_a_rebuild_is() {
-    let rig = Rig::start(reading(&[PDF])).await;
-    rig.world.put("pdf-1", PDF, A_PDF);
-    rig.world.put("res-1", TEXT, MARKDOWN);
-    let held = rig.world.hold_the_next_read();
-
-    // The rebuild's work is under way, held at the read of its resource's bytes.
-    rig.rebuild("c-1", Some("pdf-1"));
-    within(held.began.notified()).await;
-    let listed = rig.asked("browse:resources-requested").len();
-
-    let (summary, ()) = tokio::join!(reconciled(&rig), async {
-        until(|| rig.asked("browse:resources-requested").len() > listed).await;
-        a_while().await;
-
-        // The reconcile has read the catalog and does none of its work: the text is in another lane, which is
-        // idle, and its bytes are not read.
-        assert!(rig.world.held().read_of.is_empty());
-        assert!(rig.provider.asked().is_empty());
-
-        held.let_go.notify_one();
-    });
-
-    assert_eq!(
-        summary,
-        CameTo {
-            embedded: 2,
-            ..came_to(2, 2)
-        }
-        .summary()
-    );
-    rig.settled().await;
-    assert_eq!(
-        correlations(&rig.answered("smelt:rebuild-anchors-ok")),
-        strings(&["c-1"])
-    );
-    rig.close().await;
-}
-
-#[tokio::test]
-async fn a_rebuild_naming_a_resource_with_no_such_text_is_done_with_nothing_derived() {
-    let rig = Rig::start(Setup::default()).await;
-    rig.happened(&[rig.world.put("res-1", TEXT, MARKDOWN)])
-        .await;
-
-    rig.rebuild("c-1", Some("res-1"));
-    rig.settled().await;
-
-    assert_eq!(
-        correlations(&rig.answered("smelt:rebuild-anchors-ok")),
-        strings(&["c-1"])
-    );
-    assert!(rig.answered("smelt:rebuild-anchors-failed").is_empty());
-    assert!(rig.store.list().await.expect("listed").is_empty());
-    assert!(rig.reader.opened().is_empty());
     rig.close().await;
 }
 
@@ -3824,25 +3608,18 @@ async fn reconcile_state_says_how_far_the_reconcile_of_this_start_has_got() {
 }
 
 #[tokio::test]
-async fn the_work_of_reconcile_and_of_a_rebuild_is_not_counted_among_the_events_processed() {
+async fn the_work_of_reconcile_is_not_counted_among_the_events_processed() {
     let world = Arc::new(World::default());
     world.put("res-1", TEXT, MARKDOWN);
-    world.put("pdf-1", PDF, A_PDF);
     world.annotate("res-1", "ann-1", Some("Ada Lovelace"), &[]);
-    let rig = Rig::start_on(world, reading(&[PDF])).await;
+    let rig = Rig::start_on(world, Setup::default()).await;
     // Its start is a reconcile: no cursor names a resource of the record.
     rig.started().await;
-    rig.rebuild("c-1", None);
-    rig.settled().await;
 
     assert_eq!(
         rig.indexed().await.stamps,
-        by_name(vec![
-            ("res-1", stamp(TEXT, &[])),
-            ("pdf-1", stamp_as(PDF, &[], false, A_PDF))
-        ])
+        by_name(vec![("res-1", stamp(TEXT, &[]))])
     );
-    assert_eq!(rig.answered("smelt:rebuild-anchors-ok").len(), 1);
     assert_eq!(rig.smelter.events_processed(), 0);
 
     rig.happened(&[rig.world.tag("res-1", "Person")]).await;
@@ -4017,13 +3794,11 @@ async fn a_start_with_no_cursor_is_a_reconcile_and_then_follows_from_the_last_ev
 // ── Its stream ─────────────────────────────────────────────────────────
 
 #[test]
-fn its_stream_names_every_event_of_the_record_the_command_it_answers_and_the_replies_of_what_it_asks()
- {
+fn its_stream_names_every_event_of_the_record_and_the_replies_of_what_it_asks() {
     // Every event of the record, as every follower of it receives them: a gap in a resource's sequence numbers is then
     // always an event it missed, and never one of a kind it does nothing with.
     let mut named: Vec<&str> = xynolog::channels::PERSISTED_EVENT_TYPES.to_vec();
     named.extend([
-        "smelt:rebuild-anchors",
         "browse:resources-result",
         "browse:resources-failed",
         "browse:resource-result",

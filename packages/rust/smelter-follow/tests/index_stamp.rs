@@ -15,7 +15,7 @@ use xynolog::types::{EmbeddingConfig, ResourceId, SmelterChunking, SmelterHealth
 use xynolog_core::streams::StreamName;
 use xynolog_service::follower::Cursors;
 use xynolog_smelter_follow::index_stamp::{NotHeld, hold_to, stamp_of, written};
-use xynolog_vectors::store::{EmbeddingChunk, VectorStore};
+use xynolog_vectors::store::{EmbeddingChunk, ResourcePayload, VectorStore};
 use xynolog_vectors_drivers::memory::MemoryVectorStore;
 
 fn stamp(model: &str, chunk_size: u64) -> SmelterHealthIndexStamp {
@@ -65,10 +65,13 @@ async fn with_a_point(stamp: Option<&SmelterHealthIndexStamp>) -> MemoryVectorSt
         .upsert_resource_vectors(
             &ResourceId::new("res-1").expect("an id"),
             &[chunk],
-            &"5f".repeat(32),
-            "text/markdown",
-            &[],
-            false,
+            &ResourcePayload {
+                content_checksum: "5f".repeat(32),
+                anchored_text_checksum: None,
+                media_type: "text/markdown".to_owned(),
+                entity_types: Vec::new(),
+                machine_read: false,
+            },
         )
         .await
         .expect("written");

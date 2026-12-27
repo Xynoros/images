@@ -9,7 +9,7 @@ mod rig;
 use rig::{Index, id};
 use xynolog::types::{AnnotationId, Motivation};
 use xynolog_smelter_follow::smelter::points_held;
-use xynolog_vectors::store::{AnnotationPayload, EmbeddingChunk, VectorStore};
+use xynolog_vectors::store::{AnnotationPayload, EmbeddingChunk, ResourcePayload, VectorStore};
 
 #[tokio::test]
 async fn the_points_its_index_holds_are_read_as_the_index_counts_them_of_resources_and_of_annotations_together()
@@ -26,10 +26,13 @@ async fn the_points_its_index_holds_are_read_as_the_index_counts_them_of_resourc
         .upsert_resource_vectors(
             &id("res-1"),
             &chunks,
-            "a-checksum",
-            "text/plain",
-            &[],
-            false,
+            &ResourcePayload {
+                content_checksum: "a-checksum".to_owned(),
+                anchored_text_checksum: None,
+                media_type: "text/plain".to_owned(),
+                entity_types: Vec::new(),
+                machine_read: false,
+            },
         )
         .await
         .expect("written");

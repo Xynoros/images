@@ -1,6 +1,6 @@
-//! The lines the Smelter logs that a reader of its output relies on, and the
-//! words of its refusals: Protocol's `specs/src/smelter/messages.json`,
-//! which `tests/messages.rs` holds these to.
+//! The lines the Smelter logs that a reader of its output relies on:
+//! Protocol's `specs/src/smelter/messages.json`, which `tests/messages.rs`
+//! holds these to.
 //!
 //! Each line is built as a value, at the level and in the message its row
 //! states, and written by `Line::write`. Its facts are the row's fields,
@@ -19,7 +19,6 @@ use xynolog::service_texts::{
     smelter_messages_logged_not_indexed_fields_content_type,
     smelter_messages_logged_not_indexed_fields_reason,
     smelter_messages_logged_not_indexed_fields_resource_id,
-    smelter_messages_refusals_rebuild_incomplete,
 };
 use xynolog::types::{ResourceId, SmeltSettledReason, StoredEventResponse};
 use xynolog_logging::Line;
@@ -141,10 +140,4 @@ pub fn event_failed(resource: &ResourceId, event: &StoredEventResponse, failure:
     }
     fields.insert("error".into(), json!(words_of(failure)));
     line("event-failed", fields)
-}
-
-/// The message of a rebuild of anchored text that could not do `failed` of
-/// the `total` resources it set out to.
-pub fn rebuild_incomplete(failed: usize, total: usize) -> String {
-    smelter_messages_refusals_rebuild_incomplete(&failed.to_string(), &total.to_string())
 }

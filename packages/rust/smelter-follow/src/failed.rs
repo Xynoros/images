@@ -1,18 +1,14 @@
-//! Why the Smelter could not do what an event, a piece of planned work or a
-//! rebuild asked of it. Each is what failed, as it failed: a failure of the
+//! Why the Smelter could not do what an event or a piece of planned work asked
+//! of it. Each is what failed, as it failed: a failure of the
 //! embedding provider is read for what it says of the provider, and nothing
 //! is read out of a message.
 
 use std::fmt;
 
 use xynolog::errors::{RequestFailure, TransportError};
-use xynolog_pdf_text::extraction::ExtractionFailed;
 use xynolog_service::archivist::AnnotationsUnread;
-use xynolog_service::content::ContentUnread;
 use xynolog_vectors::embedding::EmbeddingError;
 use xynolog_vectors::store::StoreError;
-
-use crate::anchored::StoreFailed;
 
 /// Why the Smelter could not do what it set out to.
 #[derive(Debug)]
@@ -24,18 +20,12 @@ pub enum Failed {
     Vectors { texts: usize, vectors: usize },
     /// The index did not do what it was asked.
     Store(StoreError),
-    /// A resource's bytes could not be read.
-    Content(ContentUnread),
     /// A resource's bytes are not text in the charset their type states.
     Undecoded(TransportError),
     /// A resource's annotations could not be read.
     Annotations(AnnotationsUnread),
     /// The Archivist did not answer a read of the record on the bus.
     Asked(RequestFailure),
-    /// The anchored-text store did not keep or list what it was asked to.
-    Anchored(StoreFailed),
-    /// Deriving a PDF's text failed.
-    Extraction(ExtractionFailed),
     /// An event of a log that is no resource's, which a Smelter does not
     /// follow, was handed to it.
     NoResource,
@@ -52,12 +42,9 @@ impl fmt::Display for Failed {
                 "the embedding provider answered {vectors} vectors for {texts} texts"
             ),
             Failed::Store(failed) => failed.fmt(f),
-            Failed::Content(failed) => failed.fmt(f),
             Failed::Undecoded(failed) => failed.fmt(f),
             Failed::Annotations(failed) => failed.fmt(f),
             Failed::Asked(failed) => failed.fmt(f),
-            Failed::Anchored(failed) => failed.fmt(f),
-            Failed::Extraction(failed) => failed.fmt(f),
             Failed::NoResource => f.write_str(
                 "an event of a log that is no resource's was handed to a Smelter, which follows the resources' logs alone",
             ),
@@ -71,12 +58,9 @@ impl std::error::Error for Failed {
         match self {
             Failed::Embedding(failed) => Some(failed),
             Failed::Store(failed) => Some(failed),
-            Failed::Content(failed) => Some(failed),
             Failed::Undecoded(failed) => Some(failed),
             Failed::Annotations(failed) => Some(failed),
             Failed::Asked(failed) => Some(failed),
-            Failed::Anchored(failed) => Some(failed),
-            Failed::Extraction(failed) => Some(failed),
             Failed::Vectors { .. } | Failed::NoResource | Failed::Stopping => None,
         }
     }
@@ -94,12 +78,6 @@ impl From<StoreError> for Failed {
     }
 }
 
-impl From<ContentUnread> for Failed {
-    fn from(failed: ContentUnread) -> Failed {
-        Failed::Content(failed)
-    }
-}
-
 impl From<AnnotationsUnread> for Failed {
     fn from(failed: AnnotationsUnread) -> Failed {
         Failed::Annotations(failed)
@@ -109,17 +87,5 @@ impl From<AnnotationsUnread> for Failed {
 impl From<RequestFailure> for Failed {
     fn from(failed: RequestFailure) -> Failed {
         Failed::Asked(failed)
-    }
-}
-
-impl From<StoreFailed> for Failed {
-    fn from(failed: StoreFailed) -> Failed {
-        Failed::Anchored(failed)
-    }
-}
-
-impl From<ExtractionFailed> for Failed {
-    fn from(failed: ExtractionFailed) -> Failed {
-        Failed::Extraction(failed)
     }
 }

@@ -34,7 +34,6 @@ fn document() -> Value {
         "embedding": ollama(),
         "vectors": qdrant(),
         "chunking": {"chunkSize": 512, "overlap": 64},
-        "pdfsAtOnce": 1,
         "cursorsPath": "/tmp/xynolog/smelter-cursors.json",
         "port": 24101,
         "logLevel": "warn",
@@ -111,7 +110,7 @@ fn a_document_that_is_the_schemas_is_read_as_its_type() {
     let (_, read) = read("whole", &document());
     let read = read.expect("read");
     assert_eq!(read.gateway_url, "http://127.0.0.1:1");
-    assert_eq!(read.pdfs_at_once, 1);
+    assert_eq!(read.port, 24101);
     assert!(matches!(
         read.embedding,
         EmbeddingConfig::OllamaEmbeddingConfig(_)
@@ -151,7 +150,7 @@ fn a_document_that_cannot_be_read_or_is_no_json_is_refused_by_its_path() {
 
 #[test]
 fn a_document_that_is_not_the_schemas_is_refused_naming_its_first_fault_and_no_value() {
-    let mut faulty = members(without("pdfsAtOnce"));
+    let mut faulty = members(without("cursorsPath"));
     faulty.insert("port".to_owned(), json!("24101"));
     faulty.insert(
         "embedding".to_owned(),
@@ -162,7 +161,7 @@ fn a_document_that_is_not_the_schemas_is_refused_naming_its_first_fault_and_no_v
     refused_for(
         "first-fault",
         &Value::Object(faulty),
-        "pdfsAtOnce",
+        "cursorsPath",
         FrameRefusalReason::Lacks,
     );
 }

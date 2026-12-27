@@ -1,5 +1,5 @@
-//! The Xynolog Smelter: it indexes the knowledge base's text and derives its
-//! anchored text, as protocol/contract/SMELTER.md states it.
+//! The Xynolog Smelter: it indexes the knowledge base's text, as
+//! protocol/contract/SMELTER.md states it.
 //!
 //! It is started with the path of its configuration document (`--config`),
 //! its own account at the issuer (`XYNOLOG_OIDC_CLIENT_ID` and
@@ -11,7 +11,7 @@
 //! started, everything it writes is its log, on stdout.
 //!
 //! It starts in the order SMELTER.md § Boot states: it signs in, asks the
-//! knowledge base which it is on a stream that names no command, reaches its
+//! knowledge base which it is on a stream that names no event, reaches its
 //! vector index, which asks its provider how wide a vector is where the index
 //! has to be made, holds the index to what it makes one by, forgetting its
 //! cursors where it makes it again, follows the record, and opens its health
@@ -25,7 +25,6 @@ use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::Semaphore;
 use xynolog::bus::Bus;
 use xynolog::identity::kb_did;
 use xynolog::service_texts::{
@@ -38,8 +37,6 @@ use xynolog_core::config::{self, Document};
 use xynolog_http_transport::agent::AgentToken;
 use xynolog_http_transport::service_account::{Credential, SecretCredential, ServiceToken};
 use xynolog_observability::telemetry;
-use xynolog_pdf_text::extraction::PdfExtractor;
-use xynolog_pdfium_reader::PdfiumReader;
 use xynolog_service::archivist::Archivist;
 use xynolog_service::connect::connected;
 use xynolog_service::follower::Cursors;
@@ -48,10 +45,8 @@ use xynolog_service::knowledge_base::{confirmed, confirming_channels, log_confir
 use xynolog_service::stopping::told_to_stop;
 use xynolog_service::stream;
 use xynolog_service_account::service_account;
-use xynolog_smelter_follow::anchored::{self, AnchoredTextStore};
 use xynolog_smelter_follow::index_stamp::{hold_to, stamp_of};
 use xynolog_smelter_follow::smelter::{Kit, Parts, Smelter, channels, points_held};
-use xynolog_tesseract::TesseractEngine;
 use xynolog_text::Chunking;
 use xynolog_vectors::embedding::EmbeddingProvider;
 use xynolog_vectors::store::Dimensions;
@@ -63,29 +58,19 @@ use xynolog_vectors_drivers::factory::{
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
-/// Where the image has the program that opens a PDF.
-const PDFIUM: &str = "/usr/local/bin/xynolog-pdfium";
-
-/// Where the image has the OCR engine's program.
-const TESSERACT: &str = "/usr/bin/tesseract";
-
 const DOCUMENT: Document = Document {
     service: "smelter",
     schema: "SmelterConfig",
 };
 
-/// What a Smelter is made of: the drivers its document names, the
-/// Archivist it reads from and keeps anchored text at, and PDFium and
-/// Tesseract.
+/// What a Smelter is made of: the drivers its document names, and the
+/// Archivist it reads from.
 struct Drivers;
 
 impl Kit for Drivers {
     type Index = VectorStoreDriver;
     type Provider = EmbeddingDriver;
     type Archivist = Archivist<Arc<ServiceToken>>;
-    type Anchored = AnchoredTextStore<Arc<ServiceToken>>;
-    type Reader = PdfiumReader;
-    type Engine = TesseractEngine;
 }
 
 /// Everything the Smelter is started with, read and refused before anything
@@ -102,7 +87,6 @@ struct Started {
 }
 
 fn main() {
-    xynolog_bounded_program::hide_from_its_user().expect("a process may hide itself");
     let _ = rustls::crypto::ring::default_provider().install_default();
     std::process::exit(match boot() {
         Ok(()) => 0,
@@ -195,24 +179,7 @@ async fn serve(started: Started) -> Result<(), String> {
     let timing = TransportTiming::default();
     let client_timing = ClientTiming::default();
 
-    let pdfs_at_once = usize::try_from(document.pdfs_at_once).map_err(|_| {
-        format!(
-            "pdfsAtOnce is {}, more than this machine counts",
-            document.pdfs_at_once
-        )
-    })?;
-    let turns = Arc::new(Semaphore::new(pdfs_at_once));
-
-    // The anchored text's stamp is read from what is installed: a Smelter with no PDF reader or no OCR engine to
-    // ask says so here, before it follows anything.
-    let reader = PdfiumReader::running(PathBuf::from(PDFIUM), turns.clone());
-    let reader = reader.await.map_err(|e| e.to_string())?;
-    let engine = TesseractEngine::running(PathBuf::from(TESSERACT), turns);
-    let engine = engine.await.map_err(|e| e.to_string())?;
-    let extractor = PdfExtractor::new(reader, engine);
-    let anchored_stamp = anchored::stamp_of(&extractor);
-
-    // The agent and the Archivist's clients hold the account's one token.
+    // The agent and the Archivist's client hold the account's one token.
     let account = Arc::new(account(&started, &http, &timing));
     let signing_in = AgentToken::sign_in(
         &document.gateway_url,
@@ -269,29 +236,18 @@ async fn serve(started: Started) -> Result<(), String> {
         DOCUMENT.service,
         &document.archivist.host,
         document.archivist.port,
-        account.clone(),
+        account,
     )
     .map_err(|e| format!("cannot build the Archivist's client: {e}"))?;
-    let anchored = AnchoredTextStore::new(
-        DOCUMENT.service,
-        &document.archivist.host,
-        document.archivist.port,
-        account,
-        anchored_stamp,
-    )
-    .map_err(|e| e.to_string())?;
     let following = stream::naming(channels(), &agent, &http, &timing);
     let smelter = Smelter::start(Parts::<Drivers> {
         index: index.clone(),
         provider: started.provider.clone(),
         archivist: Arc::new(archivist),
-        anchored,
-        extractor,
         transport: following.clone() as Arc<dyn Transport>,
         timing: client_timing,
         cursors,
         chunking: started.chunking,
-        pdfs_at_once,
     });
     xynolog_logging::info("Following the record", json!({}));
 
