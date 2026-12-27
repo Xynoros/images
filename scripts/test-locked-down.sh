@@ -115,7 +115,8 @@ print(
 PYTHON
 chmod 0644 "$work/smelter.json"
 
-read -r -a launched_with <<< "$(scripts/launched-with.sh "$RT")"
+flags="$(scripts/launched-with.sh "$RT")"
+read -r -a launched_with <<< "$flags"
 docker run --detach --name "$smelter" "${launched_with[@]}" --network none --memory 4g --health-interval 1s \
   --env XYNOLOG_SUPERVISE=1 \
   --env XYNOLOG_OIDC_CLIENT_ID=xynolog-smelter \

@@ -297,8 +297,9 @@ jobs:
       # --check-config entry point would make it exact).
       - name: Boot smoke (reaches config resolution)
         run: |
+          launched_with=$(scripts/launched-with.sh docker)
           set +e
-          out=$(docker run --rm $(scripts/launched-with.sh docker) xynolog-${{ matrix.service }}:scan 2>&1)
+          out=$(docker run --rm $launched_with xynolog-${{ matrix.service }}:scan 2>&1)
           set -e
           echo "$out"
           # The refusal each service raises when it has no document. A change

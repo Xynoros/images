@@ -30,6 +30,6 @@ Images pins no Protocol of its own. `scripts/stage-sdk-artifacts.sh`, `scripts/t
 
 The `check-*-image.sh` scripts and `check-*.mjs` files support image validation and repository maintenance. `shared/boot.sh` is copied into every runtime image by its Dockerfile, and `shared/supervise.sh` into each image not built from Rust, at `/usr/local/bin/supervise`, where an image built from Rust has the supervisor's binary (`scripts/audit-supervision.sh`).
 
-`scripts/launched-with.sh` prints the flags the launcher starts each of our own images' containers with on a runtime. Whatever here starts one takes them from it.
+`scripts/launched-with.sh` prints the flags the launcher starts each of our own images' containers with on a runtime, read from the launcher's source at the commit the `cli` submodule pins. Whatever here starts one takes them from it.
 
 `scripts/release-version.sh` is the one reader of the release every release workflow runs at: version.json's `YY.M.N` and its tag `v<version>`. `scripts/image-tags.sh` names the tags each published image carries.

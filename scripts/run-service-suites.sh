@@ -210,7 +210,8 @@ remove() {
 trap remove EXIT
 docker network create "$network" >/dev/null
 
-read -r -a launched_with <<< "$(scripts/launched-with.sh docker)"
+flags="$(scripts/launched-with.sh docker)"
+read -r -a launched_with <<< "$flags"
 
 needed=" $(for suite in "${suites[@]}"; do stores "$suite"; done | sort -u | paste -sd ' ' -) "
 if [[ "$needed" == *" qdrant "* ]]; then
