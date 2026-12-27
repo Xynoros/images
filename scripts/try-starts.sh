@@ -10,9 +10,9 @@ echo "RESULT $(uname -mr), $(podman --version), dumpable $(cat /proc/sys/fs/suid
 try() {
   local as="$1"; shift
   local podman=(podman); [[ "$as" == root ]] && podman=(sudo podman)
-  local said="RESULT podman $as [${*:-as it comes}]"
+  local said="RESULT podman $as, $which"
   "${podman[@]}" run --detach --name try --network none --user 1001 "$@" --env A_KEY=one \
-    --entrypoint /sbin/tini localhost/try:it -- sleep 600 >/dev/null
+    --entrypoint /sbin/tini "localhost/try:$which" -- sleep 600 >/dev/null
   "${podman[@]}" exec --user 1001 try sh -c 'grep Cap /proc/1/status; echo; grep Cap /proc/self/status' | tr '\n\t' '  ' | sed "s/^/$said /"; echo
   (for _ in 1 2 3 4 5 6 7 8; do "${podman[@]}" exec --user 1001 try sh -c 'sleep 1; exit 0'; done) >/dev/null 2>&1 &
   "${podman[@]}" exec --interactive --user 1001 --env A_KEY=two try sh -s <<'LOOK' | sort | uniq -c | sed "s/^/$said /"
@@ -32,9 +32,14 @@ LOOK
   wait
   "${podman[@]}" rm --force --time 0 try >/dev/null
 }
-docker save localhost/try:it | podman load --quiet
-docker save localhost/try:it | sudo podman load --quiet
-for as in user root; do
-  try "$as"
-  try "$as" --cap-drop ALL
+docker build --quiet --tag localhost/try:control - >/dev/null <<'IMAGE'
+FROM localhost/try:it
+USER root
+RUN chmod 0755 /sbin/tini "$(readlink -f /bin/busybox)"
+USER xynolog
+IMAGE
+for which in it control; do
+  docker save "localhost/try:$which" | podman load --quiet
+  docker save "localhost/try:$which" | sudo podman load --quiet
+  for as in user root; do try "$as"; done
 done
