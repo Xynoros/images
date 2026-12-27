@@ -42,7 +42,9 @@ things, each of which needs the others:
   Linux lets no other process of that user's read its variables or its memory. A
   service does it before anything else, and so does its supervisor. What isn't
   ours, `tini`, the shell and `wget`, is a file the user may run and not read,
-  which has Linux do the same (`shared/runtime/Dockerfile`).
+  which has Linux do the same (`shared/runtime/Dockerfile`), unless the machine
+  sets `fs.suid_dumpable` to 1. That is a setting for debugging, and no
+  container can change it.
 - **The program has no capability**, which would let it read them all the same,
   and what it starts gains none.
 - **It has no file open** but its standard three.
@@ -54,7 +56,10 @@ things, each of which needs the others:
   does without, or fails the tests that read documents.
 
 What the service's user may read or write among the files, such a program may
-too. A process of that user's that doesn't hide is one it can read.
+too. A process of that user's that doesn't hide is one it can read, and can write
+in unless the machine has Yama, as Ubuntu does. Another run is such a process: it
+holds no key, but it holds another document, and its answer. A service that lets
+one program run at a time has none beside it.
 
 ## Its tests
 

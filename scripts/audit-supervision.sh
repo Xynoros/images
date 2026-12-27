@@ -17,7 +17,8 @@ set -euo pipefail
 # (`FROM ${RUST_BUILDER_IMAGE}`) copies the Rust supervisor there from its
 # `supervisor` stage (packages/rust/supervisor, built alike in every Rust
 # image: lint:rust-images), and not the script; every other image copies
-# shared/supervise.sh there.
+# shared/supervise.sh there. An image whose service opens strangers' files lets
+# its user run the supervisor and not read it (`--chmod=0711`).
 #
 # Also fails on: a second copy of supervise.sh/boot.sh (two supervisors is
 # two policies), a CMD that runs the supervisor directly (it defeats every
@@ -32,7 +33,7 @@ cd "$REPO_ROOT"
 SHARED="shared/supervise.sh"
 BOOT="shared/boot.sh"
 SUPERVISE="/usr/local/bin/supervise"
-BINARY_COPY="COPY --from=supervisor /xynolog-supervisor $SUPERVISE"
+BINARY_COPY="COPY --from=supervisor( --chmod=0711)? /xynolog-supervisor $SUPERVISE"
 SCRIPT_COPY="COPY $SHARED $SUPERVISE"
 # No exemption list, deliberately. Every service image is supervised; an
 # exemption list is where the next one would hide.
@@ -62,7 +63,7 @@ for df in */Dockerfile; do
   checked=$((checked + 1))
 
   if grep -q '^FROM ${RUST_BUILDER_IMAGE} ' "$df"; then
-    grep -qxF "$BINARY_COPY" "$df" || { echo "❌ supervision: $df builds Rust and does not $BINARY_COPY"; FAIL=1; }
+    grep -qxE "$BINARY_COPY" "$df" || { echo "❌ supervision: $df builds Rust and does not $BINARY_COPY"; FAIL=1; }
     if grep -qF "$SHARED" "$df"; then
       echo "❌ supervision: $df builds Rust and copies $SHARED; a Rust image carries the Rust supervisor alone"
       FAIL=1

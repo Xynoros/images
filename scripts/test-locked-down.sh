@@ -12,7 +12,8 @@
 #    that open nothing and a check of its health each second. Its issuer never
 #    answers, so the Smelter waits, or is started again.
 # 3. In that container, as the image's own user: what tries runs, and reads no
-#    process there. Then the tests that read documents do, with the image's own PDFium,
+#    process there. It is run once more as root, to be a service that has a
+#    capability to hand on. Then the tests that read documents do, with the image's own PDFium,
 #    Tesseract and xynolog-pdfium.
 # 4. The container is removed by name when the run ends, however it ends.
 set -euo pipefail
@@ -126,6 +127,7 @@ docker run --detach --name "$smelter" --network none --memory 4g --health-interv
 docker exec --detach "$smelter" /target/debug/examples/locked_down listens "$port"
 status=0
 docker exec "$smelter" /target/debug/examples/locked_down || status=1
+docker exec --user 0 "$smelter" /target/debug/examples/locked_down has-a-capability || status=1
 for test in "${tests[@]}"; do
   docker exec "$smelter" "$test" || { echo "Failed in the Smelter's image: $test" >&2; status=1; }
 done

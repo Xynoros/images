@@ -161,7 +161,7 @@ RUN addgroup --system --gid 1001 xynolog && \
 # The service and its supervisor hide what they are started with from every other
 # process of the image's user, once they run. That user may run their files and
 # not read them, so Linux does it from their first moment on.
-COPY --chmod=0711 --from=builder /xynolog-worker /usr/local/bin/xynolog-worker
+COPY --from=builder --chmod=0711 /xynolog-worker /usr/local/bin/xynolog-worker
 
 # Typst renderer for PDF generation. Pinned to the
 # version whose PDF text-layer geometry was measured — the recorded citation
@@ -189,7 +189,7 @@ COPY LICENSE worker/NOTICE /home/xynolog/
 # it.
 COPY packages/rust/inference/catalogue/model-catalogue.json /usr/share/xynolog/model-catalogue.json
 COPY packages/rust/inference/catalogue/model-catalogue.LICENSE /usr/share/xynolog/model-catalogue.LICENSE
-COPY --chmod=0711 --from=supervisor /xynolog-supervisor /usr/local/bin/supervise
+COPY --from=supervisor --chmod=0711 /xynolog-supervisor /usr/local/bin/supervise
 COPY shared/boot.sh /usr/local/bin/boot.sh
 
 USER xynolog
