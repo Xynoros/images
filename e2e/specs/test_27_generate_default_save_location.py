@@ -16,7 +16,7 @@ from xynolog.types import GenerationJobParams
 
 from suite.documents import PHOTOSYNTHESIS, proposed_path, upload_copy
 from suite.generated import assert_generated_at
-from suite.jobs import done
+from suite.jobs import resource_made_by
 from suite.sign_in import Client
 
 
@@ -32,8 +32,10 @@ async def test_a_title_as_a_person_writes_one_proposes_a_path_and_the_resource_i
     proposed = proposed_path(str(folder), title, "text/plain")
 
     context = await client.gather.resource(source)
-    params = GenerationJobParams(context=context, title=title, storage_uri=f"file://{proposed}", output_media_type="text/plain")
-    made = done(await client.yield_.delegate(params))
+    params = GenerationJobParams(
+        yields="resource", context=context, title=title, storage_uri=f"file://{proposed}", output_media_type="text/plain"
+    )
+    made = resource_made_by(await client.yield_.delegate(params))
 
     assert made.resource_name == title, "the title is kept as it was written"
     await assert_generated_at(other_client, made.resource_id, proposed, "text/plain")

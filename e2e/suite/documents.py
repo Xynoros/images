@@ -87,7 +87,7 @@ image. No operator of it draws text, so OCR is the only way to read it, and it
 reads it reliably: measured against a live Smelter, at 95.8 % mean confidence
 with no word of low confidence, "RECOVERED FROM\\nTHE PIXELS" on every ingest.
 
-`smelter/tools/fixtures/scripts/make-legible-scan.py` writes it."""
+`worker/tools/fixtures/scripts/make-legible-scan.py` writes it."""
 
 SCANNED_BARS: Final = Document("Scanned Smoke PDF", "application/pdf", (_KEPT / "scanned-bars.pdf").read_bytes())
 """A single scanned page (612 by 792) that OCR finds nothing in: its image is

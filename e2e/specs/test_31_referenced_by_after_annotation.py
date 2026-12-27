@@ -11,7 +11,7 @@ from time import monotonic
 
 import pytest
 from xynolog.errors import XynologError
-from xynolog.types import AnnotationTarget, CreateAnnotationRequest, TextualBody
+from xynolog.types import AnnotationTarget, MarkAnnotationRequest, TextualBody
 
 from suite.documents import Document, upload_copy
 from suite.sign_in import Client
@@ -40,7 +40,7 @@ async def test_it_is_answered_each_time_it_is_asked_after_each_annotation(client
 
     for n in range(1, ANNOTATIONS + 1):
         await client.mark.annotation(
-            CreateAnnotationRequest(
+            MarkAnnotationRequest(
                 motivation="commenting",
                 target=AnnotationTarget(source=resource_id),
                 body=[TextualBody(type="TextualBody", value=f"Comment {n} of {ANNOTATIONS}.", purpose="commenting")],

@@ -12,11 +12,10 @@ __all__ = ["assert_generated_at"]
 async def assert_generated_at(reader: Client, resource_id: ResourceId, path: str, media_type: SupportedMediaType) -> None:
     """A generated resource is where its job was told to put it, in the format it was told to write.
 
-    That a job completed proves the worker finished; it does not prove what the
-    worker wrote. One that makes the file's name from the title, and discards
-    `storage_uri`, completes its job too. So the resource is read back, by the
-    id the completion gives, by a `reader` that is not the client that asked
-    for it.
+    That a job is complete proves its worker finished; it does not prove what
+    the worker wrote. One that makes the file's name from the title, and
+    discards `storage_uri`, completes its job too. So the resource is read back,
+    by a `reader` that is not the client that asked for it.
     """
     descriptor = await reader.browse.resource(resource_id).fresh()
     display = primary_representation(descriptor)

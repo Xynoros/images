@@ -43,8 +43,8 @@ async def health_of(domain: str) -> WorkerKnowledgeBaseHealth:
     return served
 
 
-def by_engine(served: WorkerKnowledgeBaseHealth) -> dict[Engine, WorkerEngineHealth]:
-    """The vitals of each engine, which is listed once."""
+def by_engine(served: WorkerKnowledgeBaseHealth) -> dict[Engine | None, WorkerEngineHealth]:
+    """The vitals of each engine, which is listed once. What reads files for their text has none."""
     assert served.engines is not None, "a worker that is working names its engines"
     engines = {vitals.engine: vitals for vitals in served.engines}
     assert len(engines) == len(served.engines), "each engine is listed once"
@@ -65,7 +65,7 @@ async def test_the_answer_is_the_contracts_and_one_real_job_moves_its_engines_vi
     assert re.fullmatch(f"{re.escape(kb_did(domain))}:agents:[^:]+", served.did), "the worker is one agent of the knowledge base"
     before = by_engine(served)
     for vitals in before.values():
-        assert {named(jobs) for jobs in vitals.jobs} <= JOBS, f"{vitals.engine} claims jobs a claim can name"
+        assert {named(jobs) for jobs in vitals.jobs} <= JOBS, f"{vitals.engine} takes jobs that there are"
     highlighter, *_ = [engine for engine, vitals in before.items() if "mark.highlighting" in map(named, vitals.jobs)]
 
     resource_id = await upload_copy(
@@ -81,7 +81,7 @@ async def test_the_answer_is_the_contracts_and_one_real_job_moves_its_engines_vi
     done(await client.mark.delegate(resource_id, HighlightingJobParams(motivation="highlighting", source_language="en")))
 
     # The client hears that the job is complete at about the time the worker writes it down, in no order.
-    async def vitals_now() -> dict[Engine, WorkerEngineHealth]:
+    async def vitals_now() -> dict[Engine | None, WorkerEngineHealth]:
         return by_engine(await health_of(domain))
 
     after = await eventually(
@@ -95,7 +95,7 @@ async def test_the_answer_is_the_contracts_and_one_real_job_moves_its_engines_vi
     if before[highlighter].last_finished_at is not None:
         assert at(moved.last_finished_at) > at(before[highlighter].last_finished_at)
     assert moved.last_activity_at is not None
-    assert moved.last_queued_event_at is not None, "a claim follows a job:queued the worker was told of"
+    assert moved.last_queued_event_at is not None, "a claim follows the announcement of a job that waits"
 
     for engine in after.keys() & before.keys():
         assert after[engine].jobs_completed >= before[engine].jobs_completed, f"{engine}: a count since the worker started only grows"

@@ -1,12 +1,14 @@
-"""The knowledge base's engines: each listed once, each job with one, and the one a worker's work names among them.
+"""The knowledge base's engines: each listed once, each job done with one, and the one a worker's work names among them.
 
 An app that lets a person choose who does a job asks for these. An engine is a
 provider and a model, and nothing more: it is no principal, and has no
 identity.
 
-The Inference document gives each job one engine, and the list has each engine
-once, so each job a claim can name is on exactly one entry. An entry with no
-jobs is an engine that only the Librarian's actors ask.
+The Inference document gives each job one engine, and the stack's Worker service
+is the only account there whose workers have any. So of the workers that are at
+work, exactly one takes each job that is done with a model, and its engine is
+one of those listed. An engine that none of them has is one that only the
+Librarian's actors ask.
 
 The last part closes the loop. After a real job, each annotation it made names
 its generator, the agent that did the work, and what the agent did it with: an
@@ -18,15 +20,13 @@ The suite's one user is an administrator. Nothing here asks for one: the
 Archivist consults no roles.
 """
 
-from collections import Counter
-
 import pytest
 from xynolog.operations import BROWSE_ENGINES_REQUESTED, LIMITS_OPERATIONS
 from xynolog.transport import Frame
 from xynolog.types import AgentSoftware, Annotation, FrameRefusal, HighlightingJobParams
 
 from suite.documents import Document, upload_copy
-from suite.jobs import JOBS, done, named
+from suite.jobs import MODEL_JOBS, done, named
 from suite.sign_in import Client
 from suite.waiting import eventually
 
@@ -54,7 +54,12 @@ async def test_each_engine_is_listed_once_and_the_one_a_workers_work_names_is_am
         assert entry.engine.model, "an engine names its model"
     engines = {(entry.engine.provider, entry.engine.model) for entry in entries}
     assert len(engines) == len(entries), "each engine is listed once"
-    assert Counter(named(jobs) for entry in entries for jobs in entry.jobs or []) == dict.fromkeys(JOBS, 1), "each job has one engine"
+
+    at_work = [worker for account in await client.job.workers() for worker in account.workers if worker.id is not None]
+    for job in MODEL_JOBS:
+        taking = [worker.engine for worker in at_work if worker.engine is not None and job in map(named, worker.accepts)]
+        assert len(taking) == 1, f"{job} has one engine: {taking}"
+        assert (taking[0].provider, taking[0].model) in engines, f"{job} is done with one of the knowledge base's engines"
 
     resource_id = await upload_copy(
         client,

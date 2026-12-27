@@ -13,8 +13,8 @@ import pytest
 from xynolog.annotations import body_source
 from xynolog.types import (
     AnnotationTarget,
-    CreateAnnotationRequest,
     GenerationJobParams,
+    MarkAnnotationRequest,
     TextPositionSelector,
     TextQuoteSelector,
     TextualBody,
@@ -22,7 +22,7 @@ from xynolog.types import (
 
 from suite.documents import PHOTOSYNTHESIS, upload_copy
 from suite.generated import assert_generated_at
-from suite.jobs import done
+from suite.jobs import resource_made_by
 from suite.sign_in import Client
 
 QUOTED = "Calvin cycle"
@@ -36,7 +36,7 @@ async def test_it_makes_a_resource_at_the_path_given_and_the_reference_links_to_
     resource_id = await upload_copy(client, PHOTOSYNTHESIS)
     start = PHOTOSYNTHESIS.content.decode().index(QUOTED)
     marked = await client.mark.annotation(
-        CreateAnnotationRequest(
+        MarkAnnotationRequest(
             motivation="linking",
             target=AnnotationTarget(
                 type="SpecificResource",
@@ -54,9 +54,9 @@ async def test_it_makes_a_resource_at_the_path_given_and_the_reference_links_to_
     gathered = await client.gather.annotation(resource_id, marked.annotation_id)
     run = time.time_ns()
     path = f"generated/e2e-09-{run}.md"
-    made = done(
+    made = resource_made_by(
         await client.yield_.delegate(
-            GenerationJobParams(context=gathered.response, title=f"e2e-spec-09-{run}", storage_uri=f"file://{path}")
+            GenerationJobParams(yields="resource", context=gathered.response, title=f"e2e-spec-09-{run}", storage_uri=f"file://{path}")
         )
     )
     await assert_generated_at(other_client, made.resource_id, path, "text/markdown")
