@@ -43,3 +43,4 @@ uuid = { workspace = true, features = ["v4"] }
 xynolog-archivist-record = { workspace = true, features = ["testing"] }
 xynolog-logging = { workspace = true, features = ["testing"] }
 xynolog-protocol-data.workspace = true
+tikv-jemalloc-ctl.workspace = true

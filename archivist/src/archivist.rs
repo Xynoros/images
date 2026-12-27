@@ -283,7 +283,8 @@ impl Archivist {
 
     /// Append events of one stream: put them on the disk, change the views,
     /// stage what changed, and queue the fact of each, carrying its annotation
-    /// when its type calls for one.
+    /// when its type calls for one. A resource's view is read for it, and may be
+    /// large: whoever looked at it before drops theirs first.
     pub fn append(&self, events: Vec<Object>) -> Result<(), Refusal> {
         tokio::task::block_in_place(|| self.append_to(&mut self.record(), events))
     }

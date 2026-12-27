@@ -504,6 +504,7 @@ pub async fn yield_update(
     if shown.as_ref() != Some(&place) {
         return Err(archivist_messages_refusals_update_not_the_display(uri).into());
     }
+    drop(view);
     let checksum = archivist
         .content
         .register(uri, text(command, "contentChecksum"))
@@ -593,6 +594,7 @@ pub async fn mark_create_request(
     if !annotatable {
         return Err(archivist_messages_refusals_not_annotatable(media_type).into());
     }
+    drop(view);
     let request: CreateAnnotationRequest = member_required(CHANNEL, command, "request")?;
 
     let annotation_id = AnnotationId::new(ids::mint())?;
@@ -674,6 +676,7 @@ pub async fn mark_commit(archivist: &Archivist, command: &Object) -> Result<Mark
             .flatten()
             .filter_map(|annotation| annotation["id"].as_str().map(str::to_owned)),
     );
+    drop(view);
     let mut added = Vec::new();
     let all_added = annotations.iter().try_for_each(|annotation| {
         if let Some(id) = text(annotation, "id")
@@ -1182,6 +1185,8 @@ pub async fn clone_create(
         source["resource"]["entityTypes"].clone(),
         "a resource's entityTypes",
     )?;
+    let is_archived = source["resource"]["archived"] == true;
+    drop(source);
     clone_persist_as(
         archivist,
         YieldCloneCreate::NAME,
@@ -1195,7 +1200,7 @@ pub async fn clone_create(
         .get("archiveOriginal")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    if archive && source["resource"]["archived"] != true {
+    if archive && !is_archived {
         archivist.append(vec![event(
             MarkArchived::NAME,
             Some(&source_id),

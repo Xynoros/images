@@ -49,10 +49,12 @@ fn member(view: &mut Object, key: &str) -> Result<Value, Refusal> {
         .ok_or_else(|| Refusal::from(format!("a view holds no {key}")))
 }
 
-fn annotations_of(view: &Object) -> Vec<Value> {
-    view["annotations"]["annotations"]
-        .as_array()
-        .cloned()
+/// A resource's annotations, taken out of its view: there may be many.
+fn annotations_of(view: &mut Object) -> Vec<Value> {
+    view["annotations"]
+        .get_mut("annotations")
+        .and_then(Value::as_array_mut)
+        .map(std::mem::take)
         .unwrap_or_default()
 }
 
@@ -97,7 +99,7 @@ pub fn resource_graph(
         return Ok(None);
     };
     let names = names(archivist);
-    let annotations = Value::Array(annotations_of(&view));
+    let annotations = Value::Array(annotations_of(&mut view));
     Ok(Some(GetResourceResponse {
         resource: named(member(&mut view, "resource")?, &names, "a resource")?,
         annotations: named(annotations, &names, "a resource's annotations")?,
@@ -395,11 +397,11 @@ pub fn resource_annotations(
     archivist: &Archivist,
     resource_id: &str,
 ) -> Result<Option<GetAnnotationsResponse>, Refusal> {
-    let Some(view) = archivist.held_view(resource_id)? else {
+    let Some(mut view) = archivist.held_view(resource_id)? else {
         return Ok(None);
     };
     let annotations: Vec<Annotation> = named(
-        Value::Array(annotations_of(&view)),
+        Value::Array(annotations_of(&mut view)),
         &names(archivist),
         "a resource's annotations",
     )?;
@@ -436,7 +438,8 @@ pub async fn profiles(
     })
 }
 
-fn annotation_in(view: &Object, annotation_id: &str) -> Result<Value, Refusal> {
+/// One of a resource's annotations. Its view has none of them after this.
+fn annotation_in(view: &mut Object, annotation_id: &str) -> Result<Value, Refusal> {
     annotations_of(view)
         .into_iter()
         .find(|a| a.get("id").and_then(Value::as_str) == Some(annotation_id))
@@ -448,7 +451,7 @@ pub async fn annotation(
     request: &Object,
 ) -> Result<BrowseAnnotationResult, Refusal> {
     let mut view = view_of(archivist, required(request, "resourceId")?)?;
-    let annotation = annotation_in(&view, required(request, "annotationId")?)?;
+    let annotation = annotation_in(&mut view, required(request, "annotationId")?)?;
     let linked = body_items(&annotation)
         .into_iter()
         .find(|item| item.get("type").and_then(Value::as_str) == Some("SpecificResource"))
@@ -534,7 +537,7 @@ pub async fn annotation_history(
 ) -> Result<BrowseAnnotationHistoryResult, Refusal> {
     let resource_id = required(request, "resourceId")?;
     let annotation_id = required(request, "annotationId")?;
-    annotation_in(&view_of(archivist, resource_id)?, annotation_id)?;
+    annotation_in(&mut view_of(archivist, resource_id)?, annotation_id)?;
     let about = |event: &Object| -> bool {
         let payload = &event["payload"];
         let named = match event.get("type").and_then(Value::as_str) {
