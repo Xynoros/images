@@ -425,7 +425,7 @@ impl Record {
 mod tests {
     use super::*;
     use crate::agents::a_text_made_by;
-    use crate::ahead::LARGEST_AHEAD;
+    use crate::ahead::{LARGEST_AHEAD, READ_AT_ONCE};
     use crate::traced::Seen;
     use std::collections::BTreeSet;
     use xynolog::channels::{
@@ -1409,6 +1409,79 @@ mod tests {
             assert!(found == expected, "{damage}: {found:?}");
             assert_eq!(listed(&mut kept.record), catalog, "{damage}");
         }
+    }
+
+    /// A record of texts whose places have their entries in more of the index's
+    /// first shards than are swept at once, and in each of the shards there can
+    /// be a file that is no place's entry, two of its directories down. These
+    /// files too.
+    fn with_entries_of_no_place() -> (Kept, Vec<PathBuf>) {
+        let mut kept = Kept::new();
+        for text in 0..4 * READ_AT_ONCE {
+            kept.append(&created_at(&format!("res-{text}"), &format!("{text}.txt")));
+        }
+        let index = kept.root.join("state").join(INDEX);
+        let shards = std::fs::read_dir(&index).expect("the index is listed");
+        assert!(shards.count() > 2 * READ_AT_ONCE);
+        let strays: Vec<PathBuf> = (0..=0xff)
+            .map(|first| index.join(format!("{first:02x}/of/no-place.json")))
+            .collect();
+        for stray in &strays {
+            std::fs::create_dir_all(stray.parent().expect("a directory")).expect("made");
+            std::fs::write(stray, "{}").expect("written");
+        }
+        (kept, strays)
+    }
+
+    #[test]
+    fn a_rebuild_leaves_nothing_in_any_shard_of_the_index_but_the_places_entries() {
+        let (mut kept, _) = with_entries_of_no_place();
+        let expected = kept.made_by_the_log();
+        assert_eq!(kept.rebuilt().views, 4 * READ_AT_ONCE);
+        let state = kept.root.join("state");
+        assert!([below(&state.join("resources")), below(&state.join(INDEX))] == expected);
+    }
+
+    #[test]
+    fn a_rebuild_that_cannot_delete_from_the_index_says_what_and_every_places_entry_stays() {
+        let test = "record::tests::a_rebuild_that_cannot_delete_from_the_index_says_what_and_every_places_entry_stays";
+        let (mut kept, strays) = with_entries_of_no_place();
+        let one = strays[0x99].to_str().expect("a path of letters");
+        let failing = [
+            "strace",
+            "-f",
+            "-qq",
+            "-o",
+            "/dev/null",
+            "-P",
+            one,
+            "-e",
+            "trace=/^unlink",
+            "-e",
+            "inject=/^unlink:error=EIO",
+        ];
+        let Some(ran) = crate::traced::again(test, &failing, &kept.root) else {
+            let root = std::env::temp_dir();
+            let rebuilt = Record::new(&root, &root.join("state")).rebuild();
+            println!("{}", rebuilt.map(drop).expect_err("one is not deleted"));
+            return;
+        };
+        let printed = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success(), "{printed}");
+        assert!(
+            printed.contains(&format!("cannot remove {one}")),
+            "{printed}"
+        );
+        let [_, entries] = kept.made_by_the_log();
+        let left = below(&kept.root.join("state").join(INDEX));
+        assert!(
+            entries
+                .iter()
+                .all(|(path, held)| left.get(path) == Some(held))
+        );
+
+        kept.rebuilt();
+        assert!(below(&kept.root.join("state").join(INDEX)) == entries);
     }
 
     /// What it makes and what it knows are the same as after the first.
