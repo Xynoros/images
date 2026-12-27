@@ -35,8 +35,7 @@ fn caller_trace(headers: &HeaderMap) -> opentelemetry::Context {
 enum ToldBy {
     /// Its `Idempotency-Key`, of one of these lengths.
     Key(&'static RangeInclusive<usize>),
-    /// Its path or its bytes. It has no key, and no roles go with it: the
-    /// operation takes neither.
+    /// Its path or its bytes. It has no key: the operation takes none.
     Itself,
 }
 
@@ -50,12 +49,12 @@ async fn forwarded<T>(
     body: Body,
     send: impl AsyncFnOnce(Body, Upload<'_>) -> Result<T, ApiError>,
 ) -> Result<T, ApiError> {
-    let (key, roles) = match told_by {
+    let key = match told_by {
         ToldBy::Key(lengths) => match idempotency_key(headers, lengths) {
-            Ok(key) => (Some(key), principal.roles.as_deref().unwrap_or_default()),
+            Ok(key) => Some(key),
             Err(refusal) => return Err(once_sent(body, refusal).await),
         },
-        ToldBy::Itself => (None, &[][..]),
+        ToldBy::Itself => None,
     };
     let upload = Upload {
         content_type: headers
@@ -63,7 +62,6 @@ async fn forwarded<T>(
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default(),
         principal: &principal.did,
-        roles,
         key,
     };
     let answer = xynolog_telemetry::in_span(

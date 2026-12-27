@@ -195,7 +195,7 @@ What one principal may take and what one process can hold
 Nothing here asks whether a principal is a person or an agent: a limit's
 coefficient comes from the principal's roles ([src/limits.rs](../src/limits.rs)
 `PrincipalLimit`) — the baseline when it holds none the limit names, and
-unlimited for `xynolog-service` and `xynolog-worker`.
+unlimited for `xynolog-service`.
 
 - **Emits** ([src/rates.rs](../src/rates.rs)): a token bucket per DID in this
   process, checked before the body is read and before any correlation claim, so
@@ -223,7 +223,7 @@ client-credentials grant, kept until shortly before it expires:
 
 | Client calls the gateway | The gateway calls the Archivist |
 |---|---|
-| `POST /resources` | `POST /resources`, the multipart body streamed unchanged, naming the caller in `Xynolog-Principal` and `Xynolog-Roles`, with the upload's `Idempotency-Key`; the Archivist's 422 comes back as `unprocessable`, and its 409, for a file whose place is taken, as a 409 with the Archivist's message and no `code` |
+| `POST /resources` | `POST /resources`, the multipart body streamed unchanged, naming the caller in `Xynolog-Principal`, with the upload's `Idempotency-Key`; the Archivist's 422 comes back as `unprocessable`, and its 409, for a file whose place is taken, as a 409 with the Archivist's message and no `code` |
 | `POST /resources/{id}/representations` | the same path, in the same way; the Archivist's 403, for an anchored text whose job is not the caller's or gives the resource none, comes back with its message |
 | `GET /resources/{id}`, `GET /api/resources/{id}` | `GET /resources/{id}/content`, with the client's `checksum`, `Range` and `If-Range` when it sends them; the 200, 206 or 416 is streamed back unchanged |
 | `GET /resources/{id}/jsonld` | `GET /resources/{id}/jsonld` |
