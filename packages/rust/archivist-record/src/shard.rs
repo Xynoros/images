@@ -1,7 +1,7 @@
 //! Where a key is filed: the two directory levels under which a resource's
-//! stream and view, a principal's stream, a storage-uri entry and an
-//! anchored-text entry are kept, and what stands for a key that no file or
-//! directory can be named by.
+//! stream, view and anchored texts, a principal's stream and a storage-uri
+//! entry are kept, and what stands for a key that no file or directory can be
+//! named by.
 //!
 //! The arithmetic is the one every reader and writer of those files shares,
 //! in any language; protocol/specs/src/archivist/shard-cases.json holds each to it.

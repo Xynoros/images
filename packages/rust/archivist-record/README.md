@@ -12,13 +12,12 @@ HTTP client or server, no broker's client and no git library.
 |---|---|
 | `record` | The record as one thing: an append writes the line and changes the views, and a rebuild makes the views what the log says |
 | `log` | The event log: a stream of files for each resource, for the vocabulary, for each principal and for each conversation, a stored event to a line |
-| `view` | A resource's view: what the events of its stream add up to |
+| `view` | A resource's view: what the events of its stream add up to, and which anchored text each content its display has had is left with |
 | `conversation` | A conversation: what the events of its stream add up to |
 | `catalog` | Every resource as a list of them tells of it, held in memory |
 | `projections` | The knowledge base's entity types and tag schemas, and what its principals are called |
 | `index` | Which resource holds the file at a place in the working tree |
 | `names` | The names of a place, which may be more than one: a disk may ignore case, and a directory may be a link |
-| `anchored_text` | What the Smelter derived from some bytes, filed under their checksum |
 | `shard` | The two directory levels a file is kept under, and what stands for a key that can't name a file |
 | `ids` | The rule an id is held to wherever it names a file, and how one is made |
 | `kb` | What a knowledge base says of itself, in its project file |

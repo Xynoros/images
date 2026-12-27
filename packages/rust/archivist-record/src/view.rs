@@ -1,5 +1,6 @@
 //! A resource's view: what the events of its stream add up to.
 
+use crate::agents::did_to_agent;
 use crate::ahead::Found;
 use crate::index::place_of;
 use crate::log::{listed, sequence_of};
@@ -9,7 +10,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::DirEntry;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -65,6 +66,20 @@ fn made_with(made: &Value, event: &Object) -> Value {
         place(made, "instrument", event.get("instrument"));
     }
     made
+}
+
+/// The representation an event adds, as a view shows it: with what it was made
+/// with, when it was added, and by whom. The payload says none of the three.
+pub fn added(event: &Object) -> Option<Value> {
+    let representation = event.get("payload")?.get("representation")?;
+    let mut added = made_with(representation, event);
+    if let Some(added) = added.as_object_mut() {
+        place(added, "created", event.get("timestamp"));
+        if let Some(sender) = text(event, "userId") {
+            added.insert("generator".into(), json!(did_to_agent(sender)));
+        }
+    }
+    Some(added)
 }
 
 /// Take away an annotation's `body` where it is an empty list. There is no empty
@@ -153,19 +168,29 @@ fn is_display(representation: &Object) -> bool {
     text(representation, "rel") == Some(RepresentationRel::Display.as_str())
 }
 
+fn is_text(representation: &Object) -> bool {
+    text(representation, "rel") == Some(RepresentationRel::AnchoredText.as_str())
+}
+
 /// The display: the representation a resource's content is.
 pub fn display(resource: &Object) -> Option<&Object> {
     held(resource).find(|representation| is_display(representation))
 }
 
-/// The one representation of `resource` that `chosen` picks, to change.
-fn one_of(resource: &mut Object, chosen: impl Fn(&Object) -> bool) -> Option<&mut Object> {
-    resource
-        .get_mut("representations")?
-        .as_array_mut()?
-        .iter_mut()
-        .filter_map(Value::as_object_mut)
-        .find(|representation| chosen(representation))
+/// The list of a resource's representations, where it has one.
+fn list(resource: &mut Object) -> Option<&mut Vec<Value>> {
+    resource.get_mut("representations")?.as_array_mut()
+}
+
+/// The representations of `resource`, to change.
+fn each_of(resource: &mut Object) -> impl Iterator<Item = &mut Object> {
+    let list = list(resource).into_iter().flatten();
+    list.filter_map(Value::as_object_mut)
+}
+
+/// The path a representation is at, by its one URI.
+fn place_of_one(representation: &Object) -> Option<String> {
+    text(representation, "storageUri").and_then(place_of)
 }
 
 /// The places in the working tree a view's representations are at, each by its
@@ -175,9 +200,44 @@ pub fn places(view: &Object) -> BTreeSet<String> {
         .and_then(Value::as_object)
         .into_iter()
         .flat_map(held)
-        .filter_map(|representation| text(representation, "storageUri"))
-        .filter_map(place_of)
+        .filter_map(place_of_one)
         .collect()
+}
+
+/// The anchored text of each content a resource has had, by the content's
+/// checksum: the one the stream last added for it, as the events since have left
+/// it. A view shows that of its display's content, and tells of no other.
+#[derive(Default)]
+struct Texts(BTreeMap<String, Object>);
+
+impl Texts {
+    /// The one a view shows, taken out of it.
+    fn taken_from(view: &mut Object) -> Texts {
+        let mut texts = Texts::default();
+        let resource = view.get_mut("resource").and_then(Value::as_object_mut);
+        if let Some(list) = resource.and_then(list) {
+            let shown = list.extract_if(.., |held| held.as_object().is_some_and(is_text));
+            for text in shown {
+                texts.put(text);
+            }
+        }
+        texts
+    }
+
+    /// Have `added` as the text of the content it was read from. One that says of
+    /// none what it was read from is nobody's.
+    fn put(&mut self, added: Value) {
+        if let Value::Object(added) = added
+            && let Some(content) = text(&added, "contentChecksum")
+        {
+            self.0.insert(content.to_owned(), added);
+        }
+    }
+
+    /// The text of the content that is `resource`'s display.
+    fn of_display(&self, resource: &Object) -> Option<&Object> {
+        self.0.get(text(display(resource)?, "checksum")?)
+    }
 }
 
 /// The display a new resource's event makes.
@@ -279,17 +339,62 @@ fn listed_annotations(view: &mut Object) -> Option<&mut Vec<Value>> {
 
 /// A view while events are applied to it.
 pub(crate) struct Changing {
+    /// Without the text it shows, which is among `texts`.
     view: Object,
     annotations: Option<Annotations>,
+    texts: Texts,
 }
 
 impl Changing {
+    /// `view`, to apply events to that change no file: of the anchored texts it
+    /// knows only the one it shows.
     pub(crate) fn of(mut view: Object) -> Changing {
         let list = listed_annotations(&mut view).map(std::mem::take);
         Changing {
             annotations: list.map(Annotations::of),
+            texts: Texts::taken_from(&mut view),
             view,
         }
+    }
+
+    /// `view`, to apply any event to, where `contents` is what the events
+    /// applied to it so far say.
+    pub(crate) fn with(view: Object, contents: Contents) -> Changing {
+        Changing {
+            texts: contents.texts,
+            ..Changing::of(view)
+        }
+    }
+
+    /// A view that no event has been applied to.
+    pub(crate) fn begun(resource_id: &str) -> Changing {
+        Changing::of(empty(resource_id))
+    }
+
+    /// The view every event of a stream adds up to, applied in sequence order.
+    /// None for a stream with no events.
+    pub(crate) fn built(resource_id: &str, events: &[Object]) -> Option<Changing> {
+        if events.is_empty() {
+            return None;
+        }
+        let mut changing = Changing::begun(resource_id);
+        for event in in_order(events) {
+            changing.apply(event);
+        }
+        Some(changing)
+    }
+
+    /// Whether any event was applied to it.
+    pub(crate) fn has_events(&self) -> bool {
+        self.view.contains_key("lastSequence")
+    }
+
+    /// The places the resource has a file at, each by its path's one URI: those
+    /// of the texts of the contents it had before are among them.
+    pub(crate) fn places(&self) -> BTreeSet<String> {
+        let mut places = places(&self.view);
+        places.extend(self.texts.0.values().filter_map(place_of_one));
+        places
     }
 
     /// Whether `event` is of no earlier sequence than any that was applied.
@@ -299,7 +404,8 @@ impl Changing {
 
     /// Apply the next event of the resource's stream.
     pub(crate) fn apply(&mut self, event: &Object) {
-        apply_one(&mut self.view, self.annotations.as_mut(), event);
+        let annotations = self.annotations.as_mut();
+        apply_one(&mut self.view, annotations, &mut self.texts, event);
     }
 
     pub(crate) fn changed(mut self) -> Object {
@@ -308,7 +414,67 @@ impl Changing {
         {
             *list = annotations.into_list();
         }
+        let resource = self.view.get_mut("resource").and_then(Value::as_object_mut);
+        if let Some(resource) = resource
+            && let Some(shown) = self.texts.of_display(resource)
+        {
+            representations(resource).push(Value::Object(shown.clone()));
+        }
         self.view
+    }
+}
+
+/// Whether `event` is of a kind that changes a resource's files. One that is may
+/// bring back a content the resource had before, or change the text of one.
+pub fn changes_files(event: &Object) -> bool {
+    matches!(
+        text(event, "type"),
+        Some(
+            YieldCreated::NAME
+                | YieldCloned::NAME
+                | YieldUpdated::NAME
+                | YieldMoved::NAME
+                | YieldRepresentationAdded::NAME
+                | YieldRepresentationRemoved::NAME
+        )
+    )
+}
+
+/// What a resource's stream says of the contents its display has had, which its
+/// view does not.
+pub struct Contents {
+    /// The checksum of each.
+    had: BTreeSet<String>,
+    texts: Texts,
+}
+
+impl Contents {
+    /// What `events` say: all those of a stream that change the resource's files,
+    /// in any order. Others among them say nothing.
+    pub fn of(mut events: Vec<Object>) -> Contents {
+        events.retain(changes_files);
+        let mut changing = Changing::begun("");
+        let mut had = BTreeSet::new();
+        for event in in_order(&events) {
+            changing.apply(event);
+            let resource = changing.view.get("resource").and_then(Value::as_object);
+            let display = resource.and_then(display);
+            had.extend(display.and_then(|display| Some(text(display, "checksum")?.to_owned())));
+        }
+        Contents {
+            had,
+            texts: changing.texts,
+        }
+    }
+
+    /// Whether the display has had the content `checksum`.
+    pub fn had(&self, checksum: &str) -> bool {
+        self.had.contains(checksum)
+    }
+
+    /// The anchored text of the content `checksum`, as a view shows it.
+    pub fn text_of(&self, checksum: &str) -> Option<&Object> {
+        self.texts.0.get(checksum)
     }
 }
 
@@ -318,17 +484,9 @@ fn last_sequence(view: &Object) -> Option<u64> {
     view.get("lastSequence").and_then(Value::as_u64)
 }
 
-/// Apply events of a resource's stream, in their order, to its view.
-pub fn apply<'a>(view: &mut Object, events: impl IntoIterator<Item = &'a Object>) {
-    let mut changing = Changing::of(std::mem::take(view));
-    for event in events {
-        changing.apply(event);
-    }
-    *view = changing.changed();
-}
-
-/// Apply `event` to `view`, whose annotations are `held` while it is.
-fn apply_one(view: &mut Object, held: Option<&mut Annotations>, event: &Object) {
+/// Apply `event` to `view`, whose annotations are `held` and whose anchored text
+/// is among `texts` while it is.
+fn apply_one(view: &mut Object, held: Option<&mut Annotations>, texts: &mut Texts, event: &Object) {
     let kind = text(event, "type").unwrap_or_default().to_owned();
     let none = Object::new();
     let payload = event
@@ -369,7 +527,7 @@ fn apply_one(view: &mut Object, held: Option<&mut Annotations>, event: &Object) 
                 place(resource, "instrument", event.get("instrument"));
             }
             YieldUpdated::NAME => {
-                if let Some(display) = one_of(resource, is_display) {
+                if let Some(display) = each_of(resource).find(|held| is_display(held)) {
                     place(display, "checksum", payload.get("contentChecksum"));
                     restate(display, "byteSize", payload.get("contentByteSize"));
                     restate(display, "instrument", event.get("instrument"));
@@ -378,27 +536,31 @@ fn apply_one(view: &mut Object, held: Option<&mut Annotations>, event: &Object) 
             }
             YieldMoved::NAME => {
                 let from = text(payload, "fromUri").and_then(place_of);
-                if let Some(moved) = one_of(resource, |r| {
-                    from.is_some() && text(r, "storageUri").and_then(place_of) == from
-                }) {
+                if from.is_some()
+                    && let Some(moved) = each_of(resource)
+                        .chain(texts.0.values_mut())
+                        .find(|held| place_of_one(held) == from)
+                {
                     place(moved, "storageUri", payload.get("toUri"));
                 }
                 resource.insert("dateModified".into(), timestamp.clone());
             }
             YieldRepresentationAdded::NAME => {
-                if let Some(added) = payload.get("representation") {
-                    let held = representations(resource);
-                    if !held
-                        .iter()
-                        .any(|r| r.get("checksum") == added.get("checksum"))
-                    {
-                        held.push(made_with(added, event));
+                if let Some(added) = added(event) {
+                    let shown = texts.of_display(resource);
+                    let list = representations(resource);
+                    let mut files = list.iter().filter_map(Value::as_object).chain(shown);
+                    if added.as_object().is_some_and(is_text) {
+                        texts.put(added);
+                    } else if !files.any(|held| held.get("checksum") == added.get("checksum")) {
+                        list.push(added);
                     }
                 }
             }
             YieldRepresentationRemoved::NAME => {
                 let removed = payload.get("checksum");
                 representations(resource).retain(|r| r.get("checksum") != removed);
+                texts.0.retain(|_, text| text.get("checksum") != removed);
             }
             MarkArchived::NAME => {
                 resource.insert("archived".into(), json!(true));
@@ -502,17 +664,16 @@ fn apply_one(view: &mut Object, held: Option<&mut Annotations>, event: &Object) 
     view.insert("lastSequence".into(), json!(last.unwrap_or(0)));
 }
 
+fn in_order(events: &[Object]) -> Vec<&Object> {
+    let mut ordered: Vec<&Object> = events.iter().collect();
+    ordered.sort_by_key(|event| sequence_of(event));
+    ordered
+}
+
 /// The view every event of a stream adds up to, applied in sequence order.
 /// None for a stream with no events.
 pub fn build(resource_id: &str, events: &[Object]) -> Option<Object> {
-    if events.is_empty() {
-        return None;
-    }
-    let mut ordered: Vec<&Object> = events.iter().collect();
-    ordered.sort_by_key(|event| sequence_of(event));
-    let mut view = empty(resource_id);
-    apply(&mut view, ordered);
-    Some(view)
+    Changing::built(resource_id, events).map(Changing::changed)
 }
 
 impl Views {
@@ -600,6 +761,14 @@ mod tests {
     use super::*;
     use crate::agents::a_text_made_by;
     use xynolog::channels::JobCancelled;
+
+    /// Apply an event that changes no file to `view`.
+    fn apply(view: &mut Object, event: &Object) {
+        assert!(!changes_files(event));
+        let mut changing = Changing::of(std::mem::take(view));
+        changing.apply(event);
+        *view = changing.changed();
+    }
 
     fn link(source: &str, purpose: Option<&str>) -> Value {
         match purpose {
@@ -759,7 +928,7 @@ mod tests {
             json!({ "jobId": "job-1", "jobType": "mark", "requester": "did:web:kb.example:users:alice" }),
         );
         let mut after = before.clone();
-        apply(&mut after, [&cancelled]);
+        apply(&mut after, &cancelled);
         let mut expected = before;
         expected["annotations"]["version"] = json!(2);
         expected["annotations"]["updatedAt"] = cancelled["timestamp"].clone();
@@ -819,8 +988,9 @@ mod tests {
         let mut events = vec![created(json!({}))];
         let mut changed = build("res-1", &events).expect("a view");
         for (sequence, (kind, payload, expected)) in (2..).zip(steps) {
-            events.push(event(sequence, kind, payload));
-            apply(&mut changed, events.last());
+            let event = event(sequence, kind, payload);
+            apply(&mut changed, &event);
+            events.push(event);
             let built = build("res-1", &events).expect("a view");
             let annotations = built["annotations"]["annotations"].as_array();
             let held: Vec<_> = annotations

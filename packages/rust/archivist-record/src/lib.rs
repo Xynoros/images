@@ -14,7 +14,6 @@
 
 pub mod agents;
 mod ahead;
-pub mod anchored_text;
 pub mod catalog;
 pub mod conversation;
 pub mod disk;
