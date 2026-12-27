@@ -34,7 +34,7 @@ use xynolog::types::{
     JobCheckpointCommand, JobClaimCommand, JobClaimedResult, JobCompleteCommand, JobConclusion,
     JobCreatedResult, JobCreatedResultResponse, JobFailCommand, JobId, JobListRequest,
     JobListResponse, JobListResult, JobPending, JobPosition, JobProgress, JobReportProgressCommand,
-    JobResult, JobStatusRequest, JobStatusResult, JobStoredProgress, JobStoredResult,
+    JobResult, JobStatusRequest, JobStatusResult, JobStoredProgress, JobStoredResult, JobYield,
     MarkJobResult, YieldJobResult,
 };
 
@@ -380,25 +380,40 @@ impl<Q: JobQueue, V: Vocabulary> Handlers<Q, V> {
     }
 
     async fn complete(&self, command: JobCompleteCommand) {
-        let (job_id, completed_as, result) = concluded(command);
+        let Concluded {
+            job_id,
+            completed_as,
+            made,
+            result,
+        } = concluded(command);
         let unsynced = |error: QueueError| {
             xynolog_logging::error(
                 "Failed to sync job completion to queue",
                 fields(json!({ "jobId": job_id, "error": error.0 })),
             );
         };
-        // A completion is its verb's. One of another verb than the running
-        // job's is not that job's completion, and the job stays running.
+        // A completion is its verb's, and of what the job yields. Another is
+        // not the running job's completion, and the job stays running.
         match self.queue.get_job(&job_id).await {
-            Ok(Some(Job::JobRunning(job))) if job.metadata.r#type.as_str() != completed_as => {
-                return xynolog_logging::warn(
-                    "job:complete of another verb than the job's",
-                    fields(json!({
-                        "jobId": job_id,
-                        "jobType": job.metadata.r#type.as_str(),
-                        "completedAs": completed_as,
-                    })),
-                );
+            Ok(Some(Job::JobRunning(job))) => {
+                let job_type = job.metadata.r#type.as_str();
+                if job_type != completed_as {
+                    return xynolog_logging::warn(
+                        "job:complete of another verb than the job's",
+                        fields(json!({
+                            "jobId": job_id,
+                            "jobType": job_type,
+                            "completedAs": completed_as,
+                        })),
+                    );
+                }
+                let yields = yields_of(&job.params);
+                if made.is_some() && made != yields {
+                    return xynolog_logging::warn(
+                        "job:complete of another thing than the job yields",
+                        fields(json!({ "jobId": job_id, "yields": yields, "made": made })),
+                    );
+                }
             }
             Ok(_) => {}
             Err(error) => return unsynced(error),
@@ -727,31 +742,45 @@ fn in_order(place: &JobPosition) -> (&str, &JobId) {
     (&place.created, &place.id)
 }
 
-/// What the dispatcher reads of a completion, whichever verb's it is: the
-/// job, the verb as the completion's own member names it, and the result as
-/// a record stores one, which is not typed by verb.
-fn concluded(command: JobCompleteCommand) -> (JobId, &'static str, JobStoredResult) {
+/// What the dispatcher reads of a completion, whichever verb's it is.
+struct Concluded {
+    job_id: JobId,
+    /// The verb, as the completion's own member names it.
+    completed_as: &'static str,
+    /// What the result tells of: a job that made nothing tells of neither.
+    made: Option<JobYield>,
+    /// The result as a record stores one, which is not typed by verb.
+    result: JobStoredResult,
+}
+
+fn concluded(command: JobCompleteCommand) -> Concluded {
     let stored = |result: Option<JobResult>| match result {
         Some(result) => result.into(),
         None => JobStoredResult::Empty(Default::default()),
     };
     match command {
-        JobCompleteCommand::MarkJobCompleteCommand(done) => (
-            done.job_id,
-            done.job_type.as_str(),
-            stored(done.result.map(|result| match result {
+        JobCompleteCommand::MarkJobCompleteCommand(done) => Concluded {
+            job_id: done.job_id,
+            completed_as: done.job_type.as_str(),
+            made: None,
+            result: stored(done.result.map(|result| match result {
                 MarkJobResult::MarkJobDone(counts) => counts.into(),
                 MarkJobResult::JobDeclined(declined) => declined.into(),
             })),
-        ),
-        JobCompleteCommand::YieldJobCompleteCommand(done) => (
-            done.job_id,
-            done.job_type.as_str(),
-            stored(done.result.map(|result| match result {
+        },
+        JobCompleteCommand::YieldJobCompleteCommand(done) => Concluded {
+            job_id: done.job_id,
+            completed_as: done.job_type.as_str(),
+            made: done.result.as_ref().and_then(|result| match result {
+                YieldJobResult::YieldJobDone(_) => Some(JobYield::Resource),
+                YieldJobResult::AnchoredTextJobDone(_) => Some(JobYield::AnchoredText),
+                YieldJobResult::JobDeclined(_) => None,
+            }),
+            result: stored(done.result.map(|result| match result {
                 YieldJobResult::YieldJobDone(made) => made.into(),
                 YieldJobResult::AnchoredTextJobDone(made) => made.into(),
                 YieldJobResult::JobDeclined(declined) => declined.into(),
             })),
-        ),
+        },
     }
 }
