@@ -2,9 +2,9 @@
 //! logged of it: of each provider a model catalogue tells of.
 
 use serde_json::{Map, json};
-use xynolog::protocol_data::worker_messages;
 use xynolog::types::InferenceProvider;
 use xynolog_logging::testing::{line_of, logged_by, logging};
+use xynolog_protocol_data::worker_messages;
 
 use crate::{cases, catalogued, facts_of, hosted, played_on, protocol, provider_of};
 

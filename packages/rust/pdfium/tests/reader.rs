@@ -15,12 +15,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::task::JoinSet;
-use xynolog::protocol_data::{SmelterExtractionCases, smelter_extraction_cases};
 use xynolog_pdf_text::extraction::LARGEST_IMAGE_PIXELS;
 use xynolog_pdf_text::pdf_reader::{
     FormField, Matrix, PdfDocument, PdfReader, Pixels, PlacedImage, Run, Unopened, Unread,
 };
 use xynolog_pdfium_reader::{PdfiumDocument, PdfiumReader};
+use xynolog_protocol_data::{SmelterExtractionCases, smelter_extraction_cases};
 
 /// The words drawn on each page of a fixture, in the order they are read. A
 /// value of a form's field is not drawn.

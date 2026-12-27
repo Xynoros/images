@@ -15,3 +15,4 @@ xynolog-bounded-program.workspace = true
 # The pinned creation time, as a PDF states it.
 jiff = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["process", "rt", "macros", "sync", "time", "test-util"] }
+xynolog-protocol-data.workspace = true

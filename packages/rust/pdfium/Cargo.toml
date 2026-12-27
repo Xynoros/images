@@ -25,5 +25,6 @@ serde_json.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time"] }
 xynolog.workspace = true
+xynolog-protocol-data.workspace = true
 # The extraction table is run with the real engine as well as this reader.
 xynolog-tesseract.workspace = true

@@ -348,8 +348,8 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
     use xynolog::identity::{agent_did, person_did};
-    use xynolog::protocol_data::{BusRegistry, bus_registry, principals_roles};
     use xynolog::types::UserId;
+    use xynolog_protocol_data::{BusRegistry, bus_registry, principals_roles};
 
     /// The in-process plane, which refuses its next publish as a plane whose
     /// broker went away does.

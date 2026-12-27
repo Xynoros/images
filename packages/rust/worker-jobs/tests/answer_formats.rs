@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use xynolog::protocol_data::worker_answer_formats;
+use xynolog_protocol_data::worker_answer_formats;
 use xynolog_worker_jobs::answer_formats::AnswerFormat;
 
 #[test]

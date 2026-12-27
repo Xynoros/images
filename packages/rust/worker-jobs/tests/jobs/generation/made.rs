@@ -4,9 +4,9 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use xynolog::claims::{Claims, HeldJob, HeldYieldJob};
-use xynolog::protocol_data::smelter_extraction_cases;
 use xynolog::testing::ContentCall;
 use xynolog::types::{GenerationJobParams, PutBinaryRequest, ResourceId, YieldJobResult};
+use xynolog_protocol_data::smelter_extraction_cases;
 use xynolog_worker_jobs::failure::WorkError;
 use xynolog_worker_jobs::generation::generate;
 use xynolog_worker_jobs::work::{AtWork, Ended};

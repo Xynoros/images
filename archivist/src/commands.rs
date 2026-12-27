@@ -1244,7 +1244,6 @@ mod tests {
         MarkUnarchived, MarkUpdateEntityTypes, PrincipalProfiled, YieldAddTurn, YieldCloneCreate,
         YieldCloned, YieldCreate, YieldCreated, YieldUpdate,
     };
-    use xynolog::protocol_data::bus_registry;
     use xynolog::service_tables::archivist_messages;
     use xynolog::service_texts::{
         archivist_layout_event_file_name, archivist_messages_refusals_annotation_with_provenance,
@@ -1259,6 +1258,7 @@ mod tests {
     use xynolog_archivist_record::{Object, ids};
     use xynolog_archivist_staging::{Bounds, staging_for};
     use xynolog_core::streams::StreamName;
+    use xynolog_protocol_data::bus_registry;
 
     const PERSON: &str = "did:web:kb.example:users:alice%40kb.example";
     const SOFTWARE: &str = "did:web:kb.example:agents:xynolog-worker";

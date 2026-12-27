@@ -7,13 +7,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde_json::{Map, Value, json};
-use xynolog::protocol_data::{
-    WorkerPromptCasesCasesItem as Case, WorkerPromptCasesRequestsItem as Request,
-    worker_prompt_cases,
-};
 use xynolog::types::{InferenceProvider, Instrument, InstrumentSettingsValue, JobType};
 use xynolog_inference::client::{InferenceClient, InferenceResponse, Limits, StructuredResponse};
 use xynolog_inference::error::InferenceError;
+use xynolog_protocol_data::{
+    WorkerPromptCasesCasesItem as Case, WorkerPromptCasesRequestsItem as Request,
+    worker_prompt_cases,
+};
 use xynolog_worker_jobs::instrument::instrument;
 use xynolog_worker_jobs::testing::Rig;
 

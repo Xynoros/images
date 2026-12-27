@@ -4,16 +4,16 @@
 use std::collections::BTreeSet;
 
 use serde_json::json;
-use xynolog::protocol_data::{
-    LibrarianPromptCasesCasesItem as Case, LibrarianPromptCasesText as Text,
-    LibrarianPromptCasesTextItem as Piece, librarian_prompt_cases,
-};
 use xynolog::types::Motivation;
 use xynolog_librarian_answers::prompts::{
     AnnotationSummary, Candidate, Prompt, ReferenceSuggestions, Relationship, ResourceSummary,
     Score,
 };
 use xynolog_librarian_answers::replies::{SCORE_ELEMENT, SUGGESTION_ELEMENT};
+use xynolog_protocol_data::{
+    LibrarianPromptCasesCasesItem as Case, LibrarianPromptCasesText as Text,
+    LibrarianPromptCasesTextItem as Piece, librarian_prompt_cases,
+};
 
 use crate::table::{Verdicts, count, differs, holds, protocol, wire};
 

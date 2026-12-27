@@ -7,9 +7,9 @@ use opentelemetry::global;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
 use opentelemetry_sdk::metrics::{InMemoryMetricExporter, PeriodicReader, SdkMeterProvider};
 use serde_json::{Value, json};
-use xynolog::protocol_data::service_telemetry_telemetry;
 use xynolog_librarian_answers::reads::{Degraded, Projection, SearchSource, SearchesDegraded};
 use xynolog_librarian_answers::telemetry::{GatherDegraded, SearchDegraded};
+use xynolog_protocol_data::service_telemetry_telemetry;
 
 use crate::table::{protocol, wire};
 

@@ -2,14 +2,14 @@
 //! `specs/src/librarian/window-cases.json`.
 
 use serde_json::{Value, json};
-use xynolog::protocol_data::{
-    LibrarianWindowCasesAroundAround as Around, LibrarianWindowCasesCasesItem as Case,
-    LibrarianWindowCasesContextContext as Context,
-    LibrarianWindowCasesGatheredGathered as Gathered, librarian_window_cases,
-};
 use xynolog::types::Annotation;
 use xynolog_librarian_answers::window::{
     Unplaced, Window, WindowRefused, annotation_context, selection_of, text_around,
+};
+use xynolog_protocol_data::{
+    LibrarianWindowCasesAroundAround as Around, LibrarianWindowCasesCasesItem as Case,
+    LibrarianWindowCasesContextContext as Context,
+    LibrarianWindowCasesGatheredGathered as Gathered, librarian_window_cases,
 };
 
 use crate::table::{Verdicts, differs, holds, protocol, read};

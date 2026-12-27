@@ -466,9 +466,9 @@ mod tests {
     use std::time::Duration;
     use tokio::time::{Instant, sleep};
     use xynolog::identity::kb_did;
-    use xynolog::protocol_data::service_telemetry_telemetry;
     use xynolog::service_texts::service_telemetry_telemetry_resource_service_name;
     use xynolog::types::ServiceTelemetryTelemetrySpansItemServicesItem;
+    use xynolog_protocol_data::service_telemetry_telemetry;
 
     /// The services built on this crate.
     const SERVICES: [ServiceTelemetryTelemetrySpansItemServicesItem; 3] = [

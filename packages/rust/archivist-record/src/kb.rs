@@ -94,7 +94,7 @@ fn from_yaml(path: &Path, text: &str) -> Result<Committed, String> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
-    use xynolog::protocol_data::kb_identity_cases;
+    use xynolog_protocol_data::kb_identity_cases;
 
     fn tree(dir: &str, config: Option<&str>) -> PathBuf {
         let root = std::env::temp_dir()

@@ -6,8 +6,8 @@
 //! it is run here on the SDK this workspace pins.
 
 use xynolog::knowledge_graph_views::derive_views;
-use xynolog::protocol_data::librarian_derive_views_cases;
 use xynolog::types::AnnotationId;
+use xynolog_protocol_data::librarian_derive_views_cases;
 
 use crate::doubles::id;
 use crate::table::{Verdicts, differs, holds, protocol, read, wire};

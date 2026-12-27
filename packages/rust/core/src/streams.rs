@@ -166,9 +166,9 @@ mod tests {
     use std::collections::BTreeSet;
     use std::path::Path;
     use xynolog::channels::PERSISTED_EVENT_TYPES;
-    use xynolog::protocol_data::{BusRegistryChannelsItem, BusRegistryKind, bus_registry};
     use xynolog::read_as;
     use xynolog::types::{ArchivistStreamName, ConversationId, PrincipalDid, ResourceId};
+    use xynolog_protocol_data::{BusRegistryChannelsItem, BusRegistryKind, bus_registry};
 
     const RESOURCE: &str = "res-1";
     const PRINCIPAL: &str = "did:web:example.org:users:ada%40example.org";

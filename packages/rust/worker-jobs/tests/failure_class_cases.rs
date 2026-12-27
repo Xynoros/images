@@ -17,10 +17,6 @@ use std::path::Path;
 use xynolog::errors::{
     BusRequestError, BusRequestErrorCode, TransportError, TransportErrorCode, XynologError,
 };
-use xynolog::protocol_data::{
-    WorkerFailureClassCasesFailure, WorkerFailureClassCasesObject, WorkerFailureClassCasesStatus,
-    worker_failure_class_cases,
-};
 use xynolog::retry::{JOB, RetryFacts};
 use xynolog_inference::error::{
     InferenceError, LimitsUnstatedError, OverWindowError, ProviderFailedError, ProviderStatusError,
@@ -28,6 +24,10 @@ use xynolog_inference::error::{
     StructuredUnsupportedError,
 };
 use xynolog_inference::estimate::OverWindow;
+use xynolog_protocol_data::{
+    WorkerFailureClassCasesFailure, WorkerFailureClassCasesObject, WorkerFailureClassCasesStatus,
+    worker_failure_class_cases,
+};
 use xynolog_worker_jobs::failure::{
     CallError, DeterministicJobError, UnderReportedPiece, WorkError, YieldCollapseError,
 };

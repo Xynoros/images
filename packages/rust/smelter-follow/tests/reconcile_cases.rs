@@ -18,7 +18,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use xynolog::protocol_data::{
+use xynolog::types::{
+    Annotation, AnnotationId, ResourceDescriptor, ResourceId, SmelterReconcileSummary,
+};
+use xynolog_protocol_data::{
     SmelterReconcileCasesCasesItem as Case, SmelterReconcileCasesCatalogItem as Listed,
     SmelterReconcileCasesEmbed, SmelterReconcileCasesEmbedAnnotation,
     SmelterReconcileCasesEmbedAnnotationKind, SmelterReconcileCasesEmbedKind,
@@ -28,9 +31,6 @@ use xynolog::protocol_data::{
     SmelterReconcileCasesRestampAnnotation, SmelterReconcileCasesRestampAnnotationKind,
     SmelterReconcileCasesRestampKind, SmelterReconcileCasesWorkItem as Stated,
     smelter_reconcile_cases,
-};
-use xynolog::types::{
-    Annotation, AnnotationId, ResourceDescriptor, ResourceId, SmelterReconcileSummary,
 };
 use xynolog_smelter_follow::reconcile::{
     Held, Work, classify_embeddable, plan_reconcile, quotes_text,

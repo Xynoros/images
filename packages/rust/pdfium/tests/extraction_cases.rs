@@ -15,16 +15,16 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use xynolog::protocol_data::{
-    SmelterExtractionCases, SmelterExtractionCasesBytes, SmelterExtractionCasesCasesItem,
-    SmelterExtractionCasesRead, smelter_extraction_cases,
-};
 use xynolog::text_offsets::Offsets;
 use xynolog::types::{
     ExtractedText, ExtractionDeclinedReason, ExtractionMethod, ExtractionOutcome, PdfClass,
 };
 use xynolog_pdf_text::extraction::PdfExtractor;
 use xynolog_pdfium_reader::PdfiumReader;
+use xynolog_protocol_data::{
+    SmelterExtractionCases, SmelterExtractionCasesBytes, SmelterExtractionCasesCasesItem,
+    SmelterExtractionCasesRead, smelter_extraction_cases,
+};
 use xynolog_tesseract::TesseractEngine;
 
 /// How long deriving one document may take: long enough for the engine to

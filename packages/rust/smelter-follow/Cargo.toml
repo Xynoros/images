@@ -33,5 +33,6 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "test-util"] }
 xynolog = { workspace = true, features = ["testing"] }
 xynolog-http-transport.workspace = true
+xynolog-protocol-data.workspace = true
 xynolog-vectors.workspace = true
 xynolog-vectors-drivers.workspace = true

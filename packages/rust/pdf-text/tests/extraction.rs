@@ -14,7 +14,6 @@ use std::future::Future;
 use std::path::Path;
 use std::sync::Mutex;
 use std::task::{Context, Waker};
-use xynolog::protocol_data::smelter_extraction_cases;
 use xynolog::text_offsets::Offsets;
 use xynolog::types::{
     ExtractedText, ExtractionDeclined, ExtractionDeclinedReason, ExtractionMethod,
@@ -33,6 +32,7 @@ use xynolog_pdf_text::scripted::{
     ScriptedDocument, ScriptedImage, ScriptedOcrEngine, ScriptedOpened, ScriptedPage,
     ScriptedPdfReader,
 };
+use xynolog_protocol_data::smelter_extraction_cases;
 
 const CONTENT: &[u8] = b"%PDF the bytes of the document a test states";
 

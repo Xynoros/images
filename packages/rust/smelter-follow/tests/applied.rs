@@ -9,9 +9,9 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use xynolog::channels::PERSISTED_EVENT_TYPES;
-use xynolog::protocol_data::smelter_applied;
 use xynolog::types::SmelterAppliedFollowsItem;
 use xynolog_core::streams::StreamKind;
+use xynolog_protocol_data::smelter_applied;
 use xynolog_smelter_follow::applied::{Applied, FOLLOWS};
 
 fn protocol() -> PathBuf {

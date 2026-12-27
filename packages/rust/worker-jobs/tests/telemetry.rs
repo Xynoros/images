@@ -17,12 +17,12 @@ use opentelemetry_sdk::metrics::data::{AggregatedMetrics, Histogram, Metric, Met
 use opentelemetry_sdk::metrics::{InMemoryMetricExporter, PeriodicReader, SdkMeterProvider};
 use serde_json::{Value, json};
 use xynolog::annotations::reconcile;
-use xynolog::protocol_data::service_telemetry_telemetry;
 use xynolog::types::{
     KbDid, QuotedText, ReconciledSpan, ServiceTelemetryTelemetryMetricsItemInstrument, TextSpan,
 };
 use xynolog_inference::client::TokenUsage;
 use xynolog_inference::error::{InferenceError, ProviderStatusError, StructuredReadError};
+use xynolog_protocol_data::service_telemetry_telemetry;
 use xynolog_worker_jobs::anchor_audit::note_anchor;
 use xynolog_worker_jobs::chunk_plan::{ChunkCallResult, SubdividedCall, call_chunk_subdividing};
 use xynolog_worker_jobs::failure::{
