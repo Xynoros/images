@@ -1079,6 +1079,7 @@ async fn recorded(archivist: &Archivist, sent: Sent) -> Response {
             bytes: file,
         };
         let brought = bring(archivist, is_made, view.as_ref(), display, additions).await?;
+        drop(view);
         if !is_made {
             let created = if is_clone {
                 commands::clone_create(archivist, &command, &resource_id)
@@ -1200,7 +1201,7 @@ async fn added(archivist: &Archivist, resource_id: &str, sent: Sent) -> Response
     };
     let _place = archivist.places.hold(addition.place().key()).await;
     let _files = archivist.files.read().await;
-    match add(archivist, &sent.principal, resource_id, &view, addition).await {
+    match add(archivist, &sent.principal, resource_id, view, addition).await {
         Ok(representation) => json_reply(
             StatusCode::OK,
             &AddRepresentationResponse { representation },

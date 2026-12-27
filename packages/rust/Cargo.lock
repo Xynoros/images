@@ -3284,6 +3284,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "tikv-jemalloc-ctl",
  "tikv-jemallocator",
  "tokio",
  "uuid",

@@ -425,7 +425,7 @@ pub async fn add(
     archivist: &Archivist,
     user: &str,
     resource_id: &str,
-    view: &Object,
+    view: Object,
     addition: Addition,
 ) -> Result<Representation, Unaddable> {
     let Addition {
@@ -433,12 +433,13 @@ pub async fn add(
         representation,
         instrument,
     } = addition;
-    if let Some(held) = representation_of(view, &file.checksum) {
+    if let Some(held) = representation_of(&view, &file.checksum) {
         return Ok(read_as(
             Value::Object(held.clone()),
             "a recorded representation",
         )?);
     }
+    drop(view);
     file.refuse_if_taken(archivist, &mut Places::default())
         .await?;
     let put = file.put(archivist).await?;
