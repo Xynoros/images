@@ -26,9 +26,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 use xynolog::bus::{Bus, LIMITS_OPERATIONS};
-use xynolog::channels::{
-    Channel, GatherLimitsRequested, JobLimitsRequested, MatchLimitsRequested, Request, Unscoped,
-};
+use xynolog::channels::{Channel, GatherLimitsRequested, MatchLimitsRequested, Request, Unscoped};
 use xynolog::errors::{BusRequestError, TransportError, TransportErrorCode};
 use xynolog::event_bus::EventBus;
 use xynolog::testing::FaultyTransport;
@@ -214,6 +212,10 @@ impl InferenceClient for Client {
         }
     }
 
+    async fn known_limits(&self) -> Limits {
+        unreachable!("a report waits for no limits that nobody asked for")
+    }
+
     async fn holds_to_a_schema(&self) -> Result<(), InferenceError> {
         unreachable!("a limits report asks nothing of a schema")
     }
@@ -388,12 +390,12 @@ async fn stopped(answering: JoinHandle<Result<(), BusRequestError>>) {
 }
 
 /// The report the one request of `asked` is answered with, through an
-/// answering of `JobLimitsRequested` with `clients`.
+/// answering of `GatherLimitsRequested` with `clients`.
 async fn report(clients: Vec<Client>) -> Value {
     let transport = transport();
-    let answering = answering::<JobLimitsRequested>(Arc::new(transport.clone()), clients);
+    let answering = answering::<GatherLimitsRequested>(Arc::new(transport.clone()), clients);
     turns().await;
-    transport.deliver(asked::<JobLimitsRequested>("request-1", None));
+    transport.deliver(asked::<GatherLimitsRequested>("request-1", None));
     until(|| !transport.emitted().is_empty()).await;
     let mut said = said(&transport);
     stopped(answering).await;
@@ -497,24 +499,24 @@ async fn an_engine_that_cannot_be_learned_is_left_out_and_asked_about_again_at_t
     logging();
     let played = Played::answering(Show::Refused(500));
     let transport = transport();
-    let answering = answering::<JobLimitsRequested>(
+    let answering = answering::<GatherLimitsRequested>(
         Arc::new(transport.clone()),
         vec![mock(), Client::played(&played, "llama3")],
     );
     turns().await;
 
     // The healthy engine is still reported.
-    transport.deliver(asked::<JobLimitsRequested>("request-1", None));
+    transport.deliver(asked::<GatherLimitsRequested>("request-1", None));
     until(|| transport.emitted().len() == 1).await;
     played.answer(Show::Window(8192));
-    transport.deliver(asked::<JobLimitsRequested>("request-2", None));
+    transport.deliver(asked::<GatherLimitsRequested>("request-2", None));
     until(|| transport.emitted().len() == 2).await;
 
     assert_eq!(
         said(&transport),
         [
-            answer::<JobLimitsRequested>("request-1", vec![mock_engine()]),
-            answer::<JobLimitsRequested>(
+            answer::<GatherLimitsRequested>("request-1", vec![mock_engine()]),
+            answer::<GatherLimitsRequested>(
                 "request-2",
                 vec![
                     mock_engine(),
@@ -533,12 +535,12 @@ async fn a_provider_that_has_not_answered_in_a_second_and_a_half_is_left_out_and
     logging();
     let played = Played::answering(Show::Hold);
     let transport = transport();
-    let answering = answering::<JobLimitsRequested>(
+    let answering = answering::<GatherLimitsRequested>(
         Arc::new(transport.clone()),
         vec![Client::played(&played, "llama3"), mock()],
     );
     turns().await;
-    transport.deliver(asked::<JobLimitsRequested>("request-1", None));
+    transport.deliver(asked::<GatherLimitsRequested>("request-1", None));
     until(|| played.holding.load(Ordering::SeqCst) == 1).await;
     tokio::time::advance(INFERENCE_LIMITS_TIMEOUT - MOMENT).await;
     turns().await;
@@ -547,7 +549,7 @@ async fn a_provider_that_has_not_answered_in_a_second_and_a_half_is_left_out_and
     until(|| !transport.emitted().is_empty()).await;
     assert_eq!(
         said(&transport),
-        [answer::<JobLimitsRequested>(
+        [answer::<GatherLimitsRequested>(
             "request-1",
             vec![mock_engine()]
         )]
@@ -557,11 +559,11 @@ async fn a_provider_that_has_not_answered_in_a_second_and_a_half_is_left_out_and
     assert_eq!(played.holding.load(Ordering::SeqCst), 1);
     played.release(Show::Window(8192));
     turns().await;
-    transport.deliver(asked::<JobLimitsRequested>("request-2", None));
+    transport.deliver(asked::<GatherLimitsRequested>("request-2", None));
     until(|| transport.emitted().len() == 2).await;
     assert_eq!(
         said(&transport)[1..],
-        [answer::<JobLimitsRequested>(
+        [answer::<GatherLimitsRequested>(
             "request-2",
             vec![
                 json!({"engine": {"provider": "ollama", "model": "llama3"}, "limits": shared_on_the_wire(8192)}),
@@ -579,9 +581,9 @@ async fn a_report_dropped_with_its_answering_stops_waiting_on_its_clients() {
     let client = Client::played(&played, "llama3");
     let waiting = client.waiting.clone();
     let transport = transport();
-    let answering = answering::<JobLimitsRequested>(Arc::new(transport.clone()), vec![client]);
+    let answering = answering::<GatherLimitsRequested>(Arc::new(transport.clone()), vec![client]);
     turns().await;
-    transport.deliver(asked::<JobLimitsRequested>("request-1", None));
+    transport.deliver(asked::<GatherLimitsRequested>("request-1", None));
     until(|| played.holding.load(Ordering::SeqCst) == 1).await;
     assert_eq!(waiting.load(Ordering::SeqCst), 1);
 
@@ -635,27 +637,22 @@ where
 #[tokio::test]
 async fn a_request_is_answered_once_on_its_operations_result_channel_with_its_correlation_id() {
     // Every limits operation the bus names is one this crate answers: an operation added there fails here.
-    let answered = BTreeSet::from([
-        GatherLimitsRequested::NAME,
-        JobLimitsRequested::NAME,
-        MatchLimitsRequested::NAME,
-    ]);
+    let answered = BTreeSet::from([GatherLimitsRequested::NAME, MatchLimitsRequested::NAME]);
     assert_eq!(
         answered,
         LIMITS_OPERATIONS.iter().copied().collect::<BTreeSet<_>>()
     );
 
     answered_once::<GatherLimitsRequested>().await;
-    answered_once::<JobLimitsRequested>().await;
     answered_once::<MatchLimitsRequested>().await;
 }
 
 #[tokio::test]
 async fn only_the_operation_named_is_answered() {
     let transport = transport();
-    let answering = answering::<JobLimitsRequested>(Arc::new(transport.clone()), vec![mock()]);
+    let answering = answering::<GatherLimitsRequested>(Arc::new(transport.clone()), vec![mock()]);
     turns().await;
-    transport.deliver(asked::<GatherLimitsRequested>("another-services", None));
+    transport.deliver(asked::<MatchLimitsRequested>("another-services", None));
     turns().await;
     nothing_said(&transport);
     assert!(!answering.is_finished());
@@ -665,13 +662,13 @@ async fn only_the_operation_named_is_answered() {
 #[tokio::test]
 async fn a_request_the_bus_refused_is_answered_as_the_bus_answers_a_refusal() {
     let transport = transport();
-    let answering = answering::<JobLimitsRequested>(Arc::new(transport.clone()), vec![mock()]);
+    let answering = answering::<GatherLimitsRequested>(Arc::new(transport.clone()), vec![mock()]);
     turns().await;
     transport.deliver_refusal(FrameRefusal {
         payload: Some(json!({"_userId": "did:web:test.local:users:asker"})),
         correlation_id: Some("refused-1".to_owned()),
         ..FrameRefusal::new(
-            JobLimitsRequested::NAME,
+            GatherLimitsRequested::NAME,
             "payload",
             FrameRefusalReason::Malformed,
         )
@@ -684,7 +681,7 @@ async fn a_request_the_bus_refused_is_answered_as_the_bus_answers_a_refusal() {
     assert_eq!(
         answered,
         [(
-            <<JobLimitsRequested as Request>::Failure as Channel>::NAME.to_owned(),
+            <<GatherLimitsRequested as Request>::Failure as Channel>::NAME.to_owned(),
             Some("refused-1".to_owned())
         )]
     );
@@ -696,16 +693,16 @@ async fn an_engine_that_cannot_be_learned_is_left_out_of_the_answer_and_the_requ
  {
     let played = Played::answering(Show::Refused(500));
     let transport = transport();
-    let answering = answering::<JobLimitsRequested>(
+    let answering = answering::<GatherLimitsRequested>(
         Arc::new(transport.clone()),
         vec![Client::played(&played, "llama3"), mock()],
     );
     turns().await;
-    transport.deliver(asked::<JobLimitsRequested>("request-1", None));
+    transport.deliver(asked::<GatherLimitsRequested>("request-1", None));
     until(|| !transport.emitted().is_empty()).await;
     assert_eq!(
         said(&transport),
-        [answer::<JobLimitsRequested>(
+        [answer::<GatherLimitsRequested>(
             "request-1",
             vec![mock_engine()]
         )]
@@ -717,13 +714,13 @@ async fn an_engine_that_cannot_be_learned_is_left_out_of_the_answer_and_the_requ
 async fn no_request_waits_for_the_report_of_another() {
     let played = Played::answering(Show::Hold);
     let transport = transport();
-    let answering = answering::<JobLimitsRequested>(
+    let answering = answering::<GatherLimitsRequested>(
         Arc::new(transport.clone()),
         vec![Client::played(&played, "llama3"), mock()],
     );
     turns().await;
-    transport.deliver(asked::<JobLimitsRequested>("request-1", None));
-    transport.deliver(asked::<JobLimitsRequested>("request-2", None));
+    transport.deliver(asked::<GatherLimitsRequested>("request-1", None));
+    transport.deliver(asked::<GatherLimitsRequested>("request-2", None));
     until(|| played.holding.load(Ordering::SeqCst) == 1).await;
     tokio::time::advance(INFERENCE_LIMITS_TIMEOUT - MOMENT).await;
     turns().await;
@@ -737,8 +734,8 @@ async fn no_request_waits_for_the_report_of_another() {
     assert_eq!(
         said,
         [
-            answer::<JobLimitsRequested>("request-1", vec![mock_engine()]),
-            answer::<JobLimitsRequested>("request-2", vec![mock_engine()]),
+            answer::<GatherLimitsRequested>("request-1", vec![mock_engine()]),
+            answer::<GatherLimitsRequested>("request-2", vec![mock_engine()]),
         ]
     );
     stopped(answering).await;
@@ -751,14 +748,14 @@ async fn an_answer_is_sent_in_the_trace_its_request_was_sent_under() {
         tracestate: None,
     };
     let transport = transport();
-    let answering = answering::<JobLimitsRequested>(Arc::new(transport.clone()), vec![mock()]);
+    let answering = answering::<GatherLimitsRequested>(Arc::new(transport.clone()), vec![mock()]);
     turns().await;
-    transport.deliver(asked::<JobLimitsRequested>(
+    transport.deliver(asked::<GatherLimitsRequested>(
         "traced",
         Some(sent_under.clone()),
     ));
     until(|| transport.emitted().len() == 1).await;
-    transport.deliver(asked::<JobLimitsRequested>("untraced", None));
+    transport.deliver(asked::<GatherLimitsRequested>("untraced", None));
     until(|| transport.emitted().len() == 2).await;
 
     let sent: Vec<(Option<String>, Option<TraceCarrier>)> = transport
@@ -872,23 +869,23 @@ async fn an_answer_that_cannot_be_sent_ends_nothing() {
     let refusing = Refusing::over(
         &transport,
         Refuse::On(
-            <<JobLimitsRequested as Request>::Result as Channel>::NAME,
+            <<GatherLimitsRequested as Request>::Result as Channel>::NAME,
             TransportError::of_status("/bus/emit 503: not now", 503, None),
         ),
     );
-    let answering = answering::<JobLimitsRequested>(refusing.clone(), vec![mock()]);
+    let answering = answering::<GatherLimitsRequested>(refusing.clone(), vec![mock()]);
     turns().await;
-    transport.deliver(asked::<JobLimitsRequested>("request-1", None));
+    transport.deliver(asked::<GatherLimitsRequested>("request-1", None));
     turns().await;
     nothing_said(&transport);
 
     // It goes on answering.
     refusing.refuse(Refuse::Nothing);
-    transport.deliver(asked::<JobLimitsRequested>("request-2", None));
+    transport.deliver(asked::<GatherLimitsRequested>("request-2", None));
     until(|| !transport.emitted().is_empty()).await;
     assert_eq!(
         said(&transport),
-        [answer::<JobLimitsRequested>(
+        [answer::<GatherLimitsRequested>(
             "request-2",
             vec![mock_engine()]
         )]
@@ -906,19 +903,19 @@ async fn a_failure_that_cannot_be_sent_either_ends_nothing() {
             TransportErrorCode::Error,
         )),
     );
-    let answering = answering::<JobLimitsRequested>(refusing.clone(), vec![mock()]);
+    let answering = answering::<GatherLimitsRequested>(refusing.clone(), vec![mock()]);
     turns().await;
-    transport.deliver(asked::<JobLimitsRequested>("request-1", None));
+    transport.deliver(asked::<GatherLimitsRequested>("request-1", None));
     turns().await;
     assert!(!answering.is_finished());
 
     // The next request is answered once the gateway takes an emit again.
     refusing.refuse(Refuse::Nothing);
-    transport.deliver(asked::<JobLimitsRequested>("request-2", None));
+    transport.deliver(asked::<GatherLimitsRequested>("request-2", None));
     until(|| !transport.emitted().is_empty()).await;
     assert_eq!(
         said(&transport),
-        [answer::<JobLimitsRequested>(
+        [answer::<GatherLimitsRequested>(
             "request-2",
             vec![mock_engine()]
         )]
@@ -929,7 +926,7 @@ async fn a_failure_that_cannot_be_sent_either_ends_nothing() {
 #[tokio::test(start_paused = true)]
 async fn answering_ends_when_the_buss_frames_end() {
     let transport = transport();
-    let answering = answering::<JobLimitsRequested>(Arc::new(transport.clone()), vec![mock()]);
+    let answering = answering::<GatherLimitsRequested>(Arc::new(transport.clone()), vec![mock()]);
     turns().await;
     transport.close().await;
     let ended = tokio::time::timeout(Duration::from_secs(5), answering)
@@ -942,12 +939,12 @@ async fn answering_ends_when_the_buss_frames_end() {
 async fn answering_that_is_dropped_ends_the_reports_it_was_making() {
     let played = Played::answering(Show::Hold);
     let transport = transport();
-    let answering = answering::<JobLimitsRequested>(
+    let answering = answering::<GatherLimitsRequested>(
         Arc::new(transport.clone()),
         vec![Client::played(&played, "llama3")],
     );
     turns().await;
-    transport.deliver(asked::<JobLimitsRequested>("request-1", None));
+    transport.deliver(asked::<GatherLimitsRequested>("request-1", None));
     until(|| played.holding.load(Ordering::SeqCst) == 1).await;
     stopped(answering).await;
 
@@ -1006,11 +1003,11 @@ fn an_engine_whose_limits_are_late_is_said_in_the_log_with_how_long_was_waited()
 async fn requests_missed_by_falling_behind_are_counted_and_the_rest_are_answered() {
     logging();
     let transport = transport();
-    let answering = answering::<JobLimitsRequested>(Arc::new(transport.clone()), vec![mock()]);
+    let answering = answering::<GatherLimitsRequested>(Arc::new(transport.clone()), vec![mock()]);
     turns().await;
     // More than the stream holds for a reader that has not come for them.
     for request in 0..STREAM_BACKLOG + 3 {
-        transport.deliver(asked::<JobLimitsRequested>(&request.to_string(), None));
+        transport.deliver(asked::<GatherLimitsRequested>(&request.to_string(), None));
     }
     until(|| transport.emitted().len() >= STREAM_BACKLOG).await;
     turns().await;
@@ -1039,7 +1036,7 @@ fn an_answer_that_cannot_be_sent_is_said_in_the_log_with_why() {
     says(
         "an_answer_that_cannot_be_sent_ends_nothing",
         "limits-unsent",
-        &[("operation", JobLimitsRequested::NAME)],
+        &[("operation", GatherLimitsRequested::NAME)],
         json!({"error": "/bus/emit 503: not now"}),
     );
 }

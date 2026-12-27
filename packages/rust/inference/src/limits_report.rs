@@ -13,9 +13,9 @@
 //! limits could not be learned, or were not learned in time, is left out of
 //! it, and said in the log.
 //!
-//! The request is one of the bus's limits operations, one for each service
-//! that holds a key: the Worker answers `job:limits-requested`, and the
-//! Librarian `gather:limits-requested` and `match:limits-requested`.
+//! The request is one of the bus's limits operations: the Librarian answers
+//! `gather:limits-requested` and `match:limits-requested`. A worker says what
+//! its engines can take as it registers.
 
 use futures::StreamExt;
 use futures::future::join_all;

@@ -538,9 +538,15 @@ mod tests {
         Value::Object(all)
     }
 
-    /// A completion of a job of `verb`.
-    fn completed(verb: &str) -> Value {
-        json!({ "resourceId": "res-1", "jobId": "job-1", "jobType": verb })
+    /// The end of an attempt, as `outcome` says it went.
+    fn settled(outcome: &str) -> Value {
+        json!({ "jobId": "job-1", "attempt": 1, "outcome": outcome })
+    }
+
+    /// A job on `res-1` asked for, with `params`.
+    fn asked_for(job_type: &str, params: Value) -> Value {
+        let job = json!({ "jobType": job_type, "resourceId": "res-1", "params": params });
+        json!({ "key": "a-key", "job": job })
     }
 
     /// A comment asked for on what `selector` selects, with `body`.
@@ -570,24 +576,23 @@ mod tests {
 
     /// A resource asked for from `annotation`, which its context holds whole.
     fn made_from(annotation: Value) -> Value {
-        json!({
-            "jobType": "yield",
-            "params": {
-                "yields": "resource",
-                "title": "A generated resource",
-                "storageUri": "file://generated/a.md",
-                "context": gathered(json!({
-                    "kind": "annotation",
-                    "annotation": annotation,
-                    "sourceResource": {
-                        "@context": "https://schema.org",
-                        "@id": "res-1",
-                        "name": "The source",
-                        "representations": [{ "mediaType": "text/plain", "rel": "display" }],
-                    },
-                })),
+        let context = gathered(json!({
+            "kind": "annotation",
+            "annotation": annotation,
+            "sourceResource": {
+                "@context": "https://schema.org",
+                "@id": "res-1",
+                "name": "The source",
+                "representations": [{ "mediaType": "text/plain", "rel": "display" }],
             },
-        })
+        }));
+        let params = json!({
+            "yields": "resource",
+            "title": "A generated resource",
+            "storageUri": "file://generated/a.md",
+            "context": context,
+        });
+        json!({ "key": "a-key", "job": { "jobType": "yield", "params": params } })
     }
 
     /// A payload with one mistake in it, in a part that is one of several
@@ -611,30 +616,33 @@ mod tests {
     fn mistaken() -> Vec<Mistaken> {
         vec![
             Mistaken {
-                why: "a mark job's completion after no attempt",
-                schema: sent_on("job:complete"),
-                payload: |completion| completion,
+                why: "an attempt completed that was none",
+                schema: sent_on("job:settle"),
+                payload: |end| end,
                 at: "",
-                part: with(completed("mark"), json!({ "attempt": 0 })),
-                shape: "MarkJobCompleteCommand",
+                part: with(settled("completed"), json!({ "attempt": 0 })),
+                shape: "CompletedJobSettleCommand",
                 fault: "/attempt",
                 names: None,
             },
             Mistaken {
-                why: "a yield job's completion for what is no annotation's id",
-                schema: sent_on("job:complete"),
-                payload: |completion| completion,
+                why: "an attempt that failed having finished a number",
+                schema: sent_on("job:settle"),
+                payload: |end| end,
                 at: "",
-                part: with(completed("yield"), json!({ "annotationId": "" })),
-                shape: "YieldJobCompleteCommand",
-                fault: "/annotationId",
+                part: with(
+                    settled("failed"),
+                    json!({ "error": "why", "completedUnits": [5] }),
+                ),
+                shape: "FailedJobSettleCommand",
+                fault: "/completedUnits/0",
                 names: None,
             },
             Mistaken {
                 why: "a linking job asked for with no entity type",
                 schema: sent_on("job:create"),
-                payload: |params| json!({ "jobType": "mark", "resourceId": "res-1", "params": params }),
-                at: "/params",
+                payload: |params| asked_for("mark", params),
+                at: "/job/params",
                 part: json!({ "motivation": "linking", "entityTypes": [] }),
                 shape: "LinkingJobParams",
                 fault: "/entityTypes",
@@ -643,8 +651,8 @@ mod tests {
             Mistaken {
                 why: "a text asked for of a picture, which has none",
                 schema: sent_on("job:create"),
-                payload: |params| json!({ "jobType": "yield", "resourceId": "res-1", "params": params }),
-                at: "/params",
+                payload: |params| asked_for("yield", params),
+                at: "/job/params",
                 part: json!({ "yields": "anchored-text", "mediaType": "image/png" }),
                 shape: "AnchoredTextJobParams",
                 fault: "/mediaType",
@@ -672,10 +680,10 @@ mod tests {
             },
             Mistaken {
                 why: "a completion that found less than nothing",
-                schema: sent_on("job:complete"),
-                payload: |result| with(completed("mark"), json!({ "result": result })),
+                schema: sent_on("job:settle"),
+                payload: |result| with(settled("completed"), json!({ "result": result })),
                 at: "/result",
-                part: json!({ "found": -1, "persisted": 0 }),
+                part: json!({ "found": -1 }),
                 shape: "MarkJobDone",
                 fault: "/found",
                 names: None,
@@ -684,7 +692,7 @@ mod tests {
                 why: "a resource asked for from an annotation whose maker names a model",
                 schema: sent_on("job:create"),
                 payload: made_from,
-                at: "/params/context/focus/annotation",
+                at: "/job/params/context/focus/annotation",
                 part: json!({
                     "@context": "http://www.w3.org/ns/anno.jsonld",
                     "type": "Annotation",
@@ -715,16 +723,16 @@ mod tests {
                 names: Some("resource"),
             },
             // The shape it says it has is one of the several that one of the
-            // two shapes of a stored result may itself have.
+            // two shapes of what a comment may say itself has.
             Mistaken {
-                why: "a stored result that found less than nothing",
-                schema: "JobStoredResult",
-                payload: |result| result,
-                at: "",
-                part: json!({ "found": -1, "persisted": 0 }),
-                shape: "MarkJobDone",
-                fault: "/found",
-                names: None,
+                why: "a comment whose one body links to nothing",
+                schema: sent_on("mark:create-request"),
+                payload: |body| commented(quotation(), body),
+                at: "/request/body",
+                part: json!({ "type": "SpecificResource" }),
+                shape: "SpecificResource",
+                fault: "",
+                names: Some("source"),
             },
         ]
     }
@@ -763,65 +771,63 @@ mod tests {
     // fault: at the member that says it, or that it has none of them.
     #[test]
     fn a_payload_that_says_it_is_no_shape_is_told_so_once() {
-        let mut verbless = completed("mark");
-        verbless
+        let mut unsaid = settled("completed");
+        unsaid
             .as_object_mut()
-            .expect("a completion is an object")
-            .remove("jobType");
+            .expect("an end is an object")
+            .remove("outcome");
         let both = json!({
             "found": -1,
-            "persisted": 0,
             "declined": true,
             "reason": "no reason there is",
         });
         for (why, schema, payload, place) in [
             (
-                "a completion of no verb there is",
-                sent_on("job:complete"),
-                completed("translate"),
-                "/jobType",
+                "an attempt that ended as none does",
+                sent_on("job:settle"),
+                settled("abandoned"),
+                "/outcome",
             ),
             (
-                "a completion whose verb is a number",
-                sent_on("job:complete"),
-                with(completed("mark"), json!({ "jobType": 5 })),
-                "/jobType",
+                "an attempt that ended as a number",
+                sent_on("job:settle"),
+                with(settled("completed"), json!({ "outcome": 5 })),
+                "/outcome",
             ),
             (
-                "a completion that says no verb",
-                sent_on("job:complete"),
-                verbless,
+                "an end that says nothing of how it went",
+                sent_on("job:settle"),
+                unsaid,
                 "root",
             ),
             (
                 "a mark job asked for with a motivation no job has",
                 sent_on("job:create"),
-                json!({
-                    "jobType": "mark",
-                    "resourceId": "res-1",
-                    "params": { "motivation": "bookmarking" },
-                }),
-                "/params/motivation",
+                asked_for("mark", json!({ "motivation": "bookmarking" })),
+                "/job/params/motivation",
             ),
             (
                 "a yield job asked for with what no job yields",
                 sent_on("job:create"),
-                json!({ "jobType": "yield", "params": { "yields": "thumbnail" } }),
-                "/params/yields",
+                asked_for("yield", json!({ "yields": "thumbnail" })),
+                "/job/params/yields",
             ),
             (
                 "a text asked for of no resource",
                 sent_on("job:create"),
                 json!({
-                    "jobType": "yield",
-                    "params": { "yields": "anchored-text", "mediaType": "application/pdf" },
+                    "key": "a-key",
+                    "job": {
+                        "jobType": "yield",
+                        "params": { "yields": "anchored-text", "mediaType": "application/pdf" },
+                    },
                 }),
-                "root",
+                "/job",
             ),
             (
                 "a completion that is counts and a decline at once",
-                sent_on("job:complete"),
-                with(completed("mark"), json!({ "result": both })),
+                sent_on("job:settle"),
+                with(settled("completed"), json!({ "result": both })),
                 "/result",
             ),
             (
@@ -845,34 +851,33 @@ mod tests {
     // The member that says which shape a payload is, is missed as any other is.
     #[test]
     fn the_member_that_says_the_shape_is_named_where_it_is_missing() {
-        let schema = sent_on("job:complete");
+        let schema = sent_on("job:settle");
         let without = |member: &str| {
-            let mut completion = completed("mark");
-            completion
-                .as_object_mut()
-                .expect("a completion is an object")
+            let mut end = settled("completed");
+            end.as_object_mut()
+                .expect("an end is an object")
                 .remove(member)
-                .expect("a member of a completion");
-            told_once(member, schema, &completion)
+                .expect("a member of an end");
+            told_once(member, schema, &end)
         };
         let (at, words) = without("jobId");
         assert!(words.contains("\"jobId\""), "{words}");
         assert_eq!(
-            without("jobType"),
-            (at, words.replace("\"jobId\"", "\"jobType\""))
+            without("outcome"),
+            (at, words.replace("\"jobId\"", "\"outcome\""))
         );
     }
 
     #[test]
     fn two_mistakes_in_one_payload_are_both_told() {
-        let twice = with(completed("mark"), json!({ "resourceId": "", "attempt": 0 }));
-        let places: BTreeSet<String> = told(sent_on("job:complete"), &twice)
+        let twice = with(settled("completed"), json!({ "jobId": "", "attempt": 0 }));
+        let places: BTreeSet<String> = told(sent_on("job:settle"), &twice)
             .into_iter()
             .map(|(place, _)| place)
             .collect();
         assert_eq!(
             places,
-            BTreeSet::from(["/attempt".to_owned(), "/resourceId".to_owned()])
+            BTreeSet::from(["/attempt".to_owned(), "/jobId".to_owned()])
         );
     }
 
@@ -885,13 +890,10 @@ mod tests {
         for (why, result) in [
             (
                 "a member no shape has",
-                json!({ "found": 1, "persisted": 1, "extra": true }),
+                json!({ "found": 1, "extra": true }),
             ),
             ("no shape takes what it has", json!({ "found": -1 })),
-            (
-                "a fault inside a member",
-                json!({ "found": "three", "persisted": 0 }),
-            ),
+            ("a fault inside a member", json!({ "found": "three" })),
         ] {
             let told = problems("MarkJobResult", &result);
             assert!(told.is_some(), "{why}: nothing is refused");
@@ -947,8 +949,8 @@ mod tests {
         names
     }
 
-    // Whatever carries the instrument: a list by itself, a write, and a
-    // completion, which has two shapes.
+    // Whatever carries the instrument: a list by itself, a write, and the end
+    // of an attempt, which has several shapes.
     #[test]
     fn a_refused_setting_is_named_and_what_it_holds_is_never_repeated() {
         const HELD: &str = "never-in-a-refusal";
@@ -973,10 +975,10 @@ mod tests {
                     with(json!({ "tag": "Person" }), using.clone()),
                 ),
                 (
-                    sent_on("job:complete"),
-                    with(completed("mark"), using.clone()),
+                    sent_on("job:settle"),
+                    with(settled("completed"), using.clone()),
                 ),
-                (sent_on("job:complete"), with(completed("yield"), using)),
+                (sent_on("job:settle"), with(settled("released"), using)),
             ] {
                 let (at, words) = told_once(&name, schema, &payload);
                 assert!(

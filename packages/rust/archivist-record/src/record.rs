@@ -15,7 +15,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use xynolog::channels::{Channel, FrameEntityTypeAdded, FrameTagSchemaAdded};
+use xynolog::channels::{
+    Channel, FrameEntityTypeAdded, FrameTagSchemaAdded, YieldCloned, YieldCreated,
+};
 use xynolog::types::{ConversationId, ResourceId, RunId};
 use xynolog_core::streams::{NoStream, Stated, StreamName};
 
@@ -172,6 +174,25 @@ impl Record {
             }
             Ok(repeats)
         })
+    }
+
+    /// Whether the record holds the resource `id`: whether its log has an event.
+    pub fn holds(&self, id: &str) -> Result<bool, RecordError> {
+        let id = ResourceId::new(id).map_err(NoStream::from)?;
+        Ok(self.log.last_sequence(&StreamName::Resource(id))? > 0)
+    }
+
+    /// Whether `events`, which are of one stream, are of a resource that the record
+    /// does not hold and that they do not make.
+    pub fn is_of_none_held(&self, events: &[Object]) -> Result<bool, RecordError> {
+        let Some(first) = events.first() else {
+            return Ok(false);
+        };
+        match (stream_of(first)?, first.get("type").and_then(Value::as_str)) {
+            (StreamName::Resource(_), Some(YieldCreated::NAME | YieldCloned::NAME)) => Ok(false),
+            (stream @ StreamName::Resource(_), _) => Ok(self.log.last_sequence(&stream)? == 0),
+            _ => Ok(false),
+        }
     }
 
     /// Every event of a resource, oldest first.
@@ -502,11 +523,12 @@ mod tests {
     use crate::ahead::{LARGEST_AHEAD, READ_AT_ONCE};
     use crate::traced::Seen;
     use xynolog::channels::{
-        ConversationRunStarted, ConversationToolsCalled, JobAssigned, JobCancelled, JobCompleted,
-        JobFailed, JobStarted, MarkAdded, MarkArchived, MarkBodyUpdated, MarkConversationNamed,
-        MarkEntityTagAdded, MarkEntityTagRemoved, MarkRemoved, MarkUnarchived,
-        PERSISTED_EVENT_TYPES, PrincipalProfiled, Recorded, YieldCloned, YieldCreated, YieldMoved,
-        YieldRepresentationAdded, YieldRepresentationRemoved, YieldTurnAdded, YieldUpdated,
+        ConversationRunStarted, ConversationToolsCalled, JobAssigned, JobCancelAccepted,
+        JobCancelled, JobCompleted, JobFailed, JobReleased, MarkAdded, MarkArchived,
+        MarkBodyUpdated, MarkConversationNamed, MarkEntityTagAdded, MarkEntityTagRemoved,
+        MarkRemoved, MarkUnarchived, PERSISTED_EVENT_TYPES, PrincipalProfiled, Recorded,
+        YieldCloned, YieldCreated, YieldMoved, YieldRepresentationAdded,
+        YieldRepresentationRemoved, YieldTurnAdded, YieldUpdated,
     };
     use xynolog::service_texts::archivist_layout_event_file_name;
 
@@ -1114,7 +1136,8 @@ mod tests {
         });
         let tag = json!({ "type": "TextualBody", "value": "Person", "purpose": "tagging" });
         let job = |more: Value| {
-            let mut payload = json!({ "jobId": "job-1", "jobType": "mark" });
+            let mut payload =
+                json!({ "jobId": "job-1", "jobType": "mark", "attempt": 1, "holder": BOB });
             for (name, value) in more.as_object().expect("an object") {
                 payload[name] = value.clone();
             }
@@ -1139,12 +1162,13 @@ mod tests {
             of::<MarkRemoved>(json!({ "annotationId": "ann-1" })),
             of::<MarkArchived>(json!({})),
             of::<MarkUnarchived>(json!({})),
-            of::<JobAssigned>(job(
-                json!({ "resourceId": "res-1", "holder": BOB, "requester": ALICE }),
+            of::<JobAssigned>(job(json!({ "requester": ALICE }))),
+            of::<JobCancelAccepted>(job(json!({ "cancelRequestedBy": ALICE }))),
+            of::<JobReleased>(job(json!({}))),
+            of::<JobFailed>(job(json!({ "error": "it was tired", "willRetry": true }))),
+            of::<JobCancelled>(job(
+                json!({ "requester": ALICE, "cancelRequestedBy": ALICE }),
             )),
-            of::<JobStarted>(job(json!({}))),
-            of::<JobFailed>(job(json!({ "error": "it was tired" }))),
-            of::<JobCancelled>(job(json!({ "requester": ALICE }))),
             of::<JobCompleted>(job(json!({}))),
         ]
     }
