@@ -3,7 +3,7 @@ name = "xynolog-pdfium"
 edition = "2024"
 publish = false
 license = "Apache-2.0"
-description = "The Smelter's PDF reader: PDFium, through pdfium-render's raw bindings, on the one thread every call into PDFium is made on. The Smelter's only unsafe code. It starts no process."
+description = "The Smelter's PDF reader: PDFium, through pdfium-render's raw bindings, on the one thread every call into PDFium is made on. Those calls are its only unsafe code. It starts no process."
 
 [dependencies]
 # PDFium's calls, bound to the libpdfium.so the binary is linked against

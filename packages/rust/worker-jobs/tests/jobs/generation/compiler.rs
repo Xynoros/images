@@ -3,9 +3,10 @@
 //! One source compiles to the same bytes every time, so a test says which
 //! PDF it expects by the source it is of.
 
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use xynolog_typst::{LandedCompile, Refused, TypstCompiler};
@@ -45,11 +46,12 @@ impl Compiler {
             .collect()
     }
 
-    /// The PDF of the nth source it compiles, from 0, is made to weigh `bytes`.
+    /// The PDF of the nth source it compiles, from 0, weighs `bytes`, and is
+    /// no document.
     pub fn weighs(&self, nth: usize, bytes: usize) {
         fs::write(
             self.directory.join(format!("weight-{nth}")),
-            bytes.to_string(),
+            format!("{bytes}\n"),
         )
         .expect("the weight is told");
     }
@@ -57,11 +59,19 @@ impl Compiler {
     /// The compile of the nth source, from 0, ends only once it is let go. It
     /// is said before that compile begins: one under way may have looked.
     pub fn hold(&self, nth: usize) {
-        fs::write(self.directory.join(format!("held-{nth}")), "").expect("the compile is held");
+        let made = Command::new("mkfifo").arg(self.held(nth)).status();
+        assert!(made.expect("mkfifo runs").success(), "the compile is held");
     }
 
+    /// Waits for the compile to have come to where it is held.
     pub fn let_go(&self, nth: usize) {
-        fs::remove_file(self.directory.join(format!("held-{nth}"))).expect("the compile was held");
+        let held = OpenOptions::new().write(true).open(self.held(nth));
+        held.expect("the compile was held");
+    }
+
+    /// The pipe the compile of the nth source waits at.
+    fn held(&self, nth: usize) -> PathBuf {
+        self.directory.join(format!("held-{nth}"))
     }
 }
 

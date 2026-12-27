@@ -3334,6 +3334,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "xynolog-bounded-program"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "xynolog-core"
 version = "0.0.0"
 dependencies = [
@@ -3747,6 +3756,7 @@ dependencies = [
  "sha2",
  "tokio",
  "xynolog",
+ "xynolog-bounded-program",
  "xynolog-pdf-text",
  "xynolog-pdfium",
  "xynolog-protocol-data",
@@ -3768,8 +3778,8 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "uuid",
  "xynolog",
+ "xynolog-bounded-program",
  "xynolog-protocol-data",
 ]
 

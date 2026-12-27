@@ -1,11 +1,15 @@
 //! How the compiler is run, held with a program of this file's own in the
-//! place of the one on the path: a shell script that keeps what it was run
-//! with and does as its test says. So these hold the crate's side of the
-//! call: the arguments and their order, the creation time every compile
-//! pins, the source as the compiler finds it, the bytes answered, what is
-//! answered of a refusal, and that nothing is left behind.
-//! `tests/compiler.rs` runs the compiler itself. How a claim's words are read
-//! as the compiler renders them needs no compiler, and is held here too.
+//! place of the one on the path: a shell script that does as its test says. So
+//! these hold the crate's side of the call: the arguments and their order, the
+//! creation time every compile pins, the source as the compiler finds it, the
+//! bytes answered, and what is answered of a refusal and of a run that ended
+//! badly. `tests/compiler.rs` runs the compiler itself. How a claim's words
+//! are read as the compiler renders them needs no compiler, and is held here
+//! too.
+//!
+//! The limits of a run are one process's, so a script does with what the shell
+//! has or ends as another program (`exec`). What it was run with it prints, as its
+//! PDF.
 //!
 //! A script is written and then run. A process another test starts while one
 //! test's script is still open for writing would hold it open, and the
@@ -14,11 +18,7 @@
 //! compile among the directories compiles make.
 
 use super::*;
-use std::collections::BTreeSet;
-use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
-use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
 use tokio::sync::{Mutex, MutexGuard};
@@ -28,26 +28,19 @@ static STANDING_IN: Mutex<()> = Mutex::const_new(());
 const SOURCE: &str = "= Caf\u{e9} \u{1f600}\r\n\r\nBody text.\n";
 
 /// The directories of compiles that there are.
-fn compiles() -> BTreeSet<PathBuf> {
+fn compiles() -> Vec<PathBuf> {
     std::fs::read_dir(std::env::temp_dir())
         .expect("the directory for temporary files is read")
-        .map(|entry| entry.expect("its entry is read").path())
-        .filter(|path| name_of(path).starts_with("typst-"))
+        .map(|entry| entry.expect("its entry is read"))
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("typst-"))
+        .map(|entry| entry.path())
         .collect()
-}
-
-fn name_of(path: &Path) -> &str {
-    path.file_name()
-        .and_then(OsStr::to_str)
-        .expect("a file's name is text")
 }
 
 /// A directory of a test's own, removed when it is dropped, with this test
 /// holding `STANDING_IN` for as long.
 struct StandIn {
     directory: PathBuf,
-    /// The directories of compiles there were before the test made any.
-    before: BTreeSet<PathBuf>,
     _alone: MutexGuard<'static, ()>,
 }
 
@@ -59,45 +52,28 @@ impl StandIn {
         std::fs::create_dir_all(&directory).expect("the test's directory is made");
         StandIn {
             directory,
-            before: compiles(),
             _alone: alone,
         }
     }
 
-    /// A compiler that keeps its arguments, one to a line, and the source it
-    /// was pointed at, and then runs `body`, a shell script. `$kept` is where
-    /// it keeps them.
+    /// A compiler that runs `body`, a shell script.
     fn does(&self, body: &str) -> TypstCompiler {
         let program = self.directory.join(PROGRAM);
-        let script = format!(
-            "#!/bin/sh\nkept='{}'\nprintf '%s\\n' \"$@\" > \"$kept/argv\"\ncat \"$4\" > \"$kept/source\"\n{body}\n",
-            self.directory.display()
-        );
-        std::fs::write(&program, script).expect("the script is written");
+        std::fs::write(&program, format!("#!/bin/sh\n{body}\n")).expect("the script is written");
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
             .expect("the script is made a program");
         TypstCompiler::running(program)
     }
 
-    /// A compiler that compiles to a stand-in PDF, keeping the marked source,
-    /// and answers where the marks landed with `answered`.
+    /// A compiler that compiles to a stand-in PDF, and answers where the marks
+    /// landed with `answered`.
     fn landing(&self, answered: &str) -> TypstCompiler {
         self.does(&format!(
             "case \"$1\" in\n\
-             compile) cp \"$4\" \"$kept/marked\"; printf '%%PDF-MARKED' > \"$5\";;\n\
-             eval) printf '%s\\n' \"$@\" > \"$kept/eval-argv\"; printf '%s' '{answered}';;\n\
+             compile) printf '%%PDF-MARKED';;\n\
+             eval) printf '%s' '{answered}';;\n\
              esac"
         ))
-    }
-
-    /// What the stand-in kept as `name`.
-    fn kept(&self, name: &str) -> String {
-        std::fs::read_to_string(self.directory.join(name)).expect("the stand-in kept it")
-    }
-
-    /// Holds that no compile's directory is left of those the test made.
-    fn left_nothing(&self) {
-        assert_eq!(compiles(), self.before);
     }
 }
 
@@ -122,31 +98,20 @@ fn failure<T>(result: Result<T, CompilerFailed>) -> String {
 async fn a_source_is_compiled_with_the_creation_time_pinned_and_the_compiler_s_bytes_are_answered()
 {
     let stand_in = StandIn::new("compiled").await;
-    // The bytes are no text: a PDF is not.
-    let typst = stand_in.does(r#"printf '%%PDF-STAND-IN\000\377' > "$5""#);
+    // What it was run with, one to a line, and then the source as it finds it: in UTF-8, its line ends untouched.
+    let asked = stand_in
+        .does("printf '%s\\n' \"$@\"\nexec cat doc.typ")
+        .compile(SOURCE)
+        .await;
+    let arguments = "compile\n--creation-timestamp\n1700000000\ndoc.typ\n-\n";
+    assert_eq!(asked, Ok(Ok(format!("{arguments}{SOURCE}").into_bytes())));
 
+    // The bytes are no text: a PDF is not.
+    let typst = stand_in.does(r"printf '%%PDF-STAND-IN\000\377'");
     assert_eq!(
         typst.compile(SOURCE).await,
         Ok(Ok(b"%PDF-STAND-IN\x00\xff".to_vec()))
     );
-
-    let argv = stand_in.kept("argv");
-    let [subcommand, option, timestamp, source, pdf] = argv.lines().collect::<Vec<_>>()[..] else {
-        panic!("the compiler was run with {argv:?}");
-    };
-    assert_eq!(
-        (subcommand, option, timestamp),
-        ("compile", "--creation-timestamp", "1700000000")
-    );
-    // The source and the PDF are side by side, in a directory made for this one compile.
-    let (source, pdf) = (Path::new(source), Path::new(pdf));
-    assert_eq!((name_of(source), name_of(pdf)), ("doc.typ", "doc.pdf"));
-    assert_eq!(source.parent(), pdf.parent());
-    let directory = source.parent().expect("the source is in a directory");
-    assert_eq!(directory.parent(), Some(std::env::temp_dir().as_path()));
-    assert!(name_of(directory).starts_with("typst-"));
-    // The compiler found the source as it was given, in UTF-8, its line ends untouched.
-    assert_eq!(stand_in.kept("source"), SOURCE);
 }
 
 #[tokio::test]
@@ -160,23 +125,6 @@ async fn a_source_the_compiler_refuses_answers_what_the_compiler_said() {
     assert_eq!(
         typst.compile("#let broken = [unclosed").await,
         refused(said)
-    );
-}
-
-#[tokio::test]
-async fn the_compiler_runs_where_the_source_is_and_so_names_it_by_its_file_s_name_alone() {
-    // It names a file by its path from where it is run. From anywhere else, what the model is handed to repair its source by
-    // would say where the Worker keeps it.
-    let stand_in = StandIn::new("where").await;
-    let typst =
-        stand_in.does("[ \"$(dirname \"$4\")\" -ef . ] && echo 'in its directory' >&2; exit 1");
-    assert_eq!(typst.compile(SOURCE).await, refused("in its directory\n"));
-    let typst = stand_in.does(
-        "[ \"$1\" = compile ] && exec touch \"$5\"\n[ \"$(dirname \"$4\")\" -ef . ] && echo 'in its directory' >&2; exit 1",
-    );
-    assert_eq!(
-        typst.compile_landing(SOURCE, &[]).await,
-        refused("in its directory\n")
     );
 }
 
@@ -209,9 +157,8 @@ async fn a_compiler_that_refuses_and_says_nothing_answers_the_status_it_exited_w
 #[tokio::test]
 async fn what_the_compiler_says_of_a_source_it_compiles_is_no_refusal() {
     let stand_in = StandIn::new("warned").await;
-    let typst = stand_in.does(
-        "echo 'warning: unknown font family: no such font' >&2\nprintf '%%PDF-WARNED' > \"$5\"",
-    );
+    let typst = stand_in
+        .does("echo 'warning: unknown font family: no such font' >&2\nprintf '%%PDF-WARNED'");
 
     assert_eq!(typst.compile(SOURCE).await, Ok(Ok(b"%PDF-WARNED".to_vec())));
 }
@@ -227,16 +174,9 @@ async fn the_compiler_is_told_nothing_of_the_worker_s_environment_and_every_fetc
             .any(|line| line.starts_with("CARGO_MANIFEST_DIR="))
     );
     let stand_in = StandIn::new("environment").await;
-    let typst = stand_in.does("env > \"$kept/env\"\nprintf '%%PDF-STAND-IN' > \"$5\"");
-
-    typst
-        .compile(SOURCE)
-        .await
-        .expect("the compiler runs")
-        .expect("the source compiles");
-
-    let told = stand_in.kept("env");
-    let told: BTreeSet<&str> = told
+    let told = stand_in.does("exec env").compile(SOURCE).await;
+    let told = String::from_utf8(told.expect("it runs").expect("it compiles")).expect("UTF-8");
+    let told: Vec<&str> = told
         .lines()
         // What a shell sets for itself is no part of what it was told.
         .filter(|line| {
@@ -245,7 +185,7 @@ async fn the_compiler_is_told_nothing_of_the_worker_s_environment_and_every_fetc
                 .any(|own| line.starts_with(own))
         })
         .collect();
-    assert_eq!(told, BTreeSet::from(["HTTPS_PROXY=http://127.0.0.1:0"]));
+    assert_eq!(told, ["HTTPS_PROXY=http://127.0.0.1:0"]);
 }
 
 /// What a source is told to be whose compile was ended.
@@ -260,85 +200,63 @@ async fn a_run_that_is_not_done_in_its_time_is_ended_and_its_source_is_as_one_re
     let compiled = stand_in.does("exec sleep 600").compile("#endless").await;
     assert_eq!(compiled, refused(ENDED));
     assert_eq!(began.elapsed().as_secs(), PDF_COMPILE_TIMEOUT.as_secs());
-    stand_in.left_nothing();
 
     // The asking where the marks landed is a run of its own. While a thread works the paused clock stands still, so this one
+    // The asking where the marks landed is a run of its own. While a thread works the paused clock stands still, so this one
     // holds it until the asking has begun: the compile before it is done in its time.
-    let asking = stand_in.directory.join("asking");
-    let begun = tokio::task::spawn_blocking(move || {
-        while !asking.exists() {
+    let begun = tokio::task::spawn_blocking(|| {
+        while !compiles().iter().any(|of| of.join("asking").exists()) {
             std::thread::sleep(Duration::from_millis(5));
         }
     });
     let landed = stand_in
-        .does("case \"$1\" in\ncompile) printf '%%PDF-MARKED' > \"$5\";;\neval) : > \"$kept/asking\"; exec sleep 600;;\nesac")
+        .does("case \"$1\" in\ncompile) printf '%%PDF-MARKED';;\neval) : > asking; exec sleep 600;;\nesac")
         .compile_landing("Tea is hot.", &[11])
         .await;
     assert_eq!(landed, refused(ENDED));
     begun.await.expect("the asking began");
-    stand_in.left_nothing();
 }
 
+/// Whatever a source has the compiler do, the Worker that runs it goes on,
+/// with the compiles it has beside that one.
 #[tokio::test]
-async fn nothing_is_left_of_a_compile_s_directory_however_it_ended() {
-    let stand_in = StandIn::new("nothing-left").await;
-    for (how, body) in [
-        ("compiled", "printf '%%PDF-STAND-IN' > \"$5\""),
-        ("refused", "echo 'error: refused' >&2\nexit 1"),
-    ] {
-        let answered = stand_in.does(body).compile(SOURCE).await;
-        assert_eq!(
-            answered.expect("the compiler runs").is_ok(),
-            how == "compiled"
-        );
-
-        // The compile was made, in a directory of its own, and that directory is gone.
-        let argv = stand_in.kept("argv");
-        let source = Path::new(argv.lines().nth(3).expect("the source is named"));
-        let directory = source.parent().expect("the source is in a directory");
-        assert_eq!(directory.parent(), Some(std::env::temp_dir().as_path()));
-        assert!(
-            !directory.exists(),
-            "{how}: {} is left",
-            directory.display()
-        );
-        stand_in.left_nothing();
-    }
-}
-
-#[tokio::test]
-async fn a_compile_nobody_waits_for_any_longer_is_ended_and_leaves_nothing() {
-    let stand_in = StandIn::new("dropped").await;
-    let typst = stand_in
-        .does("echo $$ > \"$kept/pid.part\"\nmv \"$kept/pid.part\" \"$kept/pid\"\nexec sleep 600");
-    let pid = stand_in.directory.join("pid");
-    let started = async {
-        while !pid.exists() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+async fn a_compile_that_ends_badly_ends_itself_alone() {
+    let stand_in = StandIn::new("ends-badly").await;
+    // One script, written before any run begins: each source is what it does.
+    let typst = stand_in.does("read -r line < doc.typ\neval \"$line\"");
+    // The others have their whole time, so that none ends for it on a slow machine.
+    let mut hurried = TypstCompiler::running(typst.program.path.clone());
+    hurried.program.limits.time = Duration::from_secs(2);
+    let itself = std::process::id();
+    let beside = typst.compile("exec sleep 1\n").await;
+    assert_eq!(
+        beside,
+        Err(CompilerFailed(
+            "`typst compile` exited well and printed no PDF".to_owned()
+        ))
+    );
+    let (beside, crashed, endless, hungry, loud) = tokio::join!(
+        typst.compile("read -r line < doc.typ; printf '%%PDF-BESIDE'; exec sleep 1\n"),
+        typst.compile("kill -SEGV $$\n"),
+        hurried.compile("while :; do :; done\n"),
+        typst.compile("x=0123456789abcdef; while :; do x=$x$x; done\n"),
+        typst.compile("x=0123456789abcdef; x=$x$x$x$x; x=$x$x$x$x; x=$x$x$x$x; x=$x$x$x$x; while :; do echo $x; done\n"),
+    );
+    assert_eq!(beside, Ok(Ok(b"%PDF-BESIDE".to_vec())));
+    assert_eq!(
+        crashed,
+        refused("typst exited with status -11 and said nothing")
+    );
+    assert_eq!(endless, refused(ENDED));
+    let Ok(Err(Refused(said))) = hungry else {
+        panic!("it answered {hungry:?}");
     };
-    tokio::select! {
-        answered = typst.compile(SOURCE) => panic!("the compiler answered {answered:?}"),
-        () = started => {}
-    }
-
-    stand_in.left_nothing();
-    let pid = stand_in.kept("pid");
-    let ended = async {
-        while Command::new("sh")
-            .args(["-c", "kill -0 \"$0\"", pid.trim()])
-            .stderr(Stdio::null())
-            .status()
-            .await
-            .expect("the shell is run")
-            .success()
-        {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(60), ended)
-        .await
-        .expect("the program is ended");
+    assert_ne!(said, ENDED);
+    assert_eq!(
+        failure(loud),
+        "`typst compile` printed more than 268435456 bytes"
+    );
+    assert_eq!(std::process::id(), itself);
 }
 
 #[tokio::test]
@@ -349,16 +267,14 @@ async fn a_machine_without_the_compiler_fails_loudly_and_blames_no_source() {
     // No source is at fault where nothing compiled it: the failure is the machine's, and is not answered as a refusal to repair.
     let why = failure(typst.compile(SOURCE).await);
     assert!(why.contains("`typst` program is not installed"), "{why}");
-    stand_in.left_nothing();
 }
 
 #[tokio::test]
-async fn a_compiler_that_exits_well_and_leaves_no_pdf_fails_loudly() {
+async fn a_compiler_that_exits_well_and_prints_no_pdf_fails_loudly() {
     let stand_in = StandIn::new("no-pdf").await;
 
     let why = failure(stand_in.does("exit 0").compile(SOURCE).await);
-    assert!(why.contains("doc.pdf"), "{why}");
-    stand_in.left_nothing();
+    assert!(why.contains("printed no PDF"), "{why}");
 }
 
 // ── a compile that says where each cited span landed ───────────────────
@@ -415,34 +331,31 @@ fn landed(landed: Vec<Option<Landed>>) -> Result<Result<LandedCompile, Refused>,
 async fn a_landing_compile_marks_the_ends_compiles_pinned_and_asks_the_same_source_where_each_mark_landed()
  {
     let stand_in = StandIn::new("landing").await;
-    let typst = stand_in.landing(r#"[{"citation":0,"page":1,"x":10.5,"y":20.25,"height":200}]"#);
+    // It prints the marked source as its PDF, and answers where it is asked as it is to be, of the same source.
+    let marked = format!("Tea is hot.{MARK_0}");
+    let typst = stand_in.does(&format!(
+        "IFS= read -r source < doc.typ\n\
+         case \"$*\" in\n\
+         'compile --creation-timestamp 1700000000 doc.typ -') printf '%s' \"$source\";;\n\
+         'eval query(<xynolog-citation>).map(it => it.value) --in doc.typ --format json --creation-timestamp 1700000000')\n\
+         [ \"$source\" = '{marked}' ] || exit 1\n\
+         printf '%s' '[{{\"citation\":0,\"page\":1,\"x\":10.5,\"y\":20.25,\"height\":200}}]';;\n\
+         *) echo \"asked $*\" >&2; exit 1;;\n\
+         esac"
+    ));
 
     // Typst measures from the top of the page and the PDF's text from the bottom: the point is turned over with the page's height.
     assert_eq!(
         typst.compile_landing("Tea is hot.", &[11]).await,
-        landed(vec![Some(Landed {
-            page: 1,
-            x: 10.5,
-            y: 179.75
-        })])
+        Ok(Ok(LandedCompile {
+            pdf: marked.into_bytes(),
+            landed: vec![Some(Landed {
+                page: 1,
+                x: 10.5,
+                y: 179.75
+            })],
+        }))
     );
-    assert_eq!(stand_in.kept("marked"), format!("Tea is hot.{MARK_0}"));
-    let asked = stand_in.kept("eval-argv");
-    let asked: Vec<&str> = asked.lines().collect();
-    assert_eq!(
-        asked[..3],
-        [
-            "eval",
-            "query(<xynolog-citation>).map(it => it.value)",
-            "--in"
-        ]
-    );
-    assert_eq!(name_of(Path::new(asked[3])), "doc.typ");
-    assert_eq!(
-        asked[4..],
-        ["--format", "json", "--creation-timestamp", "1700000000"]
-    );
-    stand_in.left_nothing();
 }
 
 #[tokio::test]
@@ -510,7 +423,6 @@ async fn an_answer_that_is_not_the_marks_points_fails_and_blames_no_source() {
                 .await,
         );
         assert!(why.contains("`typst eval` printed"), "{answered}: {why}");
-        stand_in.left_nothing();
     }
 }
 
@@ -530,7 +442,7 @@ async fn a_query_that_fails_answers_what_the_compiler_said() {
     let stand_in = StandIn::new("query-fails").await;
     let typst = stand_in.does(
         "case \"$1\" in\n\
-         compile) printf '%%PDF-MARKED' > \"$5\";;\n\
+         compile) printf '%%PDF-MARKED';;\n\
          eval) echo 'error: no such label' >&2; exit 1;;\n\
          esac",
     );

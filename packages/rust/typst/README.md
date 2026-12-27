@@ -1,7 +1,8 @@
 # xynolog-typst
 
 Typst source compiled to a PDF by the `typst` program, and where on its pages
-each cited claim ended.
+each cited claim ended. Each run of the program is held to a time, a memory and
+an output ([`xynolog-bounded-program`](../bounded-program/README.md)).
 
 **Not published.** It is a crate of this workspace, built into the
 [Worker](../../../worker/README.md) and its crate `xynolog-worker-jobs`.
@@ -15,7 +16,8 @@ Typst's and no network crate.
   compiler said of it. A compiler that can't be run is `CompilerFailed`.
 - **A source reaches nothing but itself:** no file outside a directory made for
   the one compile, nothing of the Worker's environment, and no package. It has
-  the SDK's `PDF_COMPILE_TIMEOUT` to compile in.
+  the SDK's `PDF_COMPILE_TIMEOUT` to compile in, and `LARGEST_MEMORY`. One that
+  uses more is refused, and one that has the compiler crash ends nothing else.
 - **One source is the same bytes every time:** the creation time is always
   `PINNED_CREATION_TIMESTAMP`.
 

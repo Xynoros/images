@@ -53,6 +53,8 @@ COPY packages/rust/archivist-staging/Cargo.toml packages/rust/archivist-staging/
 COPY packages/rust/archivist-staging/src packages/rust/archivist-staging/src
 COPY packages/rust/bolt/Cargo.toml packages/rust/bolt/
 COPY packages/rust/bolt/src packages/rust/bolt/src
+COPY packages/rust/bounded-program/Cargo.toml packages/rust/bounded-program/
+COPY packages/rust/bounded-program/src packages/rust/bounded-program/src
 COPY packages/rust/core/Cargo.toml packages/rust/core/
 COPY packages/rust/core/src packages/rust/core/src
 COPY packages/rust/dispatcher-handlers/Cargo.toml packages/rust/dispatcher-handlers/

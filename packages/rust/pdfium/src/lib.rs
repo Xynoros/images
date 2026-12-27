@@ -51,8 +51,8 @@
 //! PDFium this process is linked against was unpacked from, and the version
 //! of pdfium-render: see `stamp`.
 //!
-//! The calls into PDFium are this crate's only unsafe code, and the Smelter's:
-//! every one is in `calls`.
+//! The calls into PDFium are this crate's only unsafe code: every one is in
+//! `calls`.
 
 #![deny(unsafe_code)]
 

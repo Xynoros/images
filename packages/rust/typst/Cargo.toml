@@ -8,12 +8,11 @@ description = "The Worker's PDFs: the `typst` program, run to compile a source, 
 [dependencies]
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-tokio = { workspace = true, features = ["process", "fs", "rt", "time"] }
-uuid = { workspace = true, features = ["v4"] }
 xynolog.workspace = true
+xynolog-bounded-program.workspace = true
 
 [dev-dependencies]
 # The pinned creation time, as a PDF states it.
 jiff = { workspace = true, features = ["std"] }
-tokio = { workspace = true, features = ["rt", "macros", "sync", "test-util"] }
+tokio = { workspace = true, features = ["process", "rt", "macros", "sync", "time", "test-util"] }
 xynolog-protocol-data.workspace = true

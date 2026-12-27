@@ -1,7 +1,8 @@
 //! How the engine reads what the program prints, what it makes of a program
 //! that fails, and how it measures its stamp, held with a program of this
-//! file's own in the place of the one on the path: a shell script that prints
-//! what a test states.
+//! file's own in the place of the one that is installed: a shell script that
+//! prints what a test states. The limits of a run are one process's, so a
+//! script does with what the shell has.
 //!
 //! A script is written and then run. A process another test starts while one
 //! test's script is still open for writing would hold it open, and the
@@ -10,6 +11,7 @@
 
 use super::*;
 use std::os::unix::fs::PermissionsExt;
+use std::time::Duration;
 use tokio::sync::{Mutex, MutexGuard};
 
 static STANDING_IN: Mutex<()> = Mutex::const_new(());
@@ -38,7 +40,7 @@ impl StandIn {
     }
 
     /// A program named `tesseract` here that runs `script`, a shell script.
-    fn program(&self, script: &str) -> PathBuf {
+    fn installed(&self, script: &str) -> PathBuf {
         let program = self.directory.join(PROGRAM);
         std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).expect("the script is written");
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
@@ -50,7 +52,7 @@ impl StandIn {
     /// with it is how it reads images.
     fn engine(&self, script: &str) -> TesseractEngine {
         TesseractEngine {
-            program: self.program(script),
+            program: program(self.installed(script)),
             stamp: String::new(),
         }
     }
@@ -62,6 +64,9 @@ impl Drop for StandIn {
     }
 }
 
+/// What a script takes all it is given by.
+const TAKES_ALL: &str = "while read -r _; do :; done";
+
 /// A shell script that takes what it is given and prints `rows` as the
 /// program prints its table. `|` stands for a tab.
 fn printing(rows: &[&str]) -> String {
@@ -69,7 +74,7 @@ fn printing(rows: &[&str]) -> String {
         .iter()
         .map(|row| format!("{}\\n", row.replace('|', "\\t")))
         .collect();
-    format!("/bin/cat > /dev/null\nprintf '{table}'")
+    format!("{TAKES_ALL}\nprintf '{table}'")
 }
 
 /// An image of one white pixel, which no stand-in looks at.
@@ -94,7 +99,7 @@ async fn a_program_that_is_not_installed_fails_by_its_name() {
         "{why}"
     );
     let engine = TesseractEngine {
-        program: missing,
+        program: program(missing),
         stamp: String::new(),
     };
     let why = failure(engine.read(&[image()]).await);
@@ -109,7 +114,7 @@ async fn a_program_that_is_not_installed_fails_by_its_name() {
 #[tokio::test]
 async fn a_program_that_exits_with_a_failure_fails_with_what_it_said() {
     let stand_in = StandIn::new("exits").await;
-    let engine = stand_in.engine("/bin/cat > /dev/null\necho 'no such language' >&2\nexit 3");
+    let engine = stand_in.engine(&format!("{TAKES_ALL}\necho 'no such language' >&2\nexit 3"));
     let why = failure(engine.read(&[image()]).await);
     assert_eq!(
         why,
@@ -121,7 +126,7 @@ async fn a_program_that_exits_with_a_failure_fails_with_what_it_said() {
 async fn a_program_that_prints_what_is_no_table_fails_by_its_name() {
     let stand_in = StandIn::new("no-table").await;
     for (what, script) in [
-        ("no table", "/bin/cat > /dev/null\necho 'Hello world'".to_owned()),
+        ("no table", format!("{TAKES_ALL}\necho 'Hello world'")),
         (
             "a word with no line",
             printing(&[HEADER, "5|1|1|1|1|1|10|10|80|30|96.5|Hello"]),
@@ -140,11 +145,16 @@ async fn a_program_that_prints_what_is_no_table_fails_by_its_name() {
         ),
         (
             "a line twice",
-            printing(&[HEADER, "4|1|1|1|1|0|10|10|180|30|-1|", "4|1|1|1|1|0|10|10|180|30|-1|"]),
+            printing(&[
+                HEADER,
+                "4|1|1|1|1|0|10|10|180|30|-1|",
+                "4|1|1|1|1|0|10|10|180|30|-1|",
+            ]),
         ),
         (
             "a last row with no end",
-            "/bin/cat > /dev/null\nprintf 'level\\tpage_num\\tblock_num\\tpar_num\\tline_num\\tword_num\\tleft\\ttop\\twidth\\theight\\tconf\\ttext'".to_owned(),
+            TAKES_ALL.to_owned()
+                + "\nprintf 'level\\tpage_num\\tblock_num\\tpar_num\\tline_num\\tword_num\\tleft\\ttop\\twidth\\theight\\tconf\\ttext'",
         ),
     ] {
         let why = failure(stand_in.engine(&script).read(&[image()]).await);
@@ -213,7 +223,7 @@ async fn a_table_is_read_as_its_paragraphs_of_lines_of_words() {
 /// does, with English data of `data` in the test's directory.
 fn installed(stand_in: &StandIn, version: &str, listed: &str, data: &[u8]) -> PathBuf {
     std::fs::write(stand_in.directory.join("eng.traineddata"), data).expect("the data is written");
-    stand_in.program(&format!(
+    stand_in.installed(&format!(
         "case \"$1\" in\n--version) printf '{version}\\n leptonica-1.85.0\\n' ;;\n--list-langs) printf '{listed}\\neng\\n' ;;\nesac"
     ))
 }
@@ -275,4 +285,46 @@ async fn a_program_that_does_not_say_its_version_or_where_its_data_is_fails() {
         why.contains("/nowhere/eng.traineddata does not read"),
         "{why}"
     );
+}
+
+/// Whatever an image has the program do, the service that runs it goes on,
+/// with the images it is having read beside that one.
+#[tokio::test]
+async fn a_run_that_ends_badly_ends_itself_alone() {
+    let stand_in = StandIn::new("ends-badly").await;
+    // One script, written before any run begins: its first argument is what it does.
+    let tesseract = program(stand_in.installed("eval \"$1\""));
+    // The others have their whole time, so that none ends for it on a slow machine.
+    let mut hurried = tesseract.clone();
+    hurried.limits.time = Duration::from_secs(2);
+    let itself = std::process::id();
+    let does = async |what: &str| printed(&tesseract, &[what], b"an image".to_vec()).await;
+    let doubled = "x=0123456789abcdef; x=$x$x$x$x; x=$x$x$x$x; x=$x$x$x$x; x=$x$x$x$x";
+    let prints = format!("{doubled}; while :; do echo $x; done");
+    let (beside, crashed, endless, hungry, loud) = tokio::join!(
+        does("echo beside; exec sleep 1"),
+        does("kill -SEGV $$"),
+        printed(&hurried, &["while :; do :; done"], b"an image".to_vec()),
+        does("x=0123456789abcdef; while :; do x=$x$x; done"),
+        does(&prints),
+    );
+    assert_eq!(beside, Ok("beside\n".to_owned()));
+    let crashed = failure(crashed);
+    assert!(
+        crashed.starts_with("`tesseract kill -SEGV $$` exited with signal: 11"),
+        "{crashed}"
+    );
+    let endless = failure(endless);
+    assert!(
+        endless.ends_with("was not done in 120 seconds, and was ended"),
+        "{endless}"
+    );
+    let hungry = failure(hungry);
+    assert!(
+        hungry.contains("` exited with ") && !hungry.contains("signal: 9"),
+        "{hungry}"
+    );
+    let loud = failure(loud);
+    assert!(loud.ends_with("printed more than 33554432 bytes"), "{loud}");
+    assert_eq!(std::process::id(), itself);
 }

@@ -60,7 +60,7 @@ pub const LARGEST_PDF_BYTES: usize = 200 * 1024 * 1024;
 /// pixel, 144 MB at the bound, beside what its reader holds while it decodes.
 /// The images of one page are held, decoded, until the engine has read that
 /// page's, and no longer: a scan of hundreds of pages is never held whole.
-const LARGEST_IMAGE_PIXELS: u64 = 48_000_000;
+pub const LARGEST_IMAGE_PIXELS: u64 = 48_000_000;
 
 /// A word the engine was less sure of than this, of 100, is counted among
 /// those it was unsure of.

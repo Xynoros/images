@@ -56,7 +56,7 @@ fn count(stated: i64) -> u64 {
 /// What the Smelter's own reader and engine derive of a document.
 async fn derived(document: Vec<u8>) -> ExtractionOutcome {
     let reader = PdfiumReader::new().expect("the PDFium reader is made");
-    let engine = TesseractEngine::new()
+    let engine = TesseractEngine::running(PathBuf::from("/usr/bin/tesseract"))
         .await
         .expect("the Tesseract engine is made");
     let extractor = PdfExtractor::new(reader, engine);

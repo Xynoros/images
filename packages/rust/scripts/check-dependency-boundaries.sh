@@ -71,6 +71,10 @@
 #     normal dependencies does not see.
 #   - xynolog-typst, the Worker's PDFs, runs the `typst` program: it links no
 #     library of Typst's, no HTTP or NATS crate and no -drivers crate.
+#   - xynolog-bounded-program, one run of a program for one document, knows of
+#     no document and of no service: it links not the SDK, no crate that reads
+#     a PDF, no library that reads one or an image, and no HTTP or NATS crate.
+#     Of the workspace, xynolog-tesseract and xynolog-typst alone link it.
 #   - xynolog-inference, what a service asks of a model, links no HTTP
 #     crate, no NATS crate and no -drivers crate: it reaches the bus through
 #     the SDK, and no provider at all. Its drivers,
@@ -175,6 +179,7 @@ linkers_are xynolog-inference-drivers 'xynolog-librarian xynolog-worker'
 linkers_are xynolog-graph-drivers 'xynolog-librarian xynolog-weaver'
 linkers_are xynolog-bolt 'xynolog-graph-drivers'
 linkers_are xynolog-supervisor ''
+linkers_are xynolog-bounded-program 'xynolog-tesseract xynolog-typst'
 refuse xynolog-service 'xynolog-[a-z-]+-drivers|async-nats|qdrant-client|pdfium-render'
 refuse xynolog-vectors 'reqwest|hyper|axum|h2|xynolog-http-[a-z]+|async-nats|xynolog-vectors-drivers'
 reached="$(linked xynolog-vectors-drivers 'reqwest')"
@@ -193,6 +198,7 @@ refuse xynolog-weaver-follow 'xynolog-[a-z-]+-drivers|xynolog-bolt|neo4rs|neo4j[
 refuse xynolog-librarian-answers 'xynolog-[a-z-]+-drivers|xynolog-bolt|neo4rs|neo4j[a-z0-9_-]*|gremlin[a-z0-9_-]*|async-nats|qdrant-client'
 refuse xynolog-worker-jobs 'xynolog-[a-z-]+-drivers|reqwest|hyper|axum|h2|xynolog-http-[a-z]+|async-nats|opentelemetry-otlp'
 refuse xynolog-typst 'typst[a-z0-9_-]*|reqwest|hyper|axum|h2|xynolog-http-[a-z]+|async-nats|xynolog-[a-z-]+-drivers'
+refuse xynolog-bounded-program 'xynolog|xynolog-pdf[a-z-]+|pdfium[a-z0-9_-]*|tesseract[a-z0-9_-]*|typst[a-z0-9_-]*|leptess|leptonica[a-z0-9_-]*|libloading|reqwest|hyper|axum|h2|async-nats'
 
 refuse xynolog-inference 'reqwest|hyper|axum|h2|xynolog-http-[a-z]+|async-nats|xynolog-[a-z-]+-drivers'
 reached="$(linked xynolog-inference-drivers 'reqwest')"
