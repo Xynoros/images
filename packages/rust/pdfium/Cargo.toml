@@ -21,6 +21,9 @@ xynolog-pdf-text.workspace = true
 xynolog-pdfium-reader.workspace = true
 
 [dev-dependencies]
+miniz_oxide.workspace = true
+tikv-jemallocator.workspace = true
+xynolog-smelter-follow.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "sync", "time"] }

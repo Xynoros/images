@@ -3635,14 +3635,17 @@ name = "xynolog-pdfium"
 version = "0.0.0"
 dependencies = [
  "libc",
+ "miniz_oxide",
  "pdfium-render",
  "serde_json",
  "sha2",
+ "tikv-jemallocator",
  "tokio",
  "xynolog",
  "xynolog-pdf-text",
  "xynolog-pdfium-reader",
  "xynolog-protocol-data",
+ "xynolog-smelter-follow",
  "xynolog-tesseract",
 ]
 

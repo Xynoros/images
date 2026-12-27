@@ -52,7 +52,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT"
 
-PARTS=(workspace drivers alpine)
+PARTS=(long_scan)
 if [[ "$*" == --list ]]; then
   printf '%s\n' "${PARTS[@]}"
   exit
@@ -164,6 +164,44 @@ alpine() {
       cargo test $picked --locked --no-fail-fast || status=1
       sh /tmp/images/packages/rust/pdfium/check-pdfium-api.sh || status=1
       exit "$status"' sh "${alpine_only[@]}"
+}
+
+# Not for merging: a long scan and long texts, timed and measured where the Smelter's drivers are tested.
+long_scan() {
+  local made image scan="$cache/long-scan"
+  mkdir -p "$scan"
+  made="$(ci_image built rust-checks)" || return
+  "$RT" run --rm --memory 12g --volume "$ROOT:/source:ro" --volume "$scan:/scan" "$made" \
+    bash /source/scripts/long-scan/make.sh /source/protocol /scan || return
+  image="$(ci_image built rust-checks-alpine)" || return
+  "$RT" run --rm --memory 6g \
+    --volume "$ROOT:/source:ro" \
+    --volume "$scan:/scan:ro" \
+    --volume "$cargo_local:/sdk/cargo-local:ro" \
+    --volume "$cache/registry:/usr/local/cargo/registry" \
+    --volume "$cache/target-alpine:/target" \
+    --volume "$cache/pdfium:/pdfium" \
+    --env CARGO_TARGET_DIR=/target \
+    --env CARGO_INCREMENTAL=0 \
+    "$image" \
+    sh -euc '
+      mkdir /tmp/images
+      tar -C /source --exclude=.git --exclude=target --exclude=.claude --exclude=.local --exclude=node_modules -cf - . \
+        | tar -C /tmp/images -xf -
+      cp /sdk/cargo-local/config.toml /usr/local/cargo/config.toml
+      sh /tmp/images/packages/rust/pdfium/fetch.sh /pdfium /opt/pdfium
+      ln -s /opt/pdfium/lib/libpdfium.so /usr/lib/libpdfium.so
+      export RUSTFLAGS="-C target-feature=-crt-static" PDFIUM_DYNAMIC_LIB_PATH=/opt/pdfium/lib
+      cd /tmp/images/packages/rust
+      cargo build --release -p xynolog-pdfium --bin xynolog-pdfium --example long_scan --locked
+      cp /target/release/xynolog-pdfium /usr/local/bin/xynolog-pdfium
+      printf "#!/bin/sh\nexport OMP_THREAD_LIMIT=1\nexec /usr/bin/tesseract \"\$@\"\n" > /tmp/tesseract-one
+      chmod +x /tmp/tesseract-one
+      echo "RESULT processors: $(nproc), $(grep -m1 "model name" /proc/cpuinfo)"
+      time=/target/release/examples/long_scan
+      for text in /scan/words-*.pdf; do "$time" words "$text"; done
+      "$time" pages /scan/pages.pdf /scan/names
+      "$time" whole /scan/whole.pdf'
 }
 
 failed=()
