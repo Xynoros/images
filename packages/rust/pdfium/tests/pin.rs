@@ -1,5 +1,5 @@
 //! The PDFium the program is linked against is the build this crate's
-//! pdfium.json pins, and the reader's stamp names it, and the pdfium-render
+//! pdfium.json pins, and the reader's version names it, and the pdfium-render
 //! the workspace's Cargo.lock locks.
 
 use std::path::{Path, PathBuf};
@@ -35,29 +35,25 @@ fn locked(package: &str) -> String {
 }
 
 #[tokio::test]
-async fn the_stamp_is_the_pinned_pdfium_s_version_and_the_locked_pdfium_render_s() {
+async fn its_version_is_the_pinned_pdfium_s_and_the_locked_pdfium_render_s() {
     let reader = PdfiumReader::running(
         PathBuf::from(env!("CARGO_BIN_EXE_xynolog-pdfium")),
         Arc::new(Semaphore::new(1)),
-    )
-    .await
-    .expect("the PDFium reader is made");
-    let stamp = reader.stamp();
-    let (pdfium, binding) = stamp
+    );
+    let program = reader.installed().await.expect("the program answers");
+    assert_eq!(program.name, "pdfium");
+    let (pdfium, binding) = program
+        .version
         .split_once('+')
-        .unwrap_or_else(|| panic!("the stamp {stamp:?} names no binding"));
-    let version: Vec<&str> = pdfium
-        .strip_prefix("pdfium-")
-        .unwrap_or_else(|| panic!("the stamp {stamp:?} does not begin with pdfium-"))
-        .split('.')
-        .collect();
+        .unwrap_or_else(|| panic!("{program:?} names no binding"));
+    let version: Vec<&str> = pdfium.split('.').collect();
     let [_, _, build, _] = version.as_slice() else {
-        panic!("the stamp {stamp:?} names no MAJOR.MINOR.BUILD.PATCH");
+        panic!("{program:?} names no MAJOR.MINOR.BUILD.PATCH");
     };
-    assert_eq!(*build, pinned_build().to_string(), "the stamp {stamp:?}");
+    assert_eq!(*build, pinned_build().to_string(), "{program:?}");
     assert_eq!(
         binding,
         format!("pdfium-render-{}", locked("pdfium-render")),
-        "the stamp {stamp:?}"
+        "{program:?}"
     );
 }

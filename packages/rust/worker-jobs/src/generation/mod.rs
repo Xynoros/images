@@ -11,12 +11,17 @@
 //! A cancellation stops a job before it uploads: once its model has answered,
 //! and once a compile has ended. It ends neither of the two, and nothing is
 //! reported after it. Once the resource is uploaded, the job runs to its end.
+//!
+//! A PDF's text is not its bytes. The job gives it one (`text`) whether or not
+//! it cites, once the resource is there and linked. The resource is whole
+//! without it, and nothing about it fails the job.
 
 mod cited;
 pub(crate) mod document;
 pub(crate) mod pdf;
 pub mod prompt;
 
+use bytes::Bytes;
 use xynolog::annotations::annotation_of_resource;
 use xynolog::claims::HeldYieldJob;
 use xynolog::errors::XynologError;
@@ -25,11 +30,12 @@ use xynolog::prelude::YieldNamespace;
 use xynolog::service_texts::worker_messages_errors_unsupported_output;
 use xynolog::types::{
     Annotation, AnnotationBodies, AnnotationBody, AnnotationSelector, BodyPurpose,
-    JobProgressCompleteGenerated, JobProgressCreatingResource, JobProgressGeneratingResource,
-    JobProgressMessage, Motivation, PutBinaryRequest, ResourceId, SpecificResource,
-    SupportedMediaType, YieldJobDone, YieldJobResult, byte_source_of,
+    GenerationJobParams, JobProgressCompleteGenerated, JobProgressCreatingResource,
+    JobProgressGeneratingResource, JobProgressMessage, Motivation, PutBinaryRequest, ResourceId,
+    SpecificResource, SupportedMediaType, YieldJobDone, YieldJobResult, byte_source_of,
 };
 use xynolog_inference::client::InferenceClient;
+use xynolog_pdf_text::extraction::{LARGEST_PDF_BYTES, ReadsPdfs};
 use xynolog_typst::TypstCompiler;
 
 pub(crate) use cited::PdfCitation;
@@ -43,14 +49,9 @@ use crate::said;
 use crate::work::{AtWork, Ended};
 use prompt::Repair;
 
-/// What a generation may weigh, in bytes, whatever made it so heavy: 200 MiB.
-///
-/// It is the largest PDF the Smelter reads, so a PDF within it is one whose
-/// text can be had.
-const MAX_OUTPUT_BYTES: usize = 200 * 1024 * 1024;
-
-/// Does `job`, and answers how its work ended: with the resource it made, or
-/// stopped by a cancellation. `compiler` makes the PDF of a job for one.
+/// Does `job`, whose params are `params`, and answers how its work ended:
+/// with the resource it made, or stopped by a cancellation. `compiler` makes
+/// the PDF of a job for one, and `readers` read its text.
 ///
 /// Every report made has been taken by the time this answers.
 ///
@@ -60,9 +61,10 @@ const MAX_OUTPUT_BYTES: usize = 200 * 1024 * 1024;
 pub async fn generate<Model: InferenceClient>(
     at: &AtWork<'_, Model>,
     job: &HeldYieldJob,
+    params: &GenerationJobParams,
     compiler: &TypstCompiler,
+    readers: &dyn ReadsPdfs,
 ) -> Result<Ended<YieldJobResult>, WorkError> {
-    let params = job.description();
     let written_as = params
         .output_media_type
         .unwrap_or(SupportedMediaType::TextMarkdown);
@@ -77,7 +79,9 @@ pub async fn generate<Model: InferenceClient>(
     let generating = Generating {
         at,
         job,
+        params,
         compiler,
+        readers,
         written_as,
         format,
         citable: (params.cite == Some(true)).then(|| collect_citable_ids(Some(&params.context))),
@@ -90,7 +94,9 @@ pub async fn generate<Model: InferenceClient>(
 struct Generating<'a, Model> {
     at: &'a AtWork<'a, Model>,
     job: &'a HeldYieldJob,
+    params: &'a GenerationJobParams,
     compiler: &'a TypstCompiler,
+    readers: &'a dyn ReadsPdfs,
     /// The format the job writes, and its row of the registry.
     written_as: SupportedMediaType,
     format: &'static MediaTypeCapabilities,
@@ -111,7 +117,7 @@ struct Document {
 
 /// What is uploaded, with what it cites.
 struct Made {
-    bytes: Vec<u8>,
+    bytes: Bytes,
     cites: Cites,
     /// As its [`Document`] has it, however few of them `cites` still holds.
     citations_written: usize,
@@ -142,18 +148,18 @@ impl<Model: InferenceClient> Generating<'_, Model> {
         let Some(made) = made else {
             return Ok(Ended::Cancelled(Vec::new()));
         };
-        let new = self.uploaded(made.bytes).await?;
+        let new = self.uploaded(made.bytes.clone()).await?;
         if self.job.annotation_id().is_none() {
             self.link(&new).await?;
         }
         // The citations are on the new resource, and are one batch.
-        let citations = self.cited(&made.cites, &new).await?;
+        let citations = self.cited(made.cites, made.bytes, &new).await?;
         let committed = citations.len();
         self.commit(&new, citations).await?;
         Ok(Ended::Completed(YieldJobResult::YieldJobDone(
             YieldJobDone {
                 resource_id: new,
-                resource_name: self.job.description().title.clone(),
+                resource_name: self.params.title.clone(),
                 truncated: made.truncated,
                 citations: committed as u64,
                 citations_dropped: (made.citations_written - committed) as u64,
@@ -175,8 +181,8 @@ impl<Model: InferenceClient> Generating<'_, Model> {
     }
 
     /// Says the document is made, and whether it is whole: the last a job
-    /// says, and what it says again while it waits for a PDF's text or for
-    /// the record.
+    /// says, and what it says again while a PDF's text is made and while it
+    /// waits for the record.
     fn say_complete(&self, truncated: bool) {
         let complete = JobProgressCompleteGenerated::new(truncated);
         self.say(
@@ -193,8 +199,7 @@ impl<Model: InferenceClient> Generating<'_, Model> {
     /// The document the model writes, or none where a cancellation had
     /// arrived by the time it answered.
     async fn document(&self, repair: Option<&Repair>) -> Result<Option<Document>, WorkError> {
-        let params = self.job.description();
-        let written = document::written(self.at, params, self.written_as, repair).await?;
+        let written = document::written(self.at, self.params, self.written_as, repair).await?;
         if self.cancelled() {
             return Ok(None);
         }
@@ -228,7 +233,7 @@ impl<Model: InferenceClient> Generating<'_, Model> {
         within_budget(document.text.len())?;
         self.say_complete(document.truncated);
         Ok(Some(Made {
-            bytes: document.text.clone().into_bytes(),
+            bytes: document.text.clone().into(),
             cites: Cites::InText {
                 text: document.text,
                 citations: document.citations,
@@ -240,8 +245,8 @@ impl<Model: InferenceClient> Generating<'_, Model> {
 
     /// The id of the resource that `bytes` become. They never travel on the
     /// bus: they are uploaded, and the upload's answer is the id.
-    async fn uploaded(&self, bytes: Vec<u8>) -> Result<ResourceId, WorkError> {
-        let (job, params) = (self.job, self.job.description());
+    async fn uploaded(&self, bytes: Bytes) -> Result<ResourceId, WorkError> {
+        let (job, params) = (self.job, self.params);
         let record = job.record();
         // Where it is stored is the job's to say, and is used as given. A location whose extension is not the format's is
         // written all the same: whoever asked for the job chose both.
@@ -298,7 +303,7 @@ impl<Model: InferenceClient> Generating<'_, Model> {
     ) -> Result<(), WorkError> {
         let instrument = Some(self.at.instrument.to_vec());
         let commit = self.job.commit(resource, annotations, instrument);
-        Ok(self.reports.while_committing(commit).await?)
+        Ok(self.reports.while_awaiting(commit).await?)
     }
 }
 
@@ -312,9 +317,11 @@ fn linking_to(resource: &ResourceId, passage: Option<AnnotationSelector>) -> Ann
     }))
 }
 
-/// Refuses what weighs more than a generation may.
+/// Refuses what weighs more than a generation may, whatever made it so heavy.
+/// It is the most that is read of a PDF, so a PDF within it is one whose text
+/// can be had.
 fn within_budget(bytes: usize) -> Result<(), GenerationFailed> {
-    if bytes > MAX_OUTPUT_BYTES {
+    if bytes > LARGEST_PDF_BYTES {
         return Err(GenerationFailed::OverBudget { bytes });
     }
     Ok(())

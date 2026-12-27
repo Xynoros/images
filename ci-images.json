@@ -24,6 +24,11 @@
       "inputs": ["shared/runtime/alpine-packages.date"],
       "images": {"ALPINE_IMAGE": "alpine"}
     },
+    "runtime-worker": {
+      "dockerfile": "worker/runtime.Dockerfile",
+      "inputs": ["shared/runtime/alpine-packages.date"],
+      "images": {"ALPINE_IMAGE": "alpine"}
+    },
     "rust-builder": {
       "dockerfile": "packages/rust/builder.Dockerfile",
       "inputs": [],

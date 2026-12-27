@@ -4,7 +4,7 @@ workspace = "../packages/rust"
 edition = "2024"
 publish = false
 license = "Apache-2.0"
-description = "The Xynolog Worker: it claims the annotation and generation jobs of the knowledge bases its document names and does each with a model, as protocol/contract/WORKER-SERVICE.md states it. The binary: it reads its configuration, makes its models' clients, works at each knowledge base apart from the others, and serves its health."
+description = "The Xynolog Worker: it claims the jobs of the knowledge bases its document names, to annotate a resource, to write one and to give one its text, and does each with a model or with the programs that read files, as protocol/contract/WORKER-SERVICE.md states it. The binary: it reads its configuration, makes its models' clients, works at each knowledge base apart from the others, and serves its health."
 
 [[bin]]
 name = "xynolog-worker"
@@ -16,6 +16,7 @@ futures.workspace = true
 opentelemetry = { workspace = true, features = ["metrics", "trace"] }
 reqwest = { workspace = true, features = ["rustls-no-provider"] }
 rustls = { workspace = true, features = ["ring", "std"] }
+serde.workspace = true
 serde_json.workspace = true
 tikv-jemallocator.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
@@ -29,7 +30,11 @@ xynolog-inference.workspace = true
 xynolog-inference-drivers = { workspace = true, features = ["anthropic", "google", "ollama", "openai", "together"] }
 xynolog-logging.workspace = true
 xynolog-observability.workspace = true
+# A file read for its text: what each program is asked, and what is made of its answers.
+xynolog-pdf-text.workspace = true
+xynolog-pdfium-reader.workspace = true
 xynolog-service.workspace = true
+xynolog-tesseract.workspace = true
 xynolog-typst.workspace = true
 xynolog-worker-jobs.workspace = true
 

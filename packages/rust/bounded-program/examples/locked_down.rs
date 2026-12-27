@@ -40,9 +40,9 @@ mod linux {
     /// check of its health is made each second meanwhile.
     const LOOKS_FOR: Duration = Duration::from_secs(10);
 
-    /// The processes of a Smelter's container that hold its keys, by name: they
+    /// The processes of a Worker's container that hold its keys, by name: they
     /// are looked for until each was looked at.
-    const HOLD_THE_KEYS: [&str; 5] = ["tini", "supervise", "xynolog-smelter", "sh", "wget"];
+    const HOLD_THE_KEYS: [&str; 5] = ["tini", "supervise", "xynolog-worker", "sh", "wget"];
 
     /// The user every service's image runs as.
     const USER: c_long = 1001;
@@ -351,10 +351,11 @@ mod linux {
 
     /// What `program` says, asked `arguments`, a line for each.
     fn says(program: &Program, arguments: &[&str]) -> BTreeSet<String> {
-        let answered = block_on(program.answer(Asked {
+        let asked = Asked {
             arguments,
             ..Asked::default()
-        }));
+        };
+        let answered = block_on(async { program.turn().await.answer(asked).await });
         let answered = answered.unwrap_or_else(|why| panic!("{}", program.told(arguments, &why)));
         let answered = String::from_utf8(answered).expect("it prints text");
         answered.lines().map(str::to_owned).collect()
@@ -514,10 +515,11 @@ mod linux {
         let told = told();
         let mut short = program(itself, true);
         short.limits.time = Duration::from_secs(2);
-        let ended = block_on(short.answer(Asked {
+        let asked = Asked {
             arguments: &["waits", told.to_str().expect("a path is text")],
             ..Asked::default()
-        }));
+        };
+        let ended = block_on(async { short.turn().await.answer(asked).await });
         assert!(matches!(ended, Err(Unanswered::OutOfTime)), "{ended:?}");
         ends(&number(&told));
     }

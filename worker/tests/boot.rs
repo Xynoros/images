@@ -27,7 +27,8 @@ use xynolog::service_texts::{
     worker_messages_boot_cannot_listen, worker_messages_boot_catalogue_refused,
     worker_messages_boot_domain_twice, worker_messages_boot_key_not_rsa,
     worker_messages_boot_key_unreadable, worker_messages_boot_key_unset,
-    worker_messages_boot_none_admits, worker_messages_factory_catalogue_lacks_model,
+    worker_messages_boot_none_admits, worker_messages_boot_reader_unready,
+    worker_messages_boot_text_by_a_model, worker_messages_factory_catalogue_lacks_model,
 };
 use xynolog::types::{CommandErrorCode, Fault, FrameRefusalReason};
 use xynolog_service::knowledge_base::confirming_channels;
@@ -109,7 +110,7 @@ fn gemma() -> Value {
 fn claude(variable: &str) -> Value {
     json!({
         "engine": { "provider": "anthropic", "model": "claude-test" },
-        "jobs": [{ "jobType": "yield" }],
+        "jobs": [{ "jobType": "yield", "params": { "yields": "resource" } }],
         "baseUrl": "http://127.0.0.1:1",
         "apiKeyEnv": variable,
     })
@@ -310,6 +311,13 @@ async fn the_document_is_settled_before_the_key_and_the_key_before_each_engine_s
         said(&worker_messages_boot_domain_twice("2", "0"))
     );
 
+    let mut a_text = document.clone();
+    a_text["knowledgeBases"][0]["engines"][1]["jobs"] = json!([{ "jobType": "yield", "params": { "yields": "anchored-text", "mediaType": "application/pdf" } }]);
+    assert_eq!(
+        refusing.refused(&a_text, &[]).await,
+        said(&worker_messages_boot_text_by_a_model("0", "1", "0"))
+    );
+
     // A secret, or a client id, is no key, and neither is a variable that holds nothing.
     let unset = said(&worker_messages_boot_key_unset());
     for environment in [
@@ -379,6 +387,19 @@ async fn an_engine_whose_model_the_catalogue_does_not_list_is_refused_by_the_cat
             &worker_messages_factory_catalogue_lacks_model(generated_at, "a-model", "google")
         ))
     );
+}
+
+/// The program that opens a PDF is at its place in the image alone, so it is
+/// not there where these tests are run.
+#[tokio::test]
+async fn an_engine_that_reads_files_is_refused_where_a_program_it_reads_with_is_not_there() {
+    let refusing = Refusing::new("no-reader");
+    let mut document = refusing.document();
+    document["knowledgeBases"][0]["engines"] = json!([gemma(), { "reads": ["application/pdf"] }]);
+    let refusal = refusing.refused(&document, &[(KEY, &PEM)]).await;
+    let names = said(&worker_messages_boot_reader_unready("0", "1", "pdfium", ""));
+    let (before, _) = names.split_once("pdfium").expect("its name is said");
+    assert!(refusal.starts_with(&format!("{before}pdfium")), "{refusal}");
 }
 
 #[tokio::test]

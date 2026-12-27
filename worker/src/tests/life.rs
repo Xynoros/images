@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 use xynolog::identity::kb_did;
 use xynolog::timing::{ClientTiming, TransportTiming};
 use xynolog::types::WorkerKnowledgeBaseConfig;
+use xynolog_pdf_text::scripted::ScriptedTexts;
 use xynolog_service::knowledge_base::confirming_channels;
 use xynolog_service::testing::stand_in::{self, StoodIn, Store};
 
@@ -35,7 +36,7 @@ fn entry(there: &StoodIn) -> Entry {
     Entry {
         stated,
         kb: kb_did(DOMAIN).expect("a knowledge base's DID"),
-        models: vec![],
+        engines: vec![],
     }
 }
 
@@ -58,6 +59,7 @@ async fn a_knowledge_base_that_never_says_which_it_is_is_trouble_and_no_refusal(
             ..ClientTiming::default()
         },
         compiler: Arc::new(no_compiler()),
+        readers: Arc::new(ScriptedTexts::default()),
     };
     let knowledge_base = KnowledgeBase::new(DOMAIN.to_owned(), watch::Sender::new(false));
 

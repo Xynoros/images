@@ -1,10 +1,10 @@
-//! What reads the characters in an image, as the Smelter asks it: the words
+//! What reads the characters in an image, as this crate asks it: the words
 //! it found, and where in the image each is.
 //!
 //! An engine hands over what it read as paragraphs of lines of words, each
 //! word with its rectangle and how sure the engine was of it, and each line
 //! with its rectangle. The text of a page, where a word is on the page and
-//! which words count are the Smelter's own.
+//! which words count are this crate's own.
 //!
 //! Rectangles are in the image's own pixels, measured from its top left
 //! corner, with y downward.
@@ -13,8 +13,8 @@
 //! network: its language data is installed with it.
 
 use crate::pdf_reader::Pixels;
-use std::fmt;
-use std::future::Future;
+use crate::program::{DocumentTime, Installed, ProgramFailed};
+use std::time::Duration;
 
 /// A rectangle of an image, from its left and top edges to its right and
 /// bottom ones.
@@ -56,29 +56,24 @@ pub struct OcrRead {
     pub paragraphs: Vec<OcrParagraph>,
 }
 
-/// The engine failed, and said this.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OcrFailed(pub String);
-
-impl fmt::Display for OcrFailed {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for OcrFailed {}
-
 /// What reads images. Every engine has these members and no others.
 pub trait OcrEngine: Send + Sync {
-    /// The engine's name and version, and its language data's, as the
-    /// anchored-text store's stamp states them.
-    ///
-    /// Read from what is installed when the engine is made, and never written
-    /// by hand: another engine, or other language data, reads other text out
-    /// of the same pixels.
-    fn stamp(&self) -> &str;
+    /// What its program is called.
+    fn name(&self) -> &'static str;
 
-    /// What is read of one image. Decoded, an image can be 144 MB, so an
-    /// engine is never handed two at once.
-    fn read(&self, image: Pixels) -> impl Future<Output = Result<OcrRead, OcrFailed>> + Send;
+    /// Its program, as it says it is, asked the first time this is. The
+    /// version is its language data's too: other data reads other text out of
+    /// the same pixels.
+    fn installed(&self) -> impl Future<Output = Result<Installed, ProgramFailed>> + Send;
+
+    /// The most time one run of it takes.
+    fn longest_run(&self) -> Duration;
+
+    /// What is read of one image, in the document's `time`. Decoded, an image
+    /// can be 144 MB, so an engine is never handed two at once.
+    fn read(
+        &self,
+        image: Pixels,
+        time: &DocumentTime,
+    ) -> impl Future<Output = Result<OcrRead, ProgramFailed>> + Send;
 }

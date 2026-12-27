@@ -5,13 +5,14 @@ no PDFium: it runs the [`xynolog-pdfium`](../pdfium/README.md) program, once
 for each question about a document.
 
 **Not published.** It is a crate of this workspace, built into the
-[Smelter](../../../smelter/README.md). `scripts/check-dependency-boundaries.sh`
+[Worker](../../../worker/README.md). `scripts/check-dependency-boundaries.sh`
 holds that it links no PDFium crate and no network crate.
 
 - **A document that ends the program** ends one question. The reader says that
   it failed, which is not that the document is unreadable: a program also ends
   for want of memory or time. So a document is never declined for it.
-- **A run is held to** 1.5 GB of memory and 120 seconds for a page, by
+- **A run is held to** 1.5 GB of memory and Protocol's `readerTimeoutMs` for a
+  page, by
   [`xynolog-bounded-program`](../bounded-program/README.md), which also has it
   locked down: a document that takes the program over gets at none of the
   service's keys and at no network.

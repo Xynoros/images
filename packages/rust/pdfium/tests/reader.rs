@@ -14,14 +14,16 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use xynolog_pdf_text::extraction::LARGEST_IMAGE_PIXELS;
 use xynolog_pdf_text::pdf_reader::{
     FormField, Matrix, PdfDocument, PdfReader, Pixels, PlacedImage, Run, Unopened, Unread,
 };
+use xynolog_pdf_text::program::DocumentTime;
 use xynolog_pdfium_reader::{PdfiumDocument, PdfiumReader};
-use xynolog_protocol_data::{SmelterExtractionCases, smelter_extraction_cases};
+use xynolog_protocol_data::{WorkerExtractionCases, worker_extraction_cases};
 
 /// The words drawn on each page of a fixture, in the order they are read. A
 /// value of a form's field is not drawn.
@@ -127,8 +129,8 @@ fn protocol() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../protocol")
 }
 
-fn table() -> SmelterExtractionCases {
-    smelter_extraction_cases(&protocol()).expect("the extraction table is read as its type")
+fn table() -> WorkerExtractionCases {
+    worker_extraction_cases(&protocol()).expect("the extraction table is read as its type")
 }
 
 fn fixtures() -> PathBuf {
@@ -140,17 +142,20 @@ fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(&path).unwrap_or_else(|error| panic!("{} reads: {error}", path.display()))
 }
 
-async fn reader() -> PdfiumReader {
+fn reader() -> PdfiumReader {
     PdfiumReader::running(
         PathBuf::from(env!("CARGO_BIN_EXE_xynolog-pdfium")),
         Arc::new(Semaphore::new(1)),
     )
-    .await
-    .expect("the PDFium reader is made")
+}
+
+async fn open(content: Vec<u8>) -> Result<PdfiumDocument, Unopened> {
+    let time = Arc::new(DocumentTime::of(Duration::from_secs(600)));
+    reader().open(content.into(), time).await
 }
 
 async fn opened(content: Vec<u8>) -> PdfiumDocument {
-    match reader().await.open(content).await {
+    match open(content).await {
         Ok(document) => document,
         Err(unopened) => panic!("the document did not open: {unopened:?}"),
     }
@@ -506,7 +511,7 @@ async fn the_largest_image_is_decoded_in_the_memory_a_run_may_use() {
 #[tokio::test]
 async fn a_document_that_asks_for_a_password_is_encrypted() {
     let encrypted = fixture(&table().held_beside.encrypted);
-    let asked = reader().await.open(encrypted).await;
+    let asked = open(encrypted).await;
     assert!(
         matches!(asked, Err(Unopened::Encrypted(_))),
         "{:?}",
@@ -516,7 +521,7 @@ async fn a_document_that_asks_for_a_password_is_encrypted() {
 
 #[tokio::test]
 async fn bytes_that_are_no_pdf_are_unreadable() {
-    let asked = reader().await.open(b"not a pdf at all".to_vec()).await;
+    let asked = open(b"not a pdf at all".to_vec()).await;
     assert!(
         matches!(asked, Err(Unopened::Unreadable(_))),
         "{:?}",

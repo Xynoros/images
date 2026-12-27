@@ -4,7 +4,7 @@
 mod asking;
 mod cancelling;
 mod compiler;
-mod made;
+pub mod made;
 mod passages;
 mod pdf;
 mod pdf_citations;

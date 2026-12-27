@@ -4,15 +4,16 @@
 //! and the answer is all it prints, written as [`Carried`](crate::carried::Carried).
 
 use std::time::Duration;
-use xynolog_pdf_text::PAGE_READ_TIMEOUT;
+use xynolog::timing::READER_TIMEOUT;
 use xynolog_pdf_text::extraction::LARGEST_IMAGE_PIXELS;
 use xynolog_pdf_text::pdf_reader::{PdfEncrypted, PdfUnreadable, Unopened};
 
 /// One question. A page is counted from 1, and an image of a page from 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Question {
-    /// Which PDFium the program has: a `String`. It is asked with no document.
-    Stamp,
+    /// The version of the PDFium the program has: a `String`. It is asked with
+    /// no document.
+    Version,
     /// The words of the page `from`, and of the pages after it as far as the
     /// program reads on: `Result<Pages<Run>, Refused>`.
     Words { from: u64 },
@@ -42,6 +43,14 @@ pub const READS_ON_UNTIL: usize = 100_000;
 /// pixels: a page's words and those of the pages before it, which are fewer
 /// than [`READS_ON_UNTIL`].
 const LARGEST_WORDS: u64 = 64 * 1024 * 1024;
+
+/// The most bytes the program may answer with of one document's words and
+/// widgets together, over every run: what is made of them is held until the
+/// document is read.
+pub(crate) const LARGEST_DOCUMENT: u64 = 256 * 1024 * 1024;
+
+/// The most pages a document may be said to have. Something is held of each.
+pub(crate) const MOST_PAGES: u64 = 1_000_000;
 
 /// The most bytes an image may be answered with: every pixel of the largest
 /// that is asked for, and what is said of its size.
@@ -78,7 +87,7 @@ impl Question {
     /// The program's arguments for this question.
     pub fn arguments(&self) -> Vec<String> {
         let (named, numbers) = match *self {
-            Question::Stamp => ("stamp", vec![]),
+            Question::Version => ("version", vec![]),
             Question::Words { from } => ("words", vec![from]),
             Question::Fields { from } => ("fields", vec![from]),
             Question::Images { page } => ("images", vec![page]),
@@ -96,7 +105,7 @@ impl Question {
             .map(|number| number.parse().ok())
             .collect::<Option<_>>()?;
         Some(match (named.as_str(), numbers.as_slice()) {
-            ("stamp", []) => Question::Stamp,
+            ("version", []) => Question::Version,
             ("words", &[from]) => Question::Words { from },
             ("fields", &[from]) => Question::Fields { from },
             ("images", &[page]) => Question::Images { page },
@@ -112,10 +121,8 @@ impl Question {
     /// [`READS_ON_FOR`] is over, so no page has less than its own time.
     pub(crate) fn time(&self) -> Duration {
         match self {
-            Question::Words { .. } | Question::Fields { .. } => PAGE_READ_TIMEOUT + READS_ON_FOR,
-            Question::Stamp | Question::Images { .. } | Question::Pixels { .. } => {
-                PAGE_READ_TIMEOUT
-            }
+            Question::Words { .. } | Question::Fields { .. } => READER_TIMEOUT + READS_ON_FOR,
+            Question::Version | Question::Images { .. } | Question::Pixels { .. } => READER_TIMEOUT,
         }
     }
 
@@ -123,7 +130,7 @@ impl Question {
     pub(crate) fn largest_answer(&self) -> u64 {
         match self {
             Question::Pixels { .. } => LARGEST_PIXELS,
-            Question::Stamp
+            Question::Version
             | Question::Words { .. }
             | Question::Fields { .. }
             | Question::Images { .. } => LARGEST_WORDS,
@@ -138,7 +145,7 @@ mod tests {
     #[test]
     fn a_question_is_its_arguments_and_they_are_no_other_question() {
         for (question, arguments) in [
-            (Question::Stamp, &["stamp"][..]),
+            (Question::Version, &["version"][..]),
             (Question::Words { from: 1 }, &["words", "1"]),
             (Question::Fields { from: 21 }, &["fields", "21"]),
             (Question::Images { page: 3 }, &["images", "3"]),
@@ -157,7 +164,7 @@ mod tests {
         for arguments in [
             &[][..],
             &["pages"],
-            &["stamp", "1"],
+            &["version", "1"],
             &["words"],
             &["words", "one"],
             &["words", "-1"],

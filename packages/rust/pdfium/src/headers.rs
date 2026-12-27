@@ -40,14 +40,14 @@ pub(crate) fn bitmap_channels(format: c_int) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stamp;
+    use crate::version;
     use pdfium_render::prelude::{FPDF_PAGEOBJ_FORM, FPDF_PAGEOBJ_IMAGE, FPDF_PAGEOBJ_UNKNOWN};
     use std::collections::BTreeMap;
 
     /// Every `#define` with a value in the headers shipped with the PDFium
     /// this process is linked against, by name: each value it is given.
     fn defines() -> BTreeMap<String, Vec<String>> {
-        let include = stamp::root()
+        let include = version::root()
             .expect("the PDFium this process is linked against was unpacked whole")
             .join("include");
         let mut defined: BTreeMap<String, Vec<String>> = BTreeMap::new();

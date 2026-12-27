@@ -13,7 +13,7 @@
 #              of the whole workspace, with every feature on
 #   drivers    the drivers again, with their vendor and server features off,
 #              and the graph's with each server's alone
-#   alpine     the tests of the crates that are tested where the Smelter's
+#   alpine     the tests of the crates that are tested where the Worker's
 #              image and the supervisor's run
 #
 # The first two run in the container scripts/rust-checks.Dockerfile makes, on a
@@ -30,15 +30,14 @@
 # and takes a runner about as long to restore as it saves. Incremental
 # compilation is off, as it costs a build from nothing time and disk.
 #
-# The Smelter's drivers are tested in a second container, that of
-# scripts/rust-checks-alpine.Dockerfile (rust:<channel>-alpine), where what they
-# drive is installed: Alpine's `tesseract` program and its
-# English data, `make`, which the Smelter's allocator (jemalloc) is built
-# with as the images' builders build it, and the PDFium
+# What reads a file for the Worker is tested in a second container, that of
+# scripts/rust-checks-alpine.Dockerfile (rust:<channel>-alpine), where the
+# programs are installed: Alpine's `tesseract` program and its
+# English data, and the PDFium
 # packages/rust/pdfium/pdfium.json pins, fetched and unpacked at /opt/pdfium by
-# packages/rust/pdfium/fetch.sh as the Smelter's image build fetches it, with
-# its library where musl's loader looks. They are built as
-# the Smelter's image builds them, dynamic against musl, so PDFium is linked
+# packages/rust/pdfium/fetch.sh as the Worker's image build fetches it, with
+# its library where musl's loader looks. They are built as the Worker's image
+# builds the program that has PDFium, dynamic against musl, so PDFium is linked
 # when the program that reads PDFs is (pdfium-render's
 # PDFIUM_DYNAMIC_LIB_PATH), into a target of their own beside the first. That
 # program is put where the image has it, /usr/local/bin/xynolog-pdfium, before

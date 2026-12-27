@@ -2,15 +2,18 @@
 //! work.
 
 use serde_json::{Map, Value, json};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use xynolog::testing::ContentCall;
 use xynolog_logging::testing::logging;
+use xynolog_pdf_text::scripted::ScriptedTexts;
 use xynolog_worker_jobs::testing::{Rig, says_nothing_of_its_making};
 
 use crate::tests::{
-    BEFORE_LONG, Model, a_little_passes, at, before_long, engine, generating, jobs_of,
-    knowledge_base, marking, marks, said,
+    BEFORE_LONG, Model, a_little_passes, at, before_long, both_programs, engine, generating,
+    generations, giving_text, jobs_of, knowledge_base, marking, marks, reader, said, texts,
+    with_readers,
 };
 use crate::unserved::Unserved;
 
@@ -131,7 +134,7 @@ async fn a_job_whose_params_are_not_its_type_s_fails_as_it_is_claimed_and_the_ne
     }));
     rig.queue(generating("a-generation"));
     let model = Model::finding(&[]);
-    let engine = engine(&rig, &model, json!({ "jobType": "yield" }));
+    let engine = engine(&rig, &model, generations());
     let (there, stopping) = (at(&rig), CancellationToken::new());
     let stop = async {
         a_little_passes().await;
@@ -148,7 +151,7 @@ async fn a_job_whose_params_are_not_its_type_s_fails_as_it_is_claimed_and_the_ne
             })
             .collect();
         let faulty = |fault: &str| {
-            format!("the params of a `yield` job are not `GenerationJobParams`'s: {fault}")
+            format!("the params of a `yield` job are not `YieldJobParams`'s: {fault}")
         };
         assert_eq!(
             failures,
@@ -289,7 +292,7 @@ async fn each_generation_says_the_settings_it_was_itself_done_with() {
             params.insert("maxTokens".to_owned(), json!(max_tokens));
         }));
     }
-    let engine = engine(&rig, &Model::finding(&[]), json!({ "jobType": "yield" }));
+    let engine = engine(&rig, &Model::finding(&[]), generations());
     let (there, stopping) = (at(&rig), CancellationToken::new());
     let stop = async {
         a_little_passes().await;
@@ -321,6 +324,44 @@ async fn each_generation_says_the_settings_it_was_itself_done_with() {
         })
         .collect();
     assert_eq!(uploads, each);
+}
+
+/// What it does a job with is its programs, on every message that says it, and
+/// it has no engine to name (W8, H1).
+#[tokio::test(start_paused = true)]
+async fn an_engine_that_reads_files_claims_the_jobs_for_the_text_of_each_type_it_reads() {
+    let rig = Rig::of_pdf();
+    rig.queue(generating("job-1"));
+    rig.queue(giving_text("job-2"));
+    let read = json!({
+        "kind": "extracted", "method": "pdf-text-layer", "text": "alpha",
+        "items": [{ "start": 0, "end": 5, "page": 1, "x": 72, "y": 720, "width": 40, "height": 12 }],
+    });
+    let read = serde_json::from_value(read).expect("an outcome");
+    let engine = reader(&rig);
+    let there = with_readers(&rig, Arc::new(ScriptedTexts::of([read])));
+    let stopping = CancellationToken::new();
+    let stop = async {
+        a_little_passes().await;
+        stopping.cancel();
+    };
+    let working = async { tokio::join!(engine.work(&there, &stopping), stop) };
+    assert_eq!(before_long(working).await.0, Ok(()));
+
+    let for_a_pdf_s_text = json!([texts()]);
+    for claim in rig.sent("job:claim") {
+        assert_eq!(claim["accepts"], for_a_pdf_s_text);
+    }
+    assert_eq!(jobs_of(&rig, "job:start"), ["job-2"]);
+    assert_eq!(jobs_of(&rig, "job:complete"), ["job-2"]);
+    assert_eq!(rig.texts().len(), 1);
+    for channel in ["job:start", "job:complete"] {
+        assert_eq!(rig.instruments(channel), [both_programs()], "{channel}");
+    }
+    let health = serde_json::to_value(engine.health()).expect("it is written");
+    assert_eq!(health.get("engine"), None);
+    assert_eq!(health["jobs"], for_a_pdf_s_text);
+    assert_eq!(health["jobsCompleted"], 1);
 }
 
 /// The queue holds a job for neither, one for each, and hands each engine its

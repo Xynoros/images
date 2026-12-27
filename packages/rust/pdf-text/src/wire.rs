@@ -1,7 +1,7 @@
 //! Where an offset into a text meets the wire. The SDK's `Offsets` counts code
 //! points in `usize`, as a string is indexed, and a `PdfTextItem` states its
 //! offsets in `u64`. Each offset crosses between them here, and one that does
-//! not fit stops the Smelter rather than being cut short.
+//! not fit ends the job rather than being cut short.
 
 /// An offset into a text, as an item states it.
 pub(crate) fn stated(offset: usize) -> u64 {

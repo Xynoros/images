@@ -169,7 +169,7 @@ async fn an_annotation_says_nothing_of_its_making_and_its_batch_says_what_the_jo
 async fn two_highlights_of_a_pdf_at_two_places_are_two_annotations() {
     // A span of a PDF has no position selector (D10). Two that differ only in where they are must not be taken for one.
     let run_at = |start: u64, end: u64, x: u64, y: u64, width: u64| json!({ "start": start, "end": end, "page": 1, "x": x, "y": y, "width": width, "height": 12 });
-    let rig = Rig::of_pdf(json!({
+    let outcome = json!({
         "kind": "extracted",
         "method": "pdf-text-layer",
         "text": "alpha beta\ngamma alpha",
@@ -177,7 +177,8 @@ async fn two_highlights_of_a_pdf_at_two_places_are_two_annotations() {
             run_at(0, 5, 72, 720, 40), run_at(6, 10, 118, 720, 34),
             run_at(11, 16, 72, 700, 45), run_at(17, 22, 125, 700, 42),
         ],
-    }));
+    });
+    let rig = Rig::of_pdf().with_text(outcome);
     let model = Model::saying(vec![vec![
         json!({ "exact": "alpha", "suffix": " beta" }),
         json!({ "exact": "alpha", "prefix": "gamma " }),

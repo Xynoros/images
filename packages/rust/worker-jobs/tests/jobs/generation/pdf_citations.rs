@@ -1,13 +1,19 @@
 //! The citations of a PDF a `yield` job made: each claim found again in the
-//! PDF's own text, which is the Smelter's, where the compiler says the claim
+//! PDF's own text, which the job gives it, where the compiler says the claim
 //! ended. A citation is never made in the wrong place, and no citation that
 //! cannot be made fails the job: by then its resource exists.
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
+use tokio::time::sleep;
 use xynolog::errors::TransportError;
-use xynolog::timing::GENERATED_TEXT_ASKS_COUNT;
-use xynolog::types::AnchoredTextAnswer;
+use xynolog::testing::as_id;
+use xynolog::timing::INFERENCE_HEARTBEAT;
+use xynolog::types::ExtractionOutcome;
 use xynolog_logging::testing::{logged_by, logging};
+use xynolog_pdf_text::extraction::ExtractionFailed;
+use xynolog_pdf_text::scripted::{READER, ScriptedTexts};
 use xynolog_typst::Landed;
 
 use super::compiler::{Compiler, landing_of};
@@ -17,7 +23,7 @@ use super::made::{
 };
 use super::writer::Writer;
 use xynolog_worker_jobs::testing::{
-    JOB, Rig, SOURCE, instrument, quoted, says_nothing_of_its_making, selector,
+    JOB, Rig, SOURCE, given_by_another, instrument, quoted, says_nothing_of_its_making, selector,
 };
 
 /// What a model writes, what is compiled of it, and its claims.
@@ -47,7 +53,7 @@ fn citing() -> Written {
     }
 }
 
-/// The text of the PDF as the Smelter reads it back: a line is broken inside
+/// The text of the PDF as it is read back: a line is broken inside
 /// a word, which has lost its hyphen. The claim is its characters 6 to 35.
 const RENDERED: &str = "It is extraor \ndinarily complicated today. Nothing else is said.";
 const BROKEN_CLAIM: &str = "extraor \ndinarily complicated";
@@ -75,21 +81,23 @@ fn item(landed: &Landed, (start, end): (u64, u64), through: u64, size: f64) -> V
     })
 }
 
-fn extracted(text: &str, items: &[Value]) -> AnchoredTextAnswer {
-    answer(json!({ "kind": "extracted", "method": "pdf-text-layer", "text": text, "items": items }))
+fn extracted(text: &str, items: &[Value]) -> ExtractionOutcome {
+    outcome(
+        json!({ "kind": "extracted", "method": "pdf-text-layer", "text": text, "items": items }),
+    )
 }
 
-fn answer(stated: Value) -> AnchoredTextAnswer {
-    serde_json::from_value(stated).expect("an answer")
+fn outcome(stated: Value) -> ExtractionOutcome {
+    serde_json::from_value(stated).expect("an outcome")
 }
 
-fn not_yet() -> AnchoredTextAnswer {
-    answer(json!({ "kind": "not-yet" }))
+fn declined(reason: &str) -> ExtractionOutcome {
+    outcome(json!({ "kind": "declined", "declined": reason }))
 }
 
 /// `RENDERED`, its second line where the compiler says the claim of `citing`
 /// ended.
-async fn rendered() -> AnchoredTextAnswer {
+async fn rendered() -> ExtractionOutcome {
     let landed = landings(&citing()).await[0];
     let above = Landed {
         y: landed.y + 20.0,
@@ -104,17 +112,13 @@ async fn rendered() -> AnchoredTextAnswer {
     )
 }
 
-/// Does the job whose model writes `written`, whose PDF's text is answered so.
-async fn cited_pdf(
-    rig: &Rig,
-    written: &str,
-    answers: Vec<Result<AnchoredTextAnswer, TransportError>>,
-) -> Value {
-    rig.answer_texts(answers);
-    rig.compiled(
+/// Does the job whose model writes `written`, and whose PDF `readers` read.
+async fn cited_pdf(rig: &Rig, written: &str, readers: &ScriptedTexts) -> Value {
+    rig.read_back(
         pdf_job(json!({ "cite": true })),
         &Writer::writing(&[written]),
         &Compiler::recording(),
+        readers,
     )
     .await
     .result()
@@ -146,10 +150,9 @@ async fn a_citation_is_anchored_where_the_claim_is_on_the_page_and_quotes_the_te
     let rig = Rig::for_a_job();
     let text = rendered().await;
 
-    let result = cited_pdf(&rig, &citing().marked, vec![Ok(text)]).await;
+    let result = cited_pdf(&rig, &citing().marked, &ScriptedTexts::of([text])).await;
 
     assert_eq!(result, made_whole(1, 0));
-    assert_eq!(rig.text_asks(), 1);
     let [citation] = &rig.citations()[..] else {
         panic!("one citation")
     };
@@ -178,7 +181,7 @@ async fn a_citation_is_anchored_where_the_claim_is_on_the_page_and_quotes_the_te
         rig.instruments("mark:commit"),
         [json!(instrument()), json!(instrument())]
     );
-    // The text is asked for once the job has said it is complete, and that is said once.
+    // The text is made once the job has said it is complete, and that is said once.
     assert_eq!(rig.reports(), [generating(), creating(), complete(false)]);
 }
 
@@ -205,7 +208,7 @@ async fn a_claim_the_pdf_has_twice_is_cited_at_the_place_the_compiler_says_it_en
     );
     let rig = Rig::for_a_job();
 
-    cited_pdf(&rig, &written.marked, vec![Ok(twice)]).await;
+    cited_pdf(&rig, &written.marked, &ScriptedTexts::of([twice])).await;
 
     let [citation] = &rig.citations()[..] else {
         panic!("one citation")
@@ -242,13 +245,13 @@ async fn a_pdf_s_citation_names_the_passage_of_its_annotation_which_is_read_once
         let target = json!({ "source": "ctx-9", "selector": passage });
         rig.annotate("ctx-9", annotation, target);
     }
-    rig.answer_texts(vec![Ok(text)]);
 
     let made = rig
-        .compiled(
+        .read_back(
             pdf_job(json!({ "cite": true, "context": context_showing(&["ann-1", "ann-2"]) })),
             &Writer::writing(&[&written.marked]),
             &Compiler::recording(),
+            &ScriptedTexts::of([text]),
         )
         .await;
 
@@ -270,11 +273,11 @@ async fn a_name_the_worker_wrote_after_backslashes_is_found_as_the_pdf_has_it() 
     let landed = landing.expect("it compiles").landed[0].expect("the name lands");
     let text = extracted("See Notes (1879).", &[item(&landed, (0, 17), 16, 6.0)]);
     let rig = Rig::for_a_job();
-    rig.answer_texts(vec![Ok(text)]);
-    rig.compiled(
+    rig.read_back(
         pdf_job(json!({ "cite": true, "context": named })),
         &Writer::writing(&["See [[ctx-9]]."]),
         &Compiler::recording(),
+        &ScriptedTexts::of([text]),
     )
     .await
     .result();
@@ -293,7 +296,7 @@ async fn logging_a_claim_the_text_does_not_have() {
     let written = citing_twice(&"é".repeat(81));
     let last = landings(&written).await[1];
     let text = extracted("Nothing else is said.", &[item(&last, (0, 21), 21, 10.0)]);
-    let result = cited_pdf(&rig, &written.marked, vec![Ok(text)]).await;
+    let result = cited_pdf(&rig, &written.marked, &ScriptedTexts::of([text])).await;
     assert_eq!(result, made_whole(1, 1));
     // The other claim's is made all the same.
     assert_eq!(cited(&rig.citations()), [(SOURCE, "Nothing else is said.")]);
@@ -320,7 +323,7 @@ async fn logging_a_claim_that_is_elsewhere() {
         ..landed
     };
     let text = extracted(RENDERED, &[item(&elsewhere, (0, 64), 35, 5.0)]);
-    let result = cited_pdf(&rig, &citing().marked, vec![Ok(text)]).await;
+    let result = cited_pdf(&rig, &citing().marked, &ScriptedTexts::of([text])).await;
     assert_eq!(result, made_whole(0, 1));
     assert!(rig.citations().is_empty());
 }
@@ -336,118 +339,187 @@ fn a_claim_the_text_has_where_the_compiler_does_not_say_it_ended_is_dropped_sayi
     );
 }
 
+// ── a text somebody else gave it ────────────────────────────────────────
+
+/// As the job sends the text it made, somebody else has given its PDF
+/// `theirs`.
+fn beaten_to_it(rig: &Rig, theirs: ExtractionOutcome) {
+    rig.as_a_text_is_sent(move |held| {
+        given_by_another(held, &as_id(NEW), &theirs, None);
+    });
+}
+
+#[tokio::test]
+async fn a_claim_is_found_in_the_text_somebody_else_gave_the_pdf_first_which_stands() {
+    // W9. The job's own has the claim nowhere.
+    let rig = Rig::for_a_job();
+    beaten_to_it(&rig, rendered().await);
+    let ours = ScriptedTexts::of([declined("no-text-layer")]);
+
+    let result = cited_pdf(&rig, &citing().marked, &ours).await;
+
+    assert_eq!(result, made_whole(1, 0));
+    assert_eq!(quoted(&rig.citations()[0]), BROKEN_CLAIM);
+    let [_, text] = &rig.content.representations(&as_id(NEW))[..] else {
+        panic!("a PDF and its text")
+    };
+    assert_eq!(text.instrument, None);
+    assert_eq!(rig.texts().len(), 1);
+}
+
+// ── while the text is made ──────────────────────────────────────────────
+
+#[tokio::test]
+async fn what_the_job_last_said_is_said_again_while_the_text_is_made() {
+    // Y15: a long silence reads as a stall. What is said is whether the document is whole.
+    for truncated in [false, true] {
+        let rig = Rig::for_a_job();
+        let marked = citing().marked;
+        let writer = if truncated {
+            Writer::cut_off(&marked)
+        } else {
+            Writer::writing(&[&marked])
+        };
+        let compiler = Compiler::recording();
+        let takes = 2 * INFERENCE_HEARTBEAT + Duration::from_secs(1);
+        let readers = ScriptedTexts::of([rendered().await]).taking(takes);
+        let working = rig.read_back(
+            pdf_job(json!({ "cite": true })),
+            &writer,
+            &compiler,
+            &readers,
+        );
+        // The compiler is a program, which the time of a test says nothing to. It has ended by then.
+        let pausing = async {
+            while rig.uploads().is_empty() {
+                sleep(Duration::from_millis(1)).await;
+            }
+            tokio::time::pause();
+        };
+
+        let (made, ()) = tokio::join!(working, pausing);
+        tokio::time::resume();
+
+        made.result();
+        let complete = complete(truncated);
+        assert_eq!(
+            rig.reports(),
+            [
+                generating(),
+                creating(),
+                complete.clone(),
+                complete.clone(),
+                complete
+            ]
+        );
+    }
+}
+
 // ── a text that is not to be had ────────────────────────────────────────
 
 const NO_TEXT: &str = "PDF citations dropped — the generated artifact's text is not to be had";
 
-#[tokio::test]
-async fn a_text_that_is_not_there_yet_is_asked_for_again_and_each_further_ask_is_reported() {
-    let rig = Rig::for_a_job();
-    let text = rendered().await;
-
-    cited_pdf(
-        &rig,
-        &citing().marked,
-        vec![Ok(not_yet()), Ok(not_yet()), Ok(text)],
-    )
-    .await;
-
-    assert_eq!(rig.text_asks(), 3);
-    assert_eq!(rig.citations().len(), 1);
-    // What the job last said is said again before each further ask: a long silence reads as a stall.
-    assert_eq!(
-        rig.reports(),
-        [
-            generating(),
-            creating(),
-            complete(false),
-            complete(false),
-            complete(false)
-        ]
-    );
-}
-
-#[tokio::test]
-async fn what_is_said_again_is_whether_the_document_is_whole() {
-    let rig = Rig::for_a_job();
-    let text = rendered().await;
-    rig.answer_texts(vec![Ok(not_yet()), Ok(text)]);
-    rig.compiled(
-        pdf_job(json!({ "cite": true })),
-        &Writer::cut_off(&citing().marked),
-        &Compiler::recording(),
-    )
-    .await
-    .result();
-    assert_eq!(
-        rig.reports(),
-        [generating(), creating(), complete(true), complete(true)]
-    );
-}
-
-#[tokio::test]
-async fn logging_a_text_that_never_arrives() {
-    logging();
-    let rig = Rig::for_a_job();
-    rig.content
-        .seed_anchored_text(&xynolog::testing::as_id(NEW), not_yet());
-    let result = cited_pdf(&rig, &citing_twice("old").marked, vec![]).await;
-    assert_eq!(result, made_whole(0, 2));
-    // Asked for as many times as the timing table states, and no more.
-    assert_eq!(rig.text_asks(), GENERATED_TEXT_ASKS_COUNT);
+/// The job whose PDF `readers` read made its resource, and nothing in it
+/// cites.
+async fn drops_what_it_cites(rig: &Rig, written: &Written, readers: &ScriptedTexts) {
+    let result = cited_pdf(rig, &written.marked, readers).await;
+    assert_eq!(result, made_whole(0, written.claims.len() as u64));
     assert!(rig.citations().is_empty());
 }
 
 #[tokio::test]
-async fn logging_a_text_the_smelter_declined() {
+async fn logging_a_text_that_is_declined() {
     logging();
     let rig = Rig::for_a_job();
-    let declined = answer(json!({ "kind": "declined", "declined": "too-large" }));
-    let result = cited_pdf(&rig, &citing().marked, vec![Ok(declined)]).await;
-    assert_eq!((result, rig.text_asks()), (made_whole(0, 1), 1));
-    assert!(rig.citations().is_empty());
+    let readers = ScriptedTexts::of([declined("too-large")]);
+    drops_what_it_cites(&rig, &citing_twice("old"), &readers).await;
+    // That there is none is what the resource says.
+    assert_eq!(rig.texts()[0].file, json!({ "declined": "too-large" }));
+}
+
+fn failed(failed: ExtractionFailed) -> ScriptedTexts {
+    ScriptedTexts::new([Err(failed)])
+}
+
+fn unstarted() -> ExtractionFailed {
+    ExtractionFailed::Unstarted {
+        program: READER,
+        why: "no such file".to_owned(),
+    }
 }
 
 #[tokio::test]
-async fn logging_a_text_with_no_map() {
+async fn logging_a_text_that_could_not_be_made() {
     logging();
     let rig = Rig::for_a_job();
-    let absent = answer(json!({ "kind": "no-map" }));
-    let result = cited_pdf(&rig, &citing().marked, vec![Ok(absent)]).await;
-    assert_eq!((result, rig.text_asks()), (made_whole(0, 1), 1));
+    drops_what_it_cites(&rig, &citing(), &failed(unstarted())).await;
+    assert!(rig.texts().is_empty());
 }
 
 #[tokio::test]
-async fn logging_a_text_of_a_resource_unknown() {
+async fn logging_a_text_that_could_not_be_added() {
     logging();
     let rig = Rig::for_a_job();
-    let absent = answer(json!({ "kind": "unknown" }));
-    let result = cited_pdf(&rig, &citing().marked, vec![Ok(absent)]).await;
-    assert_eq!((result, rig.text_asks()), (made_whole(0, 1), 1));
+    let message = "The Archivist cannot be reached";
+    rig.refuse_a_text(TransportError::of_status(message, 503, None));
+    let readers = ScriptedTexts::of([rendered().await]);
+    drops_what_it_cites(&rig, &citing(), &readers).await;
 }
 
 #[tokio::test]
-async fn logging_a_text_that_could_not_be_asked_for() {
+async fn logging_a_text_somebody_else_declined() {
     logging();
     let rig = Rig::for_a_job();
-    let refused = TransportError::of_status("The Archivist cannot be reached", 503, None);
-    // Failing the job would lose its resource to whoever asked for it. The refusal is not asked past.
-    let result = cited_pdf(&rig, &citing().marked, vec![Ok(not_yet()), Err(refused)]).await;
-    assert_eq!((result, rig.text_asks()), (made_whole(0, 1), 2));
-    assert!(rig.citations().is_empty());
+    beaten_to_it(&rig, declined("corrupt"));
+    let readers = ScriptedTexts::of([rendered().await]);
+    drops_what_it_cites(&rig, &citing(), &readers).await;
+}
+
+#[tokio::test]
+async fn logging_a_text_of_what_the_pdf_was_before() {
+    logging();
+    let rig = Rig::for_a_job();
+    beaten_to_it(&rig, rendered().await);
+    // It is given other content once the text that is there was asked for.
+    let other = json!({
+        "rel": "display", "mediaType": "application/pdf", "checksum": "0".repeat(64),
+    });
+    rig.describe_after(1, &[other]);
+    let readers = ScriptedTexts::of([declined("no-text-layer")]);
+    drops_what_it_cites(&rig, &citing(), &readers).await;
+}
+
+#[tokio::test]
+async fn logging_a_text_somebody_else_took_away_with_its_pdf() {
+    logging();
+    let rig = Rig::for_a_job();
+    beaten_to_it(&rig, rendered().await);
+    rig.describe_after(0, &[json!({ "rel": "display", "mediaType": "text/plain" })]);
+    let readers = ScriptedTexts::of([declined("no-text-layer")]);
+    drops_what_it_cites(&rig, &citing(), &readers).await;
 }
 
 #[test]
 fn a_pdf_whose_text_is_not_to_be_had_has_its_citations_dropped_saying_why() {
+    let unstarted = unstarted().to_string();
     for (test, citations, reason) in [
-        ("logging_a_text_that_never_arrives", 2, "not-yet"),
-        ("logging_a_text_the_smelter_declined", 1, "too-large"),
-        ("logging_a_text_with_no_map", 1, "no-map"),
-        ("logging_a_text_of_a_resource_unknown", 1, "unknown"),
+        ("logging_a_text_that_is_declined", 2, "too-large"),
+        ("logging_a_text_that_could_not_be_made", 1, &unstarted),
         (
-            "logging_a_text_that_could_not_be_asked_for",
+            "logging_a_text_that_could_not_be_added",
             1,
             "The Archivist cannot be reached",
+        ),
+        ("logging_a_text_somebody_else_declined", 1, "corrupt"),
+        (
+            "logging_a_text_of_what_the_pdf_was_before",
+            1,
+            "other-content",
+        ),
+        (
+            "logging_a_text_somebody_else_took_away_with_its_pdf",
+            1,
+            "no-map",
         ),
     ] {
         assert_eq!(
@@ -459,4 +531,33 @@ fn a_pdf_whose_text_is_not_to_be_had_has_its_citations_dropped_saying_why() {
             "{test}"
         );
     }
+}
+
+#[tokio::test]
+async fn logging_no_text_where_nothing_cites() {
+    logging();
+    let rig = Rig::for_a_job();
+    let readers = failed(unstarted());
+    rig.read_back(
+        pdf_job(json!({})),
+        &Writer::writing(&["= Title"]),
+        &Compiler::recording(),
+        &readers,
+    )
+    .await
+    .result();
+}
+
+#[test]
+fn a_pdf_that_is_given_no_text_and_cites_nothing_is_said_to_have_none() {
+    let test = "logging_no_text_where_nothing_cites";
+    let said = "The generated PDF was given no text";
+    assert_eq!(
+        saying(test, said),
+        [json!({
+            "level": "warn", "message": said, "jobId": JOB, "resourceId": NEW,
+            "reason": unstarted().to_string(),
+        })]
+    );
+    assert_eq!(saying(test, NO_TEXT), Vec::<Value>::new());
 }

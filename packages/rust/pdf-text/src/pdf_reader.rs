@@ -1,10 +1,10 @@
-//! What reads a PDF, as the Smelter asks it: what is in the document, and
+//! What reads a PDF, as this crate asks it: what is in the document, and
 //! nothing worked out from it.
 //!
 //! A reader hands over the words drawn on each page and where each is, a
 //! filled form's fields, and the images placed on a page with their pixels.
 //! Which class a document is, what its text is, a table's rows, a form's lines
-//! and where a word read from pixels is on its page are the Smelter's own,
+//! and where a word read from pixels is on its page are this crate's own,
 //! written once, whatever reads the file. So a second reader can differ from
 //! the first only in where it judges a word to end.
 //!
@@ -13,8 +13,11 @@
 //!
 //! No type of a reader's library appears here.
 
+use crate::program::{DocumentTime, Installed, ProgramFailed};
+use bytes::Bytes;
 use std::fmt;
-use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
 
 /// A PDF matrix: it takes the point `(x, y)` to `(a*x + c*y + e, b*x + d*y + f)`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -46,32 +49,19 @@ pub struct PdfEncrypted(pub String);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PdfUnreadable(pub String);
 
-/// The reader itself failed, and said this. It says nothing of the document:
-/// a reader also fails for want of memory, or of time.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReaderFailed(pub String);
-
-impl fmt::Display for ReaderFailed {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for ReaderFailed {}
-
 /// Why a reader did not open a document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unopened {
     Encrypted(PdfEncrypted),
     Unreadable(PdfUnreadable),
-    Failed(ReaderFailed),
+    Failed(ProgramFailed),
 }
 
 /// Why a part of an opened document was not handed over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unread {
     Unreadable(PdfUnreadable),
-    Failed(ReaderFailed),
+    Failed(ProgramFailed),
 }
 
 /// One word drawn on a page, as the reader finds it. Where a word ends is the
@@ -187,8 +177,8 @@ impl Pixels {
 ///
 /// A document that opened may still have a page its reader cannot read.
 /// Whatever is asked of such a page is `PdfUnreadable`, as bytes that do not
-/// open are. A reader that fails at what it is asked is `ReaderFailed`, and
-/// nothing is known of the page.
+/// open are. A reader that fails at what it is asked is `ProgramFailed`, and
+/// nothing is known of the page: it may be asked again.
 ///
 /// A document is let go of when it is dropped, whatever came of reading it:
 /// once read, once declined, and when a derivation is dropped half done. So
@@ -227,19 +217,22 @@ pub trait PdfDocument: Send + Sync {
 pub trait PdfReader: Send + Sync {
     type Document: PdfDocument;
 
-    /// The reader's name and its version, as the anchored-text store's stamp
-    /// states them.
-    ///
-    /// Read from what is installed when the reader is made, and never written
-    /// by hand: a reader that is upgraded reads differently, and what it read
-    /// before is then no longer taken.
-    fn stamp(&self) -> &str;
+    /// What its program is called.
+    fn name(&self) -> &'static str;
+
+    /// Its program, as it says it is, asked the first time this is.
+    fn installed(&self) -> impl Future<Output = Result<Installed, ProgramFailed>> + Send;
+
+    /// The most time one run of it takes.
+    fn longest_run(&self) -> Duration;
 
     /// Open a document: `Encrypted` for one that asks for a password,
     /// `Unreadable` for bytes that are no PDF, and `Failed` where the reader
-    /// did not come to say.
+    /// did not come to say. Whatever is run for the document, now and later, is
+    /// run in its `time`.
     fn open(
         &self,
-        content: Vec<u8>,
+        content: Bytes,
+        time: Arc<DocumentTime>,
     ) -> impl Future<Output = Result<Self::Document, Unopened>> + Send;
 }

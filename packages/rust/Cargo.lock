@@ -3635,6 +3635,7 @@ dependencies = [
 name = "xynolog-pdf-text"
 version = "0.0.0"
 dependencies = [
+ "bytes",
  "miniz_oxide",
  "tokio",
  "xynolog",
@@ -3661,7 +3662,9 @@ dependencies = [
 name = "xynolog-pdfium-reader"
 version = "0.0.0"
 dependencies = [
+ "bytes",
  "tokio",
+ "xynolog",
  "xynolog-bounded-program",
  "xynolog-pdf-text",
 ]
@@ -3886,6 +3889,7 @@ dependencies = [
  "opentelemetry",
  "reqwest",
  "rustls",
+ "serde",
  "serde_json",
  "tikv-jemallocator",
  "tokio",
@@ -3898,7 +3902,10 @@ dependencies = [
  "xynolog-inference-drivers",
  "xynolog-logging",
  "xynolog-observability",
+ "xynolog-pdf-text",
+ "xynolog-pdfium-reader",
  "xynolog-service",
+ "xynolog-tesseract",
  "xynolog-typst",
  "xynolog-worker-jobs",
 ]
@@ -3907,15 +3914,18 @@ dependencies = [
 name = "xynolog-worker-jobs"
 version = "0.0.0"
 dependencies = [
+ "bytes",
  "futures",
  "opentelemetry",
  "opentelemetry_sdk",
  "serde_json",
+ "sha2",
  "tokio",
  "xynolog",
  "xynolog-inference",
  "xynolog-inference-drivers",
  "xynolog-logging",
+ "xynolog-pdf-text",
  "xynolog-protocol-data",
  "xynolog-telemetry",
  "xynolog-text",

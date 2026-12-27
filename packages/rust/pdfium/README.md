@@ -5,7 +5,7 @@ answers one question about one document: which words its pages have, what its
 form is filled with, which images a page paints, or one image's pixels.
 
 **Not published.** It is a crate of this workspace. The
-[Smelter](../../../smelter/README.md)'s image has it at
+[Worker](../../../worker/README.md)'s image has it at
 `/usr/local/bin/xynolog-pdfium`, where
 [`xynolog-pdfium-reader`](../pdfium-reader/README.md) runs it.
 
@@ -21,7 +21,7 @@ form is filled with, which images a page paints, or one image's pixels.
 - **Its unsafe code** is in `calls`, which makes every call into PDFium, and in
   `mapped`, which maps the document.
 - **It starts no process,** which its `clippy.toml` holds.
-- **The stamp** names the PDFium it has loaded, read from what is installed,
+- **Its version** names the PDFium it has loaded, read from what is installed,
   and the version of pdfium-render.
 
 ## Which PDFium
@@ -29,7 +29,7 @@ form is filled with, which images a page paints, or one image's pixels.
 | File | What it is |
 |---|---|
 | [`pdfium.json`](pdfium.json) | The build, with an archive and its SHA-256 for each architecture, and the PDFium API it pairs with |
-| [`fetch.sh`](fetch.sh) | Fetches that archive, checks it and unpacks it. The Smelter's image build and `scripts/test-rust.sh` run it |
+| [`fetch.sh`](fetch.sh) | Fetches that archive, checks it and unpacks it. The Worker's image build and `scripts/test-rust.sh` run it |
 | [`check-pdfium-api.sh`](check-pdfium-api.sh) | Holds the API that `Cargo.toml` asks pdfium-render for to the one the pin names, and that one to the newest pdfium-render has for the build |
 
 A bump of the build can change what is read. `tests/python_reader.rs` fails on
@@ -41,7 +41,7 @@ the Smelter's Python reader read of the same documents.
 They ask the program through its reader. They need the pinned PDFium and the
 `tesseract` program, so `make test-rust` runs them in its Alpine container.
 `tests/extraction_cases.rs` runs every case of Protocol's
-[`extraction-cases.json`](https://github.com/xynolog/protocol/blob/main/definitions/tables/smelter/extraction_cases.ml)
+[`extraction-cases.json`](https://github.com/xynolog/protocol/blob/main/definitions/tables/worker/extraction_cases.ml)
 with [`xynolog-tesseract`](../tesseract/README.md)'s engine.
 
 `tests/largest-image.jp2` is the largest image a reader is asked for, 8000 by

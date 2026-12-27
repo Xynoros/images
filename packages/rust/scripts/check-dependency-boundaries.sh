@@ -23,11 +23,11 @@
 #     and no -drivers crate. It reaches pdfium-render: proof the rows that
 #     refuse a PDFium crate see one. Its clippy.toml holds its source side: it
 #     starts no process.
-#   - The reader of PDFs and the OCR engine each run a program, and link no
+#   - The Worker's reader and its engine each run a program, and link no
 #     library of what it is: xynolog-pdfium-reader no PDFium crate,
 #     xynolog-tesseract none of Tesseract's, neither what the other runs, and
 #     neither an HTTP or NATS crate or a -drivers crate.
-#   - xynolog-pdf-text, a PDF's text by its class, links no reader's or engine's
+#   - xynolog-pdf-text, how a PDF is read, links no reader's or engine's
 #     library: no PDFium, Tesseract or Leptonica crate, nothing that loads a
 #     library at run time, no HTTP or NATS crate, and no -drivers crate. Its
 #     clippy.toml holds the source side: it starts no process.
@@ -36,8 +36,8 @@
 #     binary, xynolog-smelter, hands it the ones its configuration names. It
 #     makes no text of a PDF's: neither of the two links a crate of what a PDF
 #     is read with.
-#   - Of the workspace, nothing links xynolog-tesseract, and the program
-#     xynolog-pdfium, which answers what it asks, alone links
+#   - Of the workspace, xynolog-worker alone links xynolog-tesseract, and it
+#     and the program xynolog-pdfium, which answers what it asks, alone link
 #     xynolog-pdfium-reader. xynolog-smelter and xynolog-librarian alone link
 #     xynolog-vectors-drivers: every other crate that links one is refused, by
 #     its name.
@@ -68,9 +68,10 @@
 #     stores in memory, dev-dependencies, which a check of normal
 #     dependencies does not see.
 #   - xynolog-worker-jobs, what the Worker does of a job, links no driver: no
-#     -drivers crate, no HTTP or NATS crate and no OTLP exporter. It asks a
-#     model through xynolog-inference's client, and the binary,
-#     xynolog-worker, hands it the one a job's engine names. Its tests ask
+#     -drivers crate, neither what reads a PDF nor what reads an image, no HTTP
+#     or NATS crate and no OTLP exporter. It asks a model through
+#     xynolog-inference's client, and reads a PDF through xynolog-pdf-text's,
+#     and the binary, xynolog-worker, hands it both. Its tests ask
 #     xynolog-inference-drivers' mock, a dev-dependency, which a check of
 #     normal dependencies does not see.
 #   - xynolog-typst, the Worker's PDFs, runs the `typst` program: it links no
@@ -179,10 +180,11 @@ if [[ -z "$reached" ]]; then
 fi
 refuse xynolog-pdf-text 'pdfium[a-z0-9_-]*|tesseract[a-z0-9_-]*|leptess|leptonica[a-z0-9_-]*|libloading|reqwest|hyper|axum|async-nats|xynolog-[a-z-]+-drivers'
 refuse xynolog-smelter 'xynolog-pdf[a-z-]*|xynolog-tesseract|xynolog-bounded-program|pdfium[a-z0-9_-]*|tesseract[a-z0-9_-]*|leptess|leptonica[a-z0-9_-]*|libloading'
+refuse xynolog-worker 'pdfium[a-z0-9_-]*|xynolog-pdfium'
 refuse xynolog-smelter-follow 'xynolog-[a-z-]+-drivers|xynolog-pdf[a-z-]*|xynolog-tesseract|xynolog-bounded-program|pdfium[a-z0-9_-]*|tesseract[a-z0-9_-]*|leptess|leptonica[a-z0-9_-]*|libloading|async-nats|qdrant-client'
 linkers_are xynolog-pdfium ''
-linkers_are xynolog-pdfium-reader 'xynolog-pdfium'
-linkers_are xynolog-tesseract ''
+linkers_are xynolog-pdfium-reader 'xynolog-pdfium xynolog-worker'
+linkers_are xynolog-tesseract 'xynolog-worker'
 linkers_are xynolog-vectors-drivers 'xynolog-librarian xynolog-smelter'
 linkers_are xynolog-inference-drivers 'xynolog-librarian xynolog-worker'
 linkers_are xynolog-graph-drivers 'xynolog-librarian xynolog-weaver'
@@ -205,7 +207,7 @@ fi
 refuse xynolog-graph 'reqwest|hyper|axum|h2|xynolog-http-[a-z]+|async-nats|neo4rs|gremlin[a-z0-9_-]*|qdrant-client|xynolog-[a-z-]+-drivers'
 refuse xynolog-weaver-follow 'xynolog-[a-z-]+-drivers|xynolog-bolt|neo4rs|neo4j[a-z0-9_-]*|gremlin[a-z0-9_-]*|async-nats|qdrant-client'
 refuse xynolog-librarian-answers 'xynolog-[a-z-]+-drivers|xynolog-bolt|neo4rs|neo4j[a-z0-9_-]*|gremlin[a-z0-9_-]*|async-nats|qdrant-client'
-refuse xynolog-worker-jobs 'xynolog-[a-z-]+-drivers|reqwest|hyper|axum|h2|xynolog-http-[a-z]+|async-nats|opentelemetry-otlp'
+refuse xynolog-worker-jobs 'xynolog-pdfium|xynolog-pdfium-reader|xynolog-tesseract|xynolog-[a-z-]+-drivers|reqwest|hyper|axum|h2|xynolog-http-[a-z]+|async-nats|opentelemetry-otlp'
 refuse xynolog-typst 'typst[a-z0-9_-]*|reqwest|hyper|axum|h2|xynolog-http-[a-z]+|async-nats|xynolog-[a-z-]+-drivers'
 refuse xynolog-bounded-program 'xynolog|xynolog-pdf[a-z-]+|pdfium[a-z0-9_-]*|tesseract[a-z0-9_-]*|typst[a-z0-9_-]*|leptess|leptonica[a-z0-9_-]*|libloading|reqwest|hyper|axum|h2|async-nats'
 

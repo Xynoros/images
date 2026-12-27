@@ -1,5 +1,6 @@
-//! What of the worker's configuration is the Worker's own: that it serves a
-//! knowledge base once, its key, and each engine's client
+//! What of the worker's configuration is the Worker's own: which fault an
+//! engine is refused for, that it serves a knowledge base once, that no model
+//! is to give a text, its key, and what each engine does its jobs with
 //! (WORKER-SERVICE.md § Configuration).
 //!
 //! A secret is never in the document, which names the variable that holds
@@ -10,17 +11,72 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use serde::Deserialize;
+use serde_json::Value;
+use xynolog::Held;
 use xynolog::service_texts::{
     worker_messages_boot_api_key_unnamed, worker_messages_boot_api_key_unset,
     worker_messages_boot_catalogue_refused, worker_messages_boot_domain_twice,
     worker_messages_boot_key_not_rsa, worker_messages_boot_key_unreadable,
     worker_messages_boot_key_unset, worker_messages_boot_provider_unmade,
+    worker_messages_boot_reader_unready, worker_messages_boot_text_by_a_model,
 };
-use xynolog::types::{WorkerConfig, WorkerEngineConfig, WorkerKnowledgeBaseConfigIdentity};
+use xynolog::types::{
+    Fault, JobFilter, JobYield, WorkerConfig, WorkerEngineConfig, WorkerKnowledgeBaseConfig,
+    WorkerKnowledgeBaseConfigIdentity, WorkerModelEngineConfig, WorkerReaderEngineConfig,
+};
 use xynolog_http_transport::service_account::{
     Credential, KeyCredential, KeyError, private_key_from_pem,
 };
 use xynolog_inference_drivers::factory::{FactoryError, InferenceDriver, create_inference_client};
+use xynolog_pdf_text::extraction::{ReadsPdfs, Unready};
+use xynolog_pdf_text::program::Installed;
+use xynolog_worker_jobs::instrument::of_programs;
+
+use crate::engine::DoesWith;
+
+/// The document, as it is read. One that is at fault in an engine has the
+/// fault of that engine's kind: an entry that states `reads` reads files, and
+/// any other has a model (B2). The schema says so in words alone, and by it an
+/// entry that is neither kind has the first one's fault.
+#[derive(Deserialize)]
+#[serde(transparent)]
+pub(crate) struct StatedDocument(pub(crate) WorkerConfig);
+
+impl Held for StatedDocument {
+    fn fault_in(document: &mut Value) -> Option<Fault> {
+        let fault = WorkerConfig::fault_in(document)?;
+        let of_an_engine = fault.member.starts_with(ENGINES);
+        let of_its_kind = of_an_engine.then(|| fault_of_an_engine(document));
+        Some(of_its_kind.flatten().unwrap_or(fault))
+    }
+}
+
+/// The way to the engines of a knowledge base.
+const ENGINES: &str = "knowledgeBases.engines";
+
+/// The first fault an engine of `document` has as one of its kind, in the
+/// first knowledge base that has any. None where the engines themselves are
+/// at fault, as where there are none.
+fn fault_of_an_engine(document: &mut Value) -> Option<Fault> {
+    let served = document.get_mut("knowledgeBases")?.as_array_mut()?;
+    let at_fault = served
+        .iter_mut()
+        .find_map(|served| WorkerKnowledgeBaseConfig::fault_in(served).map(|_| served))?;
+    let engines = at_fault.get_mut("engines")?.as_array_mut()?;
+    let fault = engines.iter_mut().find_map(|engine| {
+        if engine.get("reads").is_some() {
+            WorkerReaderEngineConfig::fault_in(engine)
+        } else {
+            WorkerModelEngineConfig::fault_in(engine)
+        }
+    })?;
+    let member = match fault.member.as_str() {
+        "" => ENGINES.to_owned(),
+        within => format!("{ENGINES}.{within}"),
+    };
+    Some(Fault { member, ..fault })
+}
 
 /// Refuse a document in which two knowledge bases name one domain.
 pub(crate) fn each_served_once(document: &WorkerConfig) -> Result<(), String> {
@@ -35,6 +91,33 @@ pub(crate) fn each_served_once(document: &WorkerConfig) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Refuse a document in which an engine that has a model is to give a file
+/// its text. That is read, and no model is asked for it.
+pub(crate) fn no_text_by_a_model(document: &WorkerConfig) -> Result<(), String> {
+    for (knowledge_base, served) in document.knowledge_bases.iter().enumerate() {
+        for (engine, stated) in served.engines.iter().enumerate() {
+            let WorkerEngineConfig::WorkerModelEngineConfig(stated) = stated else {
+                continue;
+            };
+            if let Some(filter) = stated.jobs.iter().position(is_for_a_text) {
+                return Err(worker_messages_boot_text_by_a_model(
+                    &knowledge_base.to_string(),
+                    &engine.to_string(),
+                    &filter.to_string(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn is_for_a_text(filter: &JobFilter) -> bool {
+    match filter {
+        JobFilter::YieldJobFilter(filter) => filter.params.yields == JobYield::AnchoredText,
+        JobFilter::MarkJobFilter(_) => false,
+    }
 }
 
 /// The key the service signs in with at every knowledge base: an RSA key, as
@@ -66,40 +149,68 @@ impl SigningKey {
     }
 }
 
-/// For each knowledge base, in the document's order, the client of each of
-/// its engines, in its own. Entries that state one engine share its client,
-/// and an engine is refused by the first member that names it.
-pub(crate) fn models(
+/// For each knowledge base, in the document's order, what each of its engines
+/// does its jobs with, in its own. An engine is refused by the first member
+/// that names it.
+///
+/// Entries that state one model share its client. Those that read files do so
+/// with `readers`, whose programs are run to say which they are (B9).
+pub(crate) async fn engines(
     document: &WorkerConfig,
     set_to: impl Fn(&str) -> Option<String>,
-) -> Result<Vec<Vec<Arc<InferenceDriver>>>, String> {
+    readers: &dyn ReadsPdfs,
+) -> Result<Vec<Vec<Arc<DoesWith<InferenceDriver>>>>, String> {
     let catalogue = Path::new(&document.model_catalogue);
-    let mut made: Vec<(&WorkerEngineConfig, Arc<InferenceDriver>)> = Vec::new();
+    let mut made: Vec<(&WorkerModelEngineConfig, Arc<InferenceDriver>)> = Vec::new();
     let mut of_each = Vec::new();
     for (knowledge_base, served) in document.knowledge_bases.iter().enumerate() {
-        let mut models = Vec::new();
+        let mut engines = Vec::new();
         for (engine, stated) in served.engines.iter().enumerate() {
-            let known = made.iter().find(|(known, _)| one_engine(known, stated));
-            let model = match known {
-                Some((_, model)) => model.clone(),
-                None => {
-                    let member = [knowledge_base.to_string(), engine.to_string()];
-                    let model = Arc::new(model_of(stated, &member, catalogue, &set_to)?);
-                    made.push((stated, model.clone()));
-                    model
+            let member = [knowledge_base.to_string(), engine.to_string()];
+            engines.push(Arc::new(match stated {
+                WorkerEngineConfig::WorkerModelEngineConfig(stated) => {
+                    let known = made.iter().find(|(known, _)| one_engine(known, stated));
+                    let model = match known {
+                        Some((_, model)) => model.clone(),
+                        None => {
+                            let model = Arc::new(model_of(stated, &member, catalogue, &set_to)?);
+                            made.push((stated, model.clone()));
+                            model
+                        }
+                    };
+                    DoesWith::Model {
+                        engine: stated.engine.clone(),
+                        model,
+                    }
                 }
-            };
-            models.push(model);
+                WorkerEngineConfig::WorkerReaderEngineConfig(_) => {
+                    DoesWith::Programs(of_programs(ready(readers, &member).await?))
+                }
+            }));
         }
-        of_each.push(models);
+        of_each.push(engines);
     }
     Ok(of_each)
 }
 
+/// The programs of `readers`, for the engine that `[knowledge_base, engine]`
+/// places in the document.
+async fn ready(
+    readers: &dyn ReadsPdfs,
+    [knowledge_base, engine]: &[String; 2],
+) -> Result<Vec<Installed>, String> {
+    readers
+        .programs()
+        .await
+        .map_err(|Unready { program, why }| {
+            worker_messages_boot_reader_unready(knowledge_base, engine, program, &why.to_string())
+        })
+}
+
 /// Whether two entries state one engine: everything but the jobs each is used
 /// for is the same.
-fn one_engine(one: &WorkerEngineConfig, other: &WorkerEngineConfig) -> bool {
-    let WorkerEngineConfig {
+fn one_engine(one: &WorkerModelEngineConfig, other: &WorkerModelEngineConfig) -> bool {
+    let WorkerModelEngineConfig {
         engine,
         jobs: _,
         base_url,
@@ -111,7 +222,7 @@ fn one_engine(one: &WorkerEngineConfig, other: &WorkerEngineConfig) -> bool {
 /// The client of the engine `stated`, which `[knowledge_base, engine]` places
 /// in the document.
 fn model_of(
-    stated: &WorkerEngineConfig,
+    stated: &WorkerModelEngineConfig,
     [knowledge_base, engine]: &[String; 2],
     catalogue: &Path,
     set_to: impl Fn(&str) -> Option<String>,

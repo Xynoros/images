@@ -1,5 +1,5 @@
 {
-  "$comment": "The PDFium the Smelter's reader is linked against: bblanchon/pdfium-binaries' musl build of chromium/<build>, one archive for each architecture the images are built for, fetched from https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F<build>/<archive> and held to its sha256. `api` is pdfium-render's feature for the PDFium API this build has: the newest pdfium_<n> with no n above the build, which check-pdfium-api.sh holds Cargo.toml to. A bump of the build is a change to what the Smelter reads, and tests/python_reader.rs fails on any text it changes.",
+  "$comment": "The PDFium the Worker's reader is linked against: bblanchon/pdfium-binaries' musl build of chromium/<build>, one archive for each architecture the images are built for, fetched from https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F<build>/<archive> and held to its sha256. `api` is pdfium-render's feature for the PDFium API this build has: the newest pdfium_<n> with no n above the build, which check-pdfium-api.sh holds Cargo.toml to. A bump of the build is a change to what the Worker reads, and tests/python_reader.rs fails on any text it changes.",
   "build": 8076,
   "api": "pdfium_7881",
   "archives": {
