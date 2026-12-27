@@ -20,3 +20,12 @@ tag — but the KB stack runs them only when its documents name them:
 pulled as **published**, and your local code changes are invisible.
 Forgetting this leads to "why isn't my gateway code change visible?"
 confusion. See [containers.md § Restarting the stack on new images](containers.md#restarting-the-stack-on-new-images).
+
+## A stack on older images than the suite's SDK
+
+The suite asks with the SDK it was given, and the stack runs the images it was
+started with. Where those are older, a test fails with `Unknown channel: …`, or
+because the SDK refuses an answer by its shape. That is a verdict on the stack,
+and not on what the test is about. Start the stack on images built with the
+same SDK, and run the test again. See
+[containers.md § Restarting the stack on new images](containers.md#restarting-the-stack-on-new-images).
