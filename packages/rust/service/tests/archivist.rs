@@ -39,7 +39,7 @@ use xynolog_core::streams::StreamName;
 use xynolog_http_transport::service_account::SignInError;
 use xynolog_protocol_data::archivist_openapi;
 use xynolog_service::archivist::{AnnotationReads, Archivist, Authorizes};
-use xynolog_service::content::{Content, ContentReads};
+use xynolog_service::content::{Content, ContentReads, ContentUnread};
 use xynolog_service::follower::Record;
 
 const TOKEN: &str = "Bearer the-services-own-token";
@@ -241,7 +241,7 @@ async fn read_of(says: Said, account: Account) -> (Result<Content, String>, Play
     let archivist = PlayedArchivist::new(says).await;
     let content = reader(SERVICE, archivist.port, account);
     let read = content
-        .read(&resource())
+        .read(&resource(), None)
         .await
         .map_err(|unread| unread.to_string());
     (read, archivist)
@@ -291,6 +291,48 @@ async fn the_bytes_are_asked_for_by_the_resource_s_id_as_the_account_it_was_hand
     assert_eq!(asked.headers["authorization"], TOKEN);
     // The account is asked for its token at each read: it is the account's to keep and to renew.
     assert_eq!(signed_in.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_file_beside_the_display_is_asked_for_by_its_checksum() {
+    let said = Said::ok(
+        vec![("Content-Type", "application/vnd.xynolog.anchored-text+json")],
+        b"{}",
+    );
+    let archivist = PlayedArchivist::new(said).await;
+    let read = reader(SERVICE, archivist.port, Account::signing_in())
+        .read(&resource(), Some("c4ec"))
+        .await
+        .expect("the bytes are read");
+    assert_eq!(read.data, b"{}");
+    assert_eq!(
+        archivist.asked()[0].path,
+        "/resources/res-1/content?checksum=c4ec"
+    );
+}
+
+#[tokio::test]
+async fn bytes_that_are_not_there_are_told_from_bytes_that_were_not_answered() {
+    for (says, unread) in [
+        (
+            not_found("representation"),
+            ContentUnread::Absent(
+                "the Archivist has no bytes for res-1, of checksum c4ec: the record holds the resource and not its bytes".to_owned(),
+            ),
+        ),
+        (
+            Said::failing(503),
+            ContentUnread::Failed(
+                "the Archivist answered 503 for the bytes of res-1, of checksum c4ec".to_owned(),
+            ),
+        ),
+    ] {
+        let archivist = PlayedArchivist::new(says).await;
+        let read = reader(SERVICE, archivist.port, Account::signing_in())
+            .read(&resource(), Some("c4ec"))
+            .await;
+        assert_eq!(read, Err(unread));
+    }
 }
 
 #[tokio::test]
@@ -398,7 +440,7 @@ async fn an_archivist_that_hangs_up_or_is_not_there_is_unread() {
     // Nothing listens at this port.
     let content = reader(SERVICE, 1, Account::signing_in());
     let said = content
-        .read(&resource())
+        .read(&resource(), None)
         .await
         .expect_err("nothing answers")
         .to_string();
@@ -424,7 +466,7 @@ async fn an_account_that_cannot_sign_in_is_unread_names_the_service_and_the_arch
         let archivist = PlayedArchivist::new(Said::ok(vec![], b"")).await;
         let content = reader(service, archivist.port, Account::refused(refusal));
         let said = content
-            .read(&resource())
+            .read(&resource(), None)
             .await
             .expect_err("no bytes are read")
             .to_string();

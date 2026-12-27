@@ -46,8 +46,9 @@ use xynolog_vectors::payload::{
     stamp_of,
 };
 use xynolog_vectors::store::{
-    AnnotationPayload, AnnotationStamp, Declined, Dimensions, EmbeddingChunk, ResourceStamp,
-    SearchFilter, SearchOptions, StoreError, VectorReader, VectorSearchResult, VectorStore,
+    AnnotationPayload, AnnotationStamp, Declined, Dimensions, EmbeddingChunk, ResourcePayload,
+    ResourceStamp, SearchFilter, SearchOptions, StoreError, VectorReader, VectorSearchResult,
+    VectorStore,
 };
 
 /// A kind of collection, as Qdrant is asked to make it.
@@ -314,14 +315,18 @@ fn remembered(resource_id: &ResourceId, declined: &Declined) -> Value {
     let mut payload = Map::new();
     payload.insert("resourceId".into(), json!(resource_id.as_str()));
     payload.insert("contentChecksum".into(), json!(declined.content_checksum));
+    if let Some(checksum) = &declined.anchored_text_checksum {
+        payload.insert("anchoredTextChecksum".into(), json!(checksum));
+    }
     payload.insert("mediaType".into(), json!(declined.media_type));
     payload.insert("reason".into(), json!(declined.reason));
     point(resource_id.as_str(), &NOTHING, payload)
 }
 
 /// The resource a point of the declined is of, and what it remembers of
-/// it. A payload that does not state all four members is no decline, and
-/// nothing is made up for what it leaves out.
+/// it. A payload that does not state its resource, the checksum of the bytes,
+/// their media type and the reason is no decline, and nothing is made up for
+/// what it leaves out. One made of no anchored text states none.
 fn declined_of(payload: &Map<String, Value>) -> Result<(ResourceId, Declined), StoreError> {
     let text = |member: &str| {
         payload
@@ -343,6 +348,7 @@ fn declined_of(payload: &Map<String, Value>) -> Result<(ResourceId, Declined), S
     };
     let declined = Declined {
         content_checksum,
+        anchored_text_checksum: text("anchoredTextChecksum"),
         media_type,
         reason,
     };
@@ -889,10 +895,7 @@ impl VectorStore for QdrantVectorStore {
         &self,
         resource_id: &ResourceId,
         chunks: &[EmbeddingChunk],
-        content_checksum: &str,
-        media_type: &str,
-        entity_types: &[String],
-        machine_read: bool,
+        payload: &ResourcePayload,
     ) -> Result<(), StoreError> {
         // Every point the resource had goes first: a resource with fewer chunks than before would keep the rest.
         // What was remembered of a decline of it goes with them.
@@ -903,18 +906,10 @@ impl VectorStore for QdrantVectorStore {
         let points: Vec<Value> = chunks
             .iter()
             .map(|chunk| {
-                let payload = chunk_payload(
-                    resource_id,
-                    chunk,
-                    content_checksum,
-                    media_type,
-                    entity_types,
-                    machine_read,
-                );
                 point(
                     &chunk_key(resource_id, chunk.chunk_index),
                     &chunk.embedding,
-                    payload,
+                    chunk_payload(resource_id, chunk, payload),
                 )
             })
             .collect();

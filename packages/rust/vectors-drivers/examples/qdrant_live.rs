@@ -54,8 +54,8 @@ mod live {
         VectorsPayloadCasesCasesItem as PayloadCase, vectors_payload_cases, vectors_token_cases,
     };
     use xynolog_vectors::store::{
-        AnnotationPayload, Declined, Dimensions, EmbeddingChunk, SearchOptions, StoreError,
-        VectorReader, VectorStore,
+        AnnotationPayload, Declined, Dimensions, EmbeddingChunk, ResourcePayload, SearchOptions,
+        StoreError, VectorReader, VectorStore,
     };
     use xynolog_vectors_drivers::qdrant::{
         CollectionNames, QdrantVectorReader, QdrantVectorStore, collection_names,
@@ -82,6 +82,17 @@ mod live {
             let width = width.load(Ordering::SeqCst);
             Box::pin(async move { Ok(width) })
         })
+    }
+
+    /// What the points of a plain text of these entity types say of it.
+    fn plain(entity_types: &[&str]) -> ResourcePayload {
+        ResourcePayload {
+            content_checksum: "checksum".into(),
+            anchored_text_checksum: None,
+            media_type: "text/plain".into(),
+            entity_types: entity_types.iter().copied().map(str::to_owned).collect(),
+            machine_read: false,
+        }
     }
 
     fn fixed(width: usize) -> Dimensions {
@@ -229,15 +240,17 @@ mod live {
                         })
                         .collect();
                     let resource = ResourceId::new(&given.resource_id).expect("an id");
-                    let machine_read = given.machine_read == Some(true);
                     store
                         .upsert_resource_vectors(
                             &resource,
                             &chunks,
-                            &given.content_checksum,
-                            &given.media_type,
-                            &given.entity_types,
-                            machine_read,
+                            &ResourcePayload {
+                                content_checksum: given.content_checksum.clone(),
+                                anchored_text_checksum: given.anchored_text_checksum.clone(),
+                                media_type: given.media_type.clone(),
+                                entity_types: given.entity_types.clone(),
+                                machine_read: given.machine_read == Some(true),
+                            },
                         )
                         .await
                         .expect("written");
@@ -283,6 +296,7 @@ mod live {
                     let store = live.store(&kb, fixed(2)).await;
                     let declined = Declined {
                         content_checksum: given.content_checksum.clone(),
+                        anchored_text_checksum: given.anchored_text_checksum.clone(),
                         media_type: given.media_type.clone(),
                         reason: given.reason.clone(),
                     };
@@ -425,7 +439,7 @@ mod live {
         };
         let resource = ResourceId::new("res-1").expect("an id");
         written
-            .upsert_resource_vectors(&resource, &[chunk], "checksum", "text/plain", &[], false)
+            .upsert_resource_vectors(&resource, &[chunk], &plain(&[]))
             .await
             .expect("written");
         assert_eq!(written.count().await.expect("counted"), 1);
@@ -494,14 +508,7 @@ mod live {
                 })
                 .collect();
             store
-                .upsert_resource_vectors(
-                    &resource(id),
-                    &chunks,
-                    "checksum",
-                    "text/plain",
-                    &["Person".to_owned()],
-                    false,
-                )
+                .upsert_resource_vectors(&resource(id), &chunks, &plain(&["Person"]))
                 .await
                 .expect("written");
         }
@@ -520,6 +527,7 @@ mod live {
         let skipped = resource("res-skipped");
         let declined = Declined {
             content_checksum: "checksum".into(),
+            anchored_text_checksum: None,
             media_type: "text/plain".into(),
             reason: "empty".into(),
         };

@@ -8,22 +8,24 @@
 //!
 //! A payload has the members named here and no other. `machineRead` is
 //! `true` on a point whose text was read from pixels, and is not there
-//! otherwise: it is never `false`.
+//! otherwise: it is never `false`. `anchoredTextChecksum` is not there on a
+//! point cut from no anchored text: it is never `null`.
 
 use md5::{Digest, Md5};
 use serde_json::{Map, Value};
 use xynolog::types::{AnnotationId, InvalidIdentifier, ResourceId};
 
 use crate::store::{
-    AnnotationPayload, AnnotationStamp, EmbeddingChunk, ResourceStamp, StoreError,
+    AnnotationPayload, AnnotationStamp, EmbeddingChunk, ResourcePayload, ResourceStamp, StoreError,
     VectorSearchResult,
 };
 
 /// The members of a payload a resource's stamp is read from, and the one
 /// that says whose stamp it is.
-pub const STAMP_MEMBERS: [&str; 5] = [
+pub const STAMP_MEMBERS: [&str; 6] = [
     "resourceId",
     "contentChecksum",
+    "anchoredTextChecksum",
     "mediaType",
     "entityTypes",
     "machineRead",
@@ -72,23 +74,35 @@ pub fn lower_hex(bytes: &[u8]) -> String {
 }
 
 /// The payload of one chunk's point. The entity types are carried in the
-/// order given, and the checksum and the media type as they are given.
+/// order given, and the checksums and the media type as they are given.
 pub fn chunk_payload(
     resource_id: &ResourceId,
     chunk: &EmbeddingChunk,
-    content_checksum: &str,
-    media_type: &str,
-    entity_types: &[String],
-    machine_read: bool,
+    resource: &ResourcePayload,
 ) -> Map<String, Value> {
     let mut payload = Map::new();
     payload.insert("resourceId".into(), Value::from(resource_id.as_str()));
     payload.insert("chunkIndex".into(), Value::from(chunk.chunk_index));
     payload.insert("text".into(), Value::from(chunk.text.as_str()));
-    payload.insert("contentChecksum".into(), Value::from(content_checksum));
-    payload.insert("mediaType".into(), Value::from(media_type));
-    payload.insert("entityTypes".into(), Value::from(entity_types.to_vec()));
-    if machine_read {
+    payload.insert(
+        "contentChecksum".into(),
+        Value::from(resource.content_checksum.as_str()),
+    );
+    if let Some(checksum) = &resource.anchored_text_checksum {
+        payload.insert(
+            "anchoredTextChecksum".into(),
+            Value::from(checksum.as_str()),
+        );
+    }
+    payload.insert(
+        "mediaType".into(),
+        Value::from(resource.media_type.as_str()),
+    );
+    payload.insert(
+        "entityTypes".into(),
+        Value::from(resource.entity_types.clone()),
+    );
+    if resource.machine_read {
         payload.insert("machineRead".into(), Value::Bool(true));
     }
     payload
@@ -167,11 +181,12 @@ fn member(payload: &Map<String, Value>, name: &str) -> Option<String> {
 
 /// What a point's payload says of its resource as a whole; the chunk's
 /// index and its text are no part of it. A payload with no checksum gives a
-/// stamp with none, as one with no media type does, and one with no entity
-/// types gives an empty list of them.
+/// stamp with none, as one with no anchored text's and one with no media type
+/// do, and one with no entity types gives an empty list of them.
 pub fn stamp_of(payload: &Map<String, Value>) -> ResourceStamp {
     ResourceStamp {
         content_checksum: member(payload, "contentChecksum"),
+        anchored_text_checksum: member(payload, "anchoredTextChecksum"),
         media_type: member(payload, "mediaType"),
         entity_types: entity_types(payload).unwrap_or_default(),
         machine_read: machine_read(payload),
@@ -192,7 +207,7 @@ pub fn annotation_stamp_of(
 }
 
 /// What a search answers of a point: the score the search gave it, and what
-/// its payload says. A result says neither which chunk it is, nor the
+/// its payload says. A result says neither which chunk it is, nor a
 /// checksum, nor the media type, nor an annotation's motivation. A payload
 /// that names no resource, or has no text, is refused: a search has nothing
 /// to answer of such a point.

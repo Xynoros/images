@@ -26,6 +26,22 @@ pub struct EmbeddingChunk {
     pub embedding: Vec<f64>,
 }
 
+/// What every point of a resource says of it, besides the chunk's own index
+/// and text: what the points were made of, and the resource's entity types.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourcePayload {
+    /// The checksum of the resource's bytes.
+    pub content_checksum: String,
+    /// The checksum of the anchored text the chunks were cut from; `None`
+    /// where they were cut from the bytes themselves, decoded.
+    pub anchored_text_checksum: Option<String>,
+    /// What the bytes were read as.
+    pub media_type: String,
+    pub entity_types: Vec<String>,
+    /// Whether the text was read from pixels.
+    pub machine_read: bool,
+}
+
 /// What a point of an annotation says, besides its vector.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnnotationPayload {
@@ -39,11 +55,13 @@ pub struct AnnotationPayload {
     pub machine_read: bool,
 }
 
-/// What a resource's points say of it as a whole: the bytes they were made
-/// of, its entity types, and whether its text was read from pixels.
+/// What a resource's points say of it as a whole: the bytes and the anchored
+/// text they were made of, its entity types, and whether its text was read
+/// from pixels.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResourceStamp {
     pub content_checksum: Option<String>,
+    pub anchored_text_checksum: Option<String>,
     pub media_type: Option<String>,
     pub entity_types: Vec<String>,
     pub machine_read: bool,
@@ -53,6 +71,10 @@ pub struct ResourceStamp {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Declined {
     pub content_checksum: String,
+    /// The checksum of the anchored text that gave none: one that says the
+    /// document was declined, or one with no text in it. `None` where the
+    /// bytes themselves were decoded.
+    pub anchored_text_checksum: Option<String>,
     pub media_type: String,
     /// Why no text was read.
     pub reason: String,
@@ -208,10 +230,7 @@ pub trait VectorStore: VectorReader {
         &self,
         resource_id: &ResourceId,
         chunks: &[EmbeddingChunk],
-        content_checksum: &str,
-        media_type: &str,
-        entity_types: &[String],
-        machine_read: bool,
+        payload: &ResourcePayload,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 
     /// Set the entity types every point of a resource says.

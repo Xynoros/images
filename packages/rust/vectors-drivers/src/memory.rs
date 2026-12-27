@@ -33,8 +33,8 @@ use xynolog_vectors::payload::{
     chunk_payload, resource_of, result_of, stamp_of,
 };
 use xynolog_vectors::store::{
-    AnnotationPayload, AnnotationStamp, Declined, EmbeddingChunk, ResourceStamp, SearchFilter,
-    SearchOptions, StoreError, VectorReader, VectorSearchResult, VectorStore,
+    AnnotationPayload, AnnotationStamp, Declined, EmbeddingChunk, ResourcePayload, ResourceStamp,
+    SearchFilter, SearchOptions, StoreError, VectorReader, VectorSearchResult, VectorStore,
 };
 
 /// One point of the index: its vector, and what it says of itself.
@@ -257,26 +257,15 @@ impl VectorStore for MemoryVectorStore {
         &self,
         resource_id: &ResourceId,
         chunks: &[EmbeddingChunk],
-        content_checksum: &str,
-        media_type: &str,
-        entity_types: &[String],
-        machine_read: bool,
+        payload: &ResourcePayload,
     ) -> Result<(), StoreError> {
         let mut held = self.held();
         take(&mut held.resources, resource_id)?;
         held.declined.remove(resource_id);
         for chunk in chunks {
-            let payload = chunk_payload(
-                resource_id,
-                chunk,
-                content_checksum,
-                media_type,
-                entity_types,
-                machine_read,
-            );
             let point = Point {
                 vector: chunk.embedding.clone(),
-                payload,
+                payload: chunk_payload(resource_id, chunk, payload),
             };
             held.resources
                 .insert(chunk_key(resource_id, chunk.chunk_index), point);
