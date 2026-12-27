@@ -1,8 +1,9 @@
 //! What a request holds of a resource with many annotations: its view, and that
 //! once.
 
+use super::anchored_text::{of, saying};
 use super::unread::{annotation, asked};
-use super::{Kb, PERSON, PICTURE, PLACE, addition, by_hand, upload_of};
+use super::{Kb, PDF, PERSON, PICTURE, PLACE, addition, by_hand, sent as upload_sent, upload_of};
 use crate::surface::{added, recorded};
 use crate::{browse, content};
 use axum::http::StatusCode;
@@ -15,7 +16,7 @@ use xynolog::channels::{
 };
 
 const MANY: usize = 3000;
-const SHOWN: &str = "file://a.png";
+const SHOWN: &str = "file://a.pdf";
 
 /// The most memory, in bytes, that a thread held at one time which did nothing
 /// but `asked`.
@@ -34,7 +35,7 @@ fn a_request_holds_the_view_of_its_resource_once() {
     let kb = Kb::new();
     let mut resource = String::new();
     by_hand(async {
-        resource = kb.resource(SHOWN, PICTURE).await;
+        resource = kb.shown_as(PDF, SHOWN, PICTURE).await;
         let many = (0..MANY).map(|number| annotation(&format!("ann-{number}"), &resource));
         let many: Vec<_> = many.collect();
         let batch = json!({ "_userId": PERSON, "resourceId": resource, "annotations": many });
@@ -96,12 +97,21 @@ fn a_request_holds_the_view_of_its_resource_once() {
     } });
     let bytes = json!({ "storageUri": SHOWN, "byteSize": PICTURE.len() });
     let sent = |answer: Response| assert_eq!(answer.status(), StatusCode::OK);
-    let added = most_held(async {
+    let file_added = most_held(async {
         sent(added(&kb.archivist, &resource, addition(PLACE)).await);
     });
+    let add_text = || {
+        let content = content::checksum(PICTURE);
+        let text = upload_sent("a text", &of(&content, &[]), &[("file", &saying("A"))]);
+        most_held(async {
+            sent(added(&kb.archivist, &resource, text).await);
+        })
+    };
+    let text_added = add_text();
+    let text_sent_again = add_text();
     // Sent before with no further file, as it stood when it was cut short.
     let sent_again = most_held(async {
-        let fields = [("storageUri", SHOWN), ("format", "image/png")];
+        let fields = [("storageUri", SHOWN), ("format", PDF)];
         let further: (&str, &[u8]) = ("file://further.drawing", b"another file");
         let further = upload_of(SHOWN, &fields, PICTURE, &[further]);
         sent(recorded(&kb.archivist, further).await);
@@ -124,7 +134,9 @@ fn a_request_holds_the_view_of_its_resource_once() {
             ("a batch", request(MarkCommit::NAME, batch)),
             ("an annotation made", request(MarkCreateRequest::NAME, made)),
             ("new bytes", request(YieldUpdate::NAME, bytes)),
-            ("a file added", added),
+            ("a file added", file_added),
+            ("its text added", text_added),
+            ("its text sent again", text_sent_again),
             ("an upload sent again", sent_again),
             (
                 "a copy that archives it",
@@ -134,5 +146,5 @@ fn a_request_holds_the_view_of_its_resource_once() {
     );
     let view = kb.archivist.held_view(&resource).expect("it is read");
     assert_eq!(view.expect("it is there")["resource"]["archived"], true);
-    assert_eq!(kb.held(&resource).len(), 3, "each file was recorded");
+    assert_eq!(kb.held(&resource).len(), 4, "each file was recorded");
 }
