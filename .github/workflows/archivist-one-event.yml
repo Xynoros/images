@@ -5,7 +5,7 @@ name: The Archivist's requests, one event at a time, measured
 
 on:
   push:
-    branches: [2026-12-26-one_event_requests_measured]
+    branches: [2026-12-26-one_event_2gb_measured]
 
 permissions:
   contents: read
@@ -19,7 +19,7 @@ env:
   GIVEN_BACK: dirty_decay_ms:0,muzzy_decay_ms:0
 
 concurrency:
-  group: archivist-one-event-requests
+  group: archivist-one-event-2gb
   cancel-in-progress: true
 
 jobs:
