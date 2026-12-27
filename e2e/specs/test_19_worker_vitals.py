@@ -1,0 +1,101 @@
+"""The worker's `/health`: what it says of each knowledge base and each engine, and that a job moves it.
+
+A health answer that says `ok` whether or not the claims are moving makes a
+hung worker invisible. Those who read it are no part of the worker: the image's
+health check, `xynolog start`, and whoever asks it by hand. So its own tests
+can't tell what a running stack serves, and this holds that to Protocol's
+`WorkerHealth`. The shape is closed: nothing of the configuration beside which
+the vitals are made, a provider's key among it, can be in an answer that is one.
+
+Times are compared with the worker's own and never with this machine's: the
+clocks of containers differ.
+
+Which engine each job has is `test_18_engines`' matter.
+"""
+
+import re
+from datetime import datetime
+
+import httpx
+import pytest
+from xynolog.identity import kb_did
+from xynolog.required import read_as, said
+from xynolog.types import Engine, Fault, HighlightingJobParams, WorkerEngineHealth, WorkerHealth, WorkerKnowledgeBaseHealth
+
+from suite.documents import Document, upload_copy
+from suite.jobs import JOBS, done, named
+from suite.sign_in import Client, gateway
+from suite.waiting import eventually
+
+
+async def health_of(domain: str) -> WorkerKnowledgeBaseHealth:
+    """What the worker says of the knowledge base at `domain`, where it is working.
+
+    It is at port 24100 of the gateway's host, where the launcher publishes it.
+    """
+    url = f"{gateway().protocol}://{gateway().host}:24100/health"
+    async with httpx.AsyncClient() as http:
+        answer = (await http.get(url)).raise_for_status()
+    health = read_as(WorkerHealth, answer.content, WorkerHealth.model_validate)
+    assert not isinstance(health, Fault), f"{url} is not a WorkerHealth: {said(health)}"
+    (served,) = [each for each in health.knowledge_bases if each.domain == domain]
+    assert served.state == "working", served
+    return served
+
+
+def by_engine(served: WorkerKnowledgeBaseHealth) -> dict[Engine, WorkerEngineHealth]:
+    """The vitals of each engine, which is listed once."""
+    assert served.engines is not None, "a worker that is working names its engines"
+    engines = {vitals.engine: vitals for vitals in served.engines}
+    assert len(engines) == len(served.engines), "each engine is listed once"
+    return engines
+
+
+def at(time: str | None) -> datetime:
+    assert time is not None
+    return datetime.fromisoformat(time)
+
+
+@pytest.mark.model
+@pytest.mark.limit(120)
+async def test_the_answer_is_the_contracts_and_one_real_job_moves_its_engines_vitals(client: Client) -> None:
+    domain = (await client.browse.kb()).domain
+    served = await health_of(domain)
+    assert served.did is not None
+    assert re.fullmatch(f"{re.escape(kb_did(domain))}:agents:[^:]+", served.did), "the worker is one agent of the knowledge base"
+    before = by_engine(served)
+    for vitals in before.values():
+        assert {named(jobs) for jobs in vitals.jobs} <= JOBS, f"{vitals.engine} claims jobs a claim can name"
+    highlighter, *_ = [engine for engine, vitals in before.items() if "mark.highlighting" in map(named, vitals.jobs)]
+
+    resource_id = await upload_copy(
+        client,
+        Document(
+            "Worker Vitals Lifecycle",
+            "text/plain",
+            b"Mitochondria generate ATP through oxidative phosphorylation. "
+            b"The electron transport chain pumps protons across the inner membrane. "
+            b"ATP synthase converts the proton gradient into chemical energy.",
+        ),
+    )
+    done(await client.mark.delegate(resource_id, HighlightingJobParams(motivation="highlighting", source_language="en")))
+
+    # The client hears that the job is complete at about the time the worker writes it down, in no order.
+    async def vitals_now() -> dict[Engine, WorkerEngineHealth]:
+        return by_engine(await health_of(domain))
+
+    after = await eventually(
+        vitals_now,
+        lambda now: now[highlighter].jobs_completed > before[highlighter].jobs_completed and now[highlighter].active_job is None,
+        f"{highlighter} has completed more than {before[highlighter].jobs_completed} jobs and holds none",
+        seconds=30,
+    )
+    moved = after[highlighter]
+    assert at(moved.last_finished_at) >= at(moved.last_claim_at), "the job was claimed, and then it was finished"
+    if before[highlighter].last_finished_at is not None:
+        assert at(moved.last_finished_at) > at(before[highlighter].last_finished_at)
+    assert moved.last_activity_at is not None
+    assert moved.last_queued_event_at is not None, "a claim follows a job:queued the worker was told of"
+
+    for engine in after.keys() & before.keys():
+        assert after[engine].jobs_completed >= before[engine].jobs_completed, f"{engine}: a count since the worker started only grows"

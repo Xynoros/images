@@ -5,58 +5,64 @@
 A document of its own, something done to it, and what the knowledge base
 holds afterwards:
 
-```ts
-// specs/NN-short-name.spec.ts
-import { PHOTOSYNTHESIS, uploadCopy } from '../fixtures/documents';
-import { doneBy } from '../fixtures/jobs';
-import { test, expect } from '../fixtures/test';
+```python
+# specs/test_NN_short_name.py
+"""What it guards, and what is broken when it fails."""
 
-test.describe('short description', () => {
-  test('does the thing', async ({ client, otherClient }) => {
-    const resourceId = await uploadCopy(client, PHOTOSYNTHESIS);
+from xynolog.types import LinkingJobParams
 
-    doneBy(
-      await client.mark.delegate(resourceId, {
-        motivation: 'linking',
-        entityTypes: ['Concept'],
-      }),
-    );
+from suite.documents import PHOTOSYNTHESIS, upload_copy
+from suite.jobs import done
+from suite.sign_in import Client
 
-    // Read by another session: this is what was stored.
-    const stored = await otherClient.browse.annotations(resourceId).fresh();
-    expect(stored.length).toBeGreaterThan(0);
-  });
-});
+
+async def test_what_is_so_in_words(client: Client, other_client: Client) -> None:
+    resource_id = await upload_copy(client, PHOTOSYNTHESIS)
+
+    done(await client.mark.delegate(resource_id, LinkingJobParams(motivation="linking", entity_types=["Concept"])))
+
+    # Read by another session: this is what was stored.
+    assert await other_client.browse.annotations(resource_id).fresh(), "the job stored references"
 ```
 
-## The fixtures
+`make test-python` checks a spec's types, lints and format, and that it can be
+imported, without a stack.
 
-`test`, from [`fixtures/test.ts`](../fixtures/test.ts), is Playwright's with
-these. Each is made only for a test that names it.
+## What a spec is given
+
+Two fixtures, from [`specs/conftest.py`](../specs/conftest.py). Each is made
+only for a test that names it.
 
 | Fixture | What it is |
 |---|---|
-| `client` | A `XynologClient` of `@xynolog/sdk`, signed in for this test, and disposed when it ends. That ends its live queries too, so a test unsubscribes nothing. |
-| `otherClient` | A second sign-in of the same person. What it reads comes from the knowledge base, never from what `client` holds; what `client` hears of its doing came over the wire. |
+| `client` | A `XynologClient` of the Python SDK, signed in for this test, and closed when it ends. |
+| `other_client` | A second sign-in of the same person. What it reads comes from the knowledge base, never from what `client` holds; what `client` hears of its doing came over the wire. |
 
-The [spans of a failed test](jaeger.md) are attached with no fixture named.
+The [spans of a failed test](jaeger.md) are kept with no fixture named.
 
-Beside it, one file each:
+Three marks:
 
-- [`documents.ts`](../fixtures/documents.ts) — the documents, and `uploadCopy`.
-- [`live-query.ts`](../fixtures/live-query.ts) — `show`, a live query held
-  open, as an app holds it.
-- [`jobs.ts`](../fixtures/jobs.ts) — `doneBy`, what a completed job did. A job
+| Mark | What it says |
+|---|---|
+| `@pytest.mark.limit(seconds)` | How long the test may take, when a minute is not enough. A test over its limit fails. |
+| `@pytest.mark.slow` | It takes many minutes, so it runs only when a `-m` names it. |
+| `@pytest.mark.model` | It passes or fails on what the inference model returns. |
+
+And [`suite/`](../suite), one file each:
+
+- [`documents.py`](../suite/documents.py) — the documents, and `upload_copy`.
+- [`waiting.py`](../suite/waiting.py) — `shows`, what a live query shows once it
+  is as expected; `eventually`, for what no event tells of; `within`, for any
+  other wait.
+- [`jobs.py`](../suite/jobs.py) — `done`, what a completed job did. A job
   that could read nothing completes too, so its completion alone proves
   nothing.
-- [`generated.ts`](../fixtures/generated.ts) — `expectGeneratedAt`, a
-  generation's artifact read back.
-- [`anchored-text.ts`](../fixtures/anchored-text.ts) — a PDF's text once a
-  worker has read it, and the selectors of a rectangle on a page.
-- [`large-document.ts`](../fixtures/large-document.ts) — a text too long for
+- [`generated.py`](../suite/generated.py) — `assert_generated_at`, a
+  generation's resource read back.
+- [`large_document.py`](../suite/large_document.py) — a text too long for
   one inference call.
-- [`sdk-session.ts`](../fixtures/sdk-session.ts) — `signInSession`, the
-  sign-in itself, for a spec that needs more of it than a client.
+- [`sign_in.py`](../suite/sign_in.py) — `signed_in`, the sign-in itself, for a
+  client that several tests share.
 
 ## A document of the test's own
 
@@ -67,8 +73,8 @@ of what a job added would be wrong on the second run.
 
 The knowledge base is shared all the same, and so is what is not in a
 resource: the vocabulary, the search index, the queue. Give what a test adds
-there a name of the run's (`e2e-…-${Date.now()}`), and assert on that name,
-never on a count of everything.
+there a name of the run's (`f"e2e-…-{time.time_ns()}"`), and assert on that
+name, never on a count of everything.
 
 A test makes the state it needs, so there is nothing to skip for. Never leave
 a test passing because it silently returned early.
@@ -80,20 +86,24 @@ every entity it extracted, and for one that wrote its artifact somewhere else
 than it was told.
 
 "The annotations are on the resource when another session reads it" is a
-strong one. Read back with `otherClient`, by `.fresh()`, which asks the
+strong one. Read back with `other_client`, by `.fresh()`, which asks the
 knowledge base and never answers from a cache.
 
 ## Wait for things, not for time
 
 - A command or an upload is answered once it is recorded, and a job completes
   once what it made is. A `.fresh()` read after either sees it: do not poll.
-- What follows later needs `expect.poll`: a PDF's text, which a worker reads,
-  the search index, which the Smelter fills, and another session's live query,
-  which an event refreshes.
+- `shows` waits for what an event brings to a live query, such as what another
+  session did. Hold the query open (`async with query:`) from before that, as
+  an app does while it shows it: one that is not held is only asked again.
+- `eventually` asks again and again. It is for what no event tells of: the
+  search index, which the Smelter fills.
 - To prove that something did *not* arrive, send something later the same way
   and wait for that
-  ([`17-tag-schema-single-delivery`](../specs/17-tag-schema-single-delivery.spec.ts)).
+  ([`test_17_tag_schema_single_delivery`](../specs/test_17_tag_schema_single_delivery.py)).
   A sleep proves nothing on a slow machine and wastes time on a fast one.
+- Wait for several things at once with `asyncio.gather`. A wait that fails
+  inside a `TaskGroup` comes out as an exception group, with its reason buried.
 
 ## What to target
 

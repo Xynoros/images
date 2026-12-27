@@ -37,7 +37,7 @@ jobs:
   sdk:
     uses: xynolog/sdk/.github/workflows/upstream.yml@e84be858c26d951a899e0823659d77937bf8303e
     with:
-      languages: typescript rust
+      languages: typescript python rust
       release: false
 
   checks:

@@ -110,15 +110,17 @@ Failure modes — each obvious from a missing line:
 
 ## In this suite
 
-The suite's clients run in Node, so the environment switches their log on.
-`make e2e` passes the variable to the suite's container:
+The environment switches the log of the suite's clients on. `make e2e` and
+`e2e/run.sh` both pass the variable to the specs' container:
 
 ```sh
 XYNOLOG_BUS_LOG=1 make e2e
 ```
 
-A run of your own passes it with `-e XYNOLOG_BUS_LOG=1`. The lines a test
-writes are in the terminal as it runs, and in its report under `stderr`.
+The lines of a test that failed are in the terminal under `Captured stderr`,
+and those of every test are in `e2e/test-results/report.xml`. With `-s` among
+pytest's arguments they are in the terminal as they are written, and nowhere
+else.
 
 They are there to be read when a test fails. A spec asserts on what the SDK
 gives it, and on what the knowledge base holds when another session reads it
