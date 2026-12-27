@@ -8,21 +8,30 @@
 //! Archivist records one event of. It is well formed, as a record is: a
 //! resource is made before anything else happens to it, nothing happens to an
 //! archived resource but its unarchiving and its being given bytes or another
-//! file, and an annotation has an id no other has and is removed once. A Smelter is delivered the events in their order:
-//! all of them or some, once or twice, having caught up before the next change
-//! or still at work on the one before.
+//! file, an anchored text is of bytes its resource has or had and is another
+//! than the one those had, and an annotation has an id no other has and is
+//! removed once. A Smelter is delivered the events in their order: all of them
+//! or some, once or twice, having caught up before the next change or still at
+//! work on the one before.
 //!
 //! The index is held to a fold written here, which shares nothing with the
 //! Smelter's code and works nothing out of bytes or of a quote. Each of the
-//! bytes a resource may be given is stated with what it comes to, and each
-//! quote with whether it quotes text. From those the fold says what an index
-//! is to hold: a resource has points if and only if it is not archived and its
-//! bytes give text, the points carry the checksum of its bytes, the media type
-//! they were read as and its entity types, and an annotation has a point if
-//! and only if its resource is not archived and it quotes text, which carries
-//! the entity types its body states. A resource that is not archived, whose
-//! type has text and whose bytes give none, is remembered as declined, by those
-//! bytes, that type and the reason.
+//! bytes and each anchored text a resource may be given is stated with what it
+//! comes to, and each quote with whether it quotes text. From those the fold
+//! says what an index is to hold: a resource has points if and only if it is
+//! not archived and its bytes, or its anchored text of them, give text, the
+//! points carry the checksums of both, the media type of its bytes and its
+//! entity types, and an annotation has a point if and only if its resource is
+//! not archived and it quotes text, which carries the entity types its body
+//! states. A resource that is not archived, whose type has text and which has
+//! none, is remembered as declined, by the same checksums and type and the
+//! reason.
+//!
+//! **A document that waits for a text of the bytes it has is decided nothing
+//! of,** and the index holds of it what it held before: what was last decided
+//! of it since it was last archived. A Smelter that took a change after a later
+//! one was made, or never, may have made any decision there was to make at some
+//! time, or none, and the document is held to that much.
 //!
 //! One property begins a reconcile in the middle of a history, and goes on
 //! making changes while the reconcile reads and works. What a reconcile plans,
@@ -44,7 +53,7 @@ use serde_json::{Map, Value, json};
 use tokio::task::yield_now;
 use xynolog_service::follower::Cursors;
 
-use rig::{Index, Kept, Rig, Setup, World, checksum_of, drawn};
+use rig::{Index, Kept, Rig, Setup, World, checksum_of, declining, read_from_pixels, saying};
 
 const RESOURCES: [&str; 3] = ["res-a", "res-b", "res-c"];
 const ENTITY_TYPES: [&str; 3] = ["Person", "Place", "Treaty"];
@@ -56,8 +65,7 @@ const MOST_CHANGES: usize = 16;
 const MARKDOWN: &str = "text/markdown";
 /// Another.
 const PLAIN: &str = "text/plain";
-/// A media type whose text is derived from its bytes: here by a reader that
-/// was told what one document draws.
+/// A media type whose text is derived: its anchored text, once it has one.
 const PDF: &str = "application/pdf";
 /// A media type that has no text.
 const PNG: &str = "image/png";
@@ -66,58 +74,112 @@ const PNG: &str = "image/png";
 const WITH_TEXT: [&str; 3] = [MARKDOWN, PLAIN, PDF];
 
 /// The most turns a scenario gives a reconcile to ask for the catalog. Its
-/// read of the store, which comes first, takes far fewer.
+/// read of the index, which comes first, takes far fewer.
 const TURNS: usize = 100_000;
 
+/// What the bytes of a resource come to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ComeTo {
+    /// They are its text.
+    Text,
+    /// Nothing is indexed of them, for this reason.
+    Nothing(&'static str),
+    /// Whatever the anchored text of them comes to, once there is one.
+    ItsAnchoredText,
+}
+
 /// Bytes a resource may be given, the media type they are stored under, and
-/// why nothing of them is indexed: `None` for bytes that give text.
+/// what they come to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Stored {
     data: &'static [u8],
     media_type: &'static str,
-    declined: Option<&'static str>,
+    come_to: ComeTo,
 }
 
-const DOCUMENT: Stored = Stored {
-    data: b"%PDF-1.7 the one document the reader was told of",
-    media_type: PDF,
-    declined: None,
-};
+/// An anchored text a document may be given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AnchoredText {
+    WrittenOut(&'static str),
+    FromPixels(&'static str),
+    /// One that has nothing in it but white space.
+    Blank,
+    /// One that says why its document gave no text.
+    Declined(&'static str),
+}
+
+impl AnchoredText {
+    fn bytes(self) -> Vec<u8> {
+        match self {
+            AnchoredText::WrittenOut(words) => saying(words),
+            AnchoredText::FromPixels(words) => read_from_pixels(words),
+            AnchoredText::Blank => saying(" \n "),
+            AnchoredText::Declined(reason) => declining(reason),
+        }
+    }
+
+    /// Why nothing is indexed of it: `None` for one with text.
+    fn declined(self) -> Option<&'static str> {
+        match self {
+            AnchoredText::WrittenOut(_) | AnchoredText::FromPixels(_) => None,
+            AnchoredText::Blank => Some("empty"),
+            AnchoredText::Declined(reason) => Some(reason),
+        }
+    }
+}
+
+/// Every anchored text a document here may be given.
+const ANCHORED_TEXTS: [AnchoredText; 5] = [
+    AnchoredText::WrittenOut("The treaty of 1804 was signed at St. Louis."),
+    AnchoredText::FromPixels("The treaty of 1804 was signed at St. Louis."),
+    AnchoredText::FromPixels("Tke treaty af 1804"),
+    AnchoredText::Blank,
+    AnchoredText::Declined("no-text-layer"),
+];
 
 /// Everything a resource here may be given.
-const CONTENTS: [Stored; 7] = [
+const CONTENTS: [Stored; 8] = [
     Stored {
         data: b"# The treaty of 1804\n\nSigned at St. Louis, and disputed ever after.\n",
         media_type: MARKDOWN,
-        declined: None,
+        come_to: ComeTo::Text,
     },
     Stored {
         data: b"Black Hawk led a band of the Sauk back across the Mississippi in 1832.",
         media_type: MARKDOWN,
-        declined: None,
+        come_to: ComeTo::Text,
     },
     // The same bytes under another type that has text: a resource recorded again with them has other points.
     Stored {
         data: b"Black Hawk led a band of the Sauk back across the Mississippi in 1832.",
         media_type: PLAIN,
-        declined: None,
+        come_to: ComeTo::Text,
     },
     // One character, and it is not white space: a text.
     Stored {
         data: b"\x1f",
         media_type: MARKDOWN,
-        declined: None,
+        come_to: ComeTo::Text,
     },
     Stored {
         data: " \n\t\u{85}\u{3000}".as_bytes(),
         media_type: MARKDOWN,
-        declined: Some("empty"),
+        come_to: ComeTo::Nothing("empty"),
     },
-    DOCUMENT,
+    Stored {
+        data: b"%PDF-1.7 one document",
+        media_type: PDF,
+        come_to: ComeTo::ItsAnchoredText,
+    },
+    Stored {
+        data: b"%PDF-1.7 another document",
+        media_type: PDF,
+        come_to: ComeTo::ItsAnchoredText,
+    },
     Stored {
         data: b"\x89PNG\r\n\x1a\n and nothing a reader of text reads",
         media_type: PNG,
-        declined: Some("no-extractor"),
+        come_to: ComeTo::Nothing("no-extractor"),
     },
 ];
 
@@ -142,6 +204,9 @@ enum Change {
     Put(&'static str, Stored),
     /// A resource is given a file beside its display.
     AddFile(&'static str, Stored),
+    /// A resource is given an anchored text of these bytes, which it has or
+    /// had.
+    AddText(&'static str, &'static [u8], AnchoredText),
     Tag(&'static str, &'static str),
     Untag(&'static str, &'static str),
     Archive(&'static str),
@@ -160,6 +225,9 @@ fn made(world: &World, change: &Change) -> Value {
         Change::Put(resource, stored) => world.put(resource, stored.data, stored.media_type),
         Change::AddFile(resource, stored) => {
             world.add_file(resource, stored.data, stored.media_type)
+        }
+        Change::AddText(resource, data, text) => {
+            world.add_text_of(resource, &checksum_of(data), &text.bytes())
         }
         Change::Tag(resource, entity_type) => world.tag(resource, entity_type),
         Change::Untag(resource, entity_type) => world.untag(resource, entity_type),
@@ -194,6 +262,8 @@ struct Drawn {
     resource: Pick,
     kind: Pick,
     content: Pick,
+    document: Pick,
+    text: Pick,
     entity_type: Pick,
     quote: Pick,
     annotation: Pick,
@@ -208,13 +278,27 @@ fn drawn_change() -> impl Strategy<Value = Drawn> {
         any::<Pick>(),
         any::<Pick>(),
         any::<Pick>(),
+        any::<Pick>(),
+        any::<Pick>(),
         subsequence(ENTITY_TYPES.to_vec(), 0..=2),
     )
         .prop_map(
-            |(resource, kind, content, entity_type, quote, annotation, retagged)| Drawn {
+            |(
                 resource,
                 kind,
                 content,
+                document,
+                text,
+                entity_type,
+                quote,
+                annotation,
+                retagged,
+            )| Drawn {
+                resource,
+                kind,
+                content,
+                document,
+                text,
                 entity_type,
                 quote,
                 annotation,
@@ -227,6 +311,7 @@ fn drawn_change() -> impl Strategy<Value = Drawn> {
 enum Kind {
     Put,
     AddFile,
+    AddText,
     Tag,
     Untag,
     Archive,
@@ -237,7 +322,7 @@ enum Kind {
 }
 
 /// What may happen to a resource that is there and is not archived, whether
-/// or not it has an annotation.
+/// or not it has an annotation or was ever a document.
 const WHATEVER_IS_ON_IT: [Kind; 6] = [
     Kind::Put,
     Kind::AddFile,
@@ -247,6 +332,9 @@ const WHATEVER_IS_ON_IT: [Kind; 6] = [
     Kind::Annotate,
 ];
 
+/// The bytes of a document, and the anchored text of them it was given last.
+type Document = (&'static [u8], Option<AnchoredText>);
+
 /// What has happened in a history that is being made: what the next change is
 /// kept well formed by.
 #[derive(Default)]
@@ -255,6 +343,9 @@ struct SoFar {
     archived: BTreeSet<&'static str>,
     /// The annotations on each resource that were not removed.
     on: BTreeMap<&'static str, Vec<String>>,
+    /// The documents each resource is or was, the last one last, and the
+    /// anchored text each has.
+    documents: BTreeMap<&'static str, Vec<Document>>,
     minted: u64,
 }
 
@@ -263,7 +354,7 @@ impl SoFar {
     /// have by what has happened so far, which is added to.
     fn change(&mut self, resource: &'static str, drawn: &Drawn) -> Change {
         let on = self.on.get(resource).cloned().unwrap_or_default();
-        let kinds: Vec<Kind> = if !self.there.contains(resource) {
+        let mut kinds: Vec<Kind> = if !self.there.contains(resource) {
             vec![Kind::Put]
         } else if self.archived.contains(resource) {
             vec![Kind::Unarchive, Kind::Put, Kind::AddFile]
@@ -272,11 +363,37 @@ impl SoFar {
         } else {
             [&WHATEVER_IS_ON_IT[..], &[Kind::Retag, Kind::Unannotate]].concat()
         };
+        if self.documents.contains_key(resource) {
+            // As often as the bytes a text is of, whose two documents are two of eight.
+            kinds.extend([Kind::AddText; 3]);
+        }
         match *drawn.kind.get(&kinds) {
             Kind::Put => {
                 self.there.insert(resource);
                 self.on.entry(resource).or_default();
-                Change::Put(resource, *drawn.content.get(&CONTENTS))
+                let stored = *drawn.content.get(&CONTENTS);
+                if stored.come_to == ComeTo::ItsAnchoredText {
+                    let documents = self.documents.entry(resource).or_default();
+                    let had = documents.iter().position(|(data, _)| *data == stored.data);
+                    let text = had.and_then(|had| documents.remove(had).1);
+                    documents.push((stored.data, text));
+                }
+                Change::Put(resource, stored)
+            }
+            Kind::AddText => {
+                let documents = self
+                    .documents
+                    .get_mut(resource)
+                    .expect("a resource that was a document");
+                let which = drawn.document.index(documents.len());
+                let (data, text) = &mut documents[which];
+                let others: Vec<AnchoredText> = ANCHORED_TEXTS
+                    .into_iter()
+                    .filter(|other| Some(*other) != *text)
+                    .collect();
+                let given = *drawn.text.get(&others);
+                *text = Some(given);
+                Change::AddText(resource, data, given)
             }
             Kind::AddFile => Change::AddFile(resource, *drawn.content.get(&CONTENTS)),
             Kind::Tag => Change::Tag(resource, drawn.entity_type.get(&ENTITY_TYPES)),
@@ -345,21 +462,46 @@ fn histories() -> impl Strategy<Value = History> {
         })
 }
 
-/// The checksum and the media type a resource's points carry, and their
-/// entity types.
-type Points = (Option<String>, Option<String>, BTreeSet<String>);
+/// What was read of a resource: the checksum of its bytes, that of its
+/// anchored text where its text is one, and the media type of its bytes.
+type Source = (String, Option<String>, String);
+
+/// What a resource's points say of it: what they were made from, whether that
+/// was read from pixels, and its entity types.
+type Points = (Source, bool, BTreeSet<String>);
 
 /// What an index holds, as far as the fold says it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct Holds {
     /// Each resource that has points.
     resources: BTreeMap<String, Points>,
-    /// Each resource the index remembers declining: the checksum of its
-    /// bytes, the media type they were read as, and the reason.
-    declined: BTreeMap<String, (String, String, String)>,
+    /// Each resource the index remembers declining: what was read, and the
+    /// reason.
+    declined: BTreeMap<String, (Source, String)>,
     /// Each annotation that has a point: the resource it is on, the text it
     /// quotes, and its entity types.
     annotations: BTreeMap<String, (String, String, BTreeSet<String>)>,
+}
+
+impl Holds {
+    /// What is held of one resource, its annotations left out, taken out.
+    fn taken(&mut self, resource: &str) -> Holds {
+        let mut taken = Holds::default();
+        taken
+            .resources
+            .extend(self.resources.remove_entry(resource));
+        taken.declined.extend(self.declined.remove_entry(resource));
+        taken
+    }
+}
+
+/// What is decided of a resource by the text it has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Decision {
+    source: Source,
+    from_pixels: bool,
+    /// Why it is skipped, where it is.
+    declined: Option<&'static str>,
 }
 
 /// A knowledge base after a history, as far as the fold reads it.
@@ -367,8 +509,15 @@ struct Holds {
 struct Folded {
     /// The bytes each resource has.
     stored: BTreeMap<&'static str, Stored>,
+    /// Each anchored text, by its resource and the bytes it is of.
+    texts: BTreeMap<(&'static str, &'static [u8]), AnchoredText>,
     entity_types: BTreeMap<&'static str, BTreeSet<String>>,
     archived: BTreeSet<&'static str>,
+    /// What was last decided of each resource since it was last archived, by
+    /// a Smelter that took each change before the next was made.
+    decided: BTreeMap<&'static str, Decision>,
+    /// Every decision there was to make of a resource at some time.
+    ever: BTreeMap<&'static str, Vec<Decision>>,
     /// Each annotation that quotes text and was not removed: the resource it
     /// is on, and the text.
     quoting: BTreeMap<String, (&'static str, &'static str)>,
@@ -385,6 +534,11 @@ fn folded(changes: &[Change]) -> Folded {
             Change::Put(resource, stored) => {
                 folded.stored.insert(resource, *stored);
                 folded.entity_types.entry(resource).or_default();
+                folded.decide(resource);
+            }
+            Change::AddText(resource, data, text) => {
+                folded.texts.insert((resource, data), *text);
+                folded.decide(resource);
             }
             // What is indexed is the display.
             Change::AddFile(..) => {}
@@ -404,9 +558,11 @@ fn folded(changes: &[Change]) -> Folded {
             }
             Change::Archive(resource) => {
                 folded.archived.insert(resource);
+                folded.decided.remove(resource);
             }
             Change::Unarchive(resource) => {
                 folded.archived.remove(resource);
+                folded.decide(resource);
             }
             Change::Annotate(resource, annotation, quote) => {
                 // An annotation is made with a body that states no entity type.
@@ -434,38 +590,85 @@ fn folded(changes: &[Change]) -> Folded {
 }
 
 impl Folded {
-    /// What an index is to hold. `unread` names a resource whose bytes cannot
-    /// be read, which has no points whatever they are.
-    fn index(&self, unread: Option<&str>) -> Holds {
-        let decided = self.stored.iter().filter(|(resource, _)| {
-            !self.archived.contains(*resource) && Some(**resource) != unread
-        });
-        let mut holds = Holds::default();
-        for (resource, stored) in decided {
-            match stored.declined {
-                None => {
-                    holds.resources.insert(
-                        (*resource).to_owned(),
-                        (
-                            Some(checksum_of(stored.data)),
-                            Some(stored.media_type.to_owned()),
-                            self.entity_types[resource].clone(),
-                        ),
-                    );
-                }
-                // A type with no text is told from the catalog, and nothing is remembered of it.
-                Some(reason) if WITH_TEXT.contains(&stored.media_type) => {
-                    holds.declined.insert(
-                        (*resource).to_owned(),
-                        (
-                            checksum_of(stored.data),
-                            stored.media_type.to_owned(),
-                            reason.to_owned(),
-                        ),
-                    );
-                }
-                Some(_) => {}
+    /// What is decided of a resource now: `None` where it waits for a text of
+    /// the bytes it has, and of an archived one.
+    fn decision(&self, resource: &'static str) -> Option<Decision> {
+        if self.archived.contains(resource) {
+            return None;
+        }
+        let stored = self.stored[resource];
+        let (text, declined) = match stored.come_to {
+            ComeTo::Text => (None, None),
+            ComeTo::Nothing(reason) => (None, Some(reason)),
+            ComeTo::ItsAnchoredText => {
+                let text = *self.texts.get(&(resource, stored.data))?;
+                (Some(text), text.declined())
             }
+        };
+        Some(Decision {
+            source: (
+                checksum_of(stored.data),
+                text.map(|text| checksum_of(&text.bytes())),
+                stored.media_type.to_owned(),
+            ),
+            from_pixels: matches!(text, Some(AnchoredText::FromPixels(_))),
+            declined,
+        })
+    }
+
+    fn decide(&mut self, resource: &'static str) {
+        if let Some(decision) = self.decision(resource) {
+            self.ever
+                .entry(resource)
+                .or_default()
+                .push(decision.clone());
+            self.decided.insert(resource, decision);
+        }
+    }
+
+    /// The resources that wait for a text of the bytes they have.
+    fn waiting(&self) -> Vec<&'static str> {
+        self.stored
+            .keys()
+            .copied()
+            .filter(|resource| {
+                !self.archived.contains(resource) && self.decision(resource).is_none()
+            })
+            .collect()
+    }
+
+    /// What an index holds of a resource this was decided of, its annotations
+    /// left out.
+    fn held(&self, resource: &str, decision: &Decision) -> Holds {
+        let mut held = Holds::default();
+        let Decision {
+            source,
+            from_pixels,
+            declined,
+        } = decision.clone();
+        match declined {
+            None => {
+                let points = (source, from_pixels, self.entity_types[resource].clone());
+                held.resources.insert(resource.to_owned(), points);
+            }
+            // A type with no text is told from the catalog, and nothing is remembered of it.
+            Some("no-extractor") => {}
+            Some(reason) => {
+                held.declined
+                    .insert(resource.to_owned(), (source, reason.to_owned()));
+            }
+        }
+        held
+    }
+
+    /// What an index is to hold, made by a Smelter that took each change
+    /// before the next was made.
+    fn index(&self) -> Holds {
+        let mut holds = Holds::default();
+        for (resource, decision) in &self.decided {
+            let held = self.held(resource, decision);
+            holds.resources.extend(held.resources);
+            holds.declined.extend(held.declined);
         }
         for (annotation, (on, quote)) in &self.quoting {
             if !self.archived.contains(on) {
@@ -482,35 +685,60 @@ impl Folded {
         holds
     }
 
-    /// What a Smelter that indexed each resource is to have signalled of it
-    /// last on `smelt:settled`: of each that is not archived, since nothing is
-    /// decided of an archived one.
-    fn decisions(&self) -> BTreeMap<String, rig::Signal> {
-        self.stored
-            .iter()
-            .filter(|(resource, _)| !self.archived.contains(*resource))
-            .map(|(resource, stored)| {
-                let outcome = if stored.declined.is_some() {
-                    "skipped"
-                } else {
-                    "indexed"
-                };
-                let decision = (
-                    (*resource).to_owned(),
-                    checksum_of(stored.data),
-                    outcome.to_owned(),
-                    stored.declined.map(str::to_owned),
-                );
-                ((*resource).to_owned(), decision)
-            })
-            .collect()
+    /// The same, of an index that was filled at once from the knowledge base
+    /// as it is: it holds nothing of a document that waits for a text.
+    fn index_filled(&self) -> Holds {
+        let mut holds = self.index();
+        for resource in self.waiting() {
+            holds.taken(resource);
+        }
+        holds
+    }
+
+    /// Hold an index to what this knowledge base says, where the changes may
+    /// have been taken late or missed. `unread` names a resource whose bytes
+    /// cannot be read, of which it is to hold nothing whatever they are.
+    fn assert_is_what(&self, mut held: Holds, unread: Option<&str>) {
+        let mut said = self.index_filled();
+        if let Some(unread) = unread {
+            said.taken(unread);
+        }
+        for resource in self.waiting() {
+            if Some(resource) == unread {
+                continue;
+            }
+            let kept = held.taken(resource);
+            let mut ever = self.ever.get(resource).into_iter().flatten();
+            assert!(
+                kept == Holds::default()
+                    || ever.any(|decision| self.held(resource, decision) == kept),
+                "{resource} waits for a text, and nothing it ever had says {kept:?}"
+            );
+        }
+        assert_eq!(held, said);
+    }
+
+    /// The signal of a decision on `smelt:settled`.
+    fn signal(resource: &str, decision: &Decision) -> rig::Signal {
+        let outcome = if decision.declined.is_some() {
+            "skipped"
+        } else {
+            "indexed"
+        };
+        (
+            resource.to_owned(),
+            decision.source.0.clone(),
+            outcome.to_owned(),
+            decision.declined.map(str::to_owned),
+        )
     }
 
     /// What a reconcile is to report where it finds the index as it should
-    /// be. Nothing is mended. A resource that is not archived, whose type has
-    /// text and whose bytes give none, has no points and is remembered as
-    /// declined: no start sets out to index it again.
-    fn at_rest(&self) -> Value {
+    /// be, with this many resources that have points. Nothing is mended. A
+    /// resource that is not archived, whose type has text and which has none,
+    /// is remembered as declined or waits for one: no start sets out to index
+    /// it.
+    fn at_rest(&self, indexed: usize) -> Value {
         let eligible = self
             .stored
             .iter()
@@ -524,13 +752,12 @@ impl Folded {
             "resourcesUnavailable": 0,
             "resourcesFailed": 0,
             "resourcesRestamped": 0,
-            "resourcesReanchored": 0,
             "resourceVectorsDeleted": 0,
             "annotationsEmbedded": 0,
             "annotationsRestamped": 0,
             "annotationVectorsDeleted": 0,
             "resourcesEligible": eligible,
-            "resourcesIndexed": self.index(None).resources.len(),
+            "resourcesIndexed": indexed,
         })
     }
 }
@@ -546,8 +773,12 @@ async fn holds(rig: &Rig) -> Holds {
                 (
                     resource,
                     (
-                        stamp.content_checksum,
-                        stamp.media_type,
+                        (
+                            stamp.content_checksum.expect("a point says its bytes"),
+                            stamp.anchored_text_checksum,
+                            stamp.media_type.expect("a point says their media type"),
+                        ),
+                        stamp.machine_read,
                         stamp.entity_types.into_iter().collect(),
                     ),
                 )
@@ -559,7 +790,14 @@ async fn holds(rig: &Rig) -> Holds {
             .map(|(resource, kept)| {
                 (
                     resource,
-                    (kept.content_checksum, kept.media_type, kept.reason),
+                    (
+                        (
+                            kept.content_checksum,
+                            kept.anchored_text_checksum,
+                            kept.media_type,
+                        ),
+                        kept.reason,
+                    ),
                 )
             })
             .collect(),
@@ -602,22 +840,11 @@ fn lying(mut event: Value) -> Value {
     if let Some(added) = payload.get("representation") {
         lie.insert(
             "representation".to_owned(),
-            json!({"rel": added["rel"], "mediaType": "image/gif", "checksum": "0".repeat(64)}),
+            json!({"rel": added["rel"], "mediaType": "image/gif", "checksum": "0".repeat(64), "contentChecksum": "1".repeat(64)}),
         );
     }
     event["payload"] = Value::Object(lie);
     event
-}
-
-/// The rig every property starts: its reader of PDFs is told of the one document.
-fn setup() -> Setup {
-    Setup {
-        pdfs: vec![(
-            DOCUMENT.data.to_vec(),
-            Ok(drawn(&["The treaty of 1804", "was signed at St. Louis"])),
-        )],
-        ..Setup::default()
-    }
 }
 
 /// Make these changes with a Smelter following: each change's event is
@@ -643,7 +870,7 @@ async fn nothing_is_left_to_mend(rig: &Rig, said: &Folded) {
     let again = rig.smelter.reconcile().await.expect("the reconcile ends");
     assert_eq!(
         serde_json::to_value(&again).expect("a summary is written"),
-        said.at_rest()
+        said.at_rest(before.stamps.len())
     );
     assert_eq!(rig.provider.asked().len(), asked);
     assert_eq!(rig.indexed().await, before);
@@ -667,19 +894,19 @@ proptest! {
     #[test]
     fn a_smelter_that_followed_a_history_holds_what_the_knowledge_base_says(history in histories()) {
         run(async {
-            let rig = Rig::start(setup()).await;
+            let rig = Rig::start(Setup::default()).await;
             followed(&rig, &history.changes, &history.caught_up).await;
 
             // Every event was applied: one that failed is passed by, and not counted.
             assert_eq!(rig.smelter.events_processed(), history.changes.len() as u64);
-            assert_eq!(holds(&rig).await, folded(&history.changes).index(None));
+            folded(&history.changes).assert_is_what(holds(&rig).await, None);
         });
     }
 
     #[test]
     fn an_event_delivered_twice_in_a_row_changes_nothing_the_second_time(history in histories()) {
         run(async {
-            let (once, twice) = (Rig::start(setup()).await, Rig::start(setup()).await);
+            let (once, twice) = (Rig::start(Setup::default()).await, Rig::start(Setup::default()).await);
             for change in &history.changes {
                 once.happened(&[made(&once.world, change)]).await;
                 let event = made(&twice.world, change);
@@ -689,7 +916,7 @@ proptest! {
 
             // The second of each is at its resource's cursor, and is dropped.
             assert_eq!(twice.smelter.events_processed(), history.changes.len() as u64);
-            assert_eq!(holds(&twice).await, folded(&history.changes).index(None));
+            assert_eq!(holds(&twice).await, folded(&history.changes).index());
         });
     }
 
@@ -703,7 +930,7 @@ proptest! {
         let begun = begun_after.min(history.changes.len());
         let (before, after) = history.changes.split_at(begun);
         run(async {
-            let rig = Rig::start(setup()).await;
+            let rig = Rig::start(Setup::default()).await;
             followed(&rig, before, &history.caught_up[..begun]).await;
 
             let ended = AtomicBool::new(false);
@@ -735,10 +962,14 @@ proptest! {
             let mended = mended.expect("the reconcile ends");
             rig.settled().await;
 
-            assert_eq!((mended.resources_unavailable, mended.resources_failed), (0, 0));
+            assert_eq!(mended.resources_failed, 0);
+            // A document given one file after another while its text is read is unread, and the event of the last of
+            // them is taken later.
+            let replaced = after.iter().any(|change| matches!(change, Change::Put(..) | Change::AddText(..)));
+            assert!(replaced || mended.resources_unavailable == 0);
             // What the reconcile did is counted among no events.
             assert_eq!(rig.smelter.events_processed(), history.changes.len() as u64);
-            assert_eq!(holds(&rig).await, folded(&history.changes).index(None));
+            folded(&history.changes).assert_is_what(holds(&rig).await, None);
         });
     }
 
@@ -747,9 +978,9 @@ proptest! {
         history in histories(),
     ) {
         let said = folded(&history.changes);
-        let whole = said.index(None);
+        let filled = said.index_filled();
         run(async {
-            let rig = Rig::start(setup()).await;
+            let rig = Rig::start(Setup::default()).await;
             // A Smelter that heard some of the history, and missed the rest of it.
             for (change, heard) in history.changes.iter().zip(&history.heard) {
                 let event = made(&rig.world, change);
@@ -760,20 +991,20 @@ proptest! {
 
             let mended = rig.smelter.reconcile().await.expect("the reconcile ends");
             assert_eq!((mended.resources_unavailable, mended.resources_failed), (0, 0));
-            assert_eq!(holds(&rig).await, whole);
+            said.assert_is_what(holds(&rig).await, None);
             nothing_is_left_to_mend(&rig, &said).await;
 
-            // The index was cleared while the Smelter was stopped: it starts with a new one, and the store it had. Its
-            // cursors are forgotten with the index, and its start is a reconcile.
+            // The index was cleared while the Smelter was stopped: it starts with a new one. Its cursors are forgotten
+            // with the index, and its start is a reconcile.
             let kept = rig.kept();
             rig.close().await;
             Cursors::new(kept.cursors.clone()).keep(&BTreeMap::new()).expect("the cursors are forgotten");
-            let later = Rig::start_with(Kept { index: Arc::new(Index::default()), ..kept }, setup()).await;
+            let later = Rig::start_with(Kept { index: Arc::new(Index::default()), ..kept }, Setup::default()).await;
             later.started().await;
-            let filled = later.smelter.reconcile_state().summary.expect("the start's reconcile is done");
-            assert_eq!(filled.resources_embedded, whole.resources.len() as u64);
-            assert_eq!(filled.annotations_embedded, whole.annotations.len() as u64);
-            assert_eq!(holds(&later).await, whole);
+            let did = later.smelter.reconcile_state().summary.expect("the start's reconcile is done");
+            assert_eq!(did.resources_embedded, filled.resources.len() as u64);
+            assert_eq!(did.annotations_embedded, filled.annotations.len() as u64);
+            assert_eq!(holds(&later).await, filled);
             nothing_is_left_to_mend(&later, &said).await;
         });
     }
@@ -781,7 +1012,7 @@ proptest! {
     #[test]
     fn nothing_in_an_events_payload_but_its_annotation_and_what_an_added_file_is_for_changes_what_is_indexed(history in histories()) {
         run(async {
-            let (told, lied_to) = (Rig::start(setup()).await, Rig::start(setup()).await);
+            let (told, lied_to) = (Rig::start(Setup::default()).await, Rig::start(Setup::default()).await);
             for change in &history.changes {
                 told.happened(&[made(&told.world, change)]).await;
                 lied_to.happened(&[lying(made(&lied_to.world, change))]).await;
@@ -794,12 +1025,12 @@ proptest! {
     }
 
     #[test]
-    fn at_every_step_of_a_history_only_a_resource_whose_bytes_gave_text_has_points(history in histories()) {
+    fn at_every_step_of_a_history_the_index_holds_what_was_last_decided_of_each_resource(history in histories()) {
         run(async {
-            let rig = Rig::start(setup()).await;
+            let rig = Rig::start(Setup::default()).await;
             for (so_far, change) in history.changes.iter().enumerate() {
                 rig.happened(&[made(&rig.world, change)]).await;
-                assert_eq!(holds(&rig).await, folded(&history.changes[..=so_far]).index(None));
+                assert_eq!(holds(&rig).await, folded(&history.changes[..=so_far]).index());
             }
         });
     }
@@ -810,22 +1041,22 @@ proptest! {
         unread in prop::sample::select(RESOURCES.to_vec()),
     ) {
         run(async {
-            let rig = Rig::start(setup()).await;
+            let rig = Rig::start(Setup::default()).await;
             rig.world.held().unread.insert(unread.to_owned());
             followed(&rig, &history.changes, &history.caught_up).await;
 
             // An event of the resource that cannot be read is applied all the same: it is no failure.
             assert_eq!(rig.smelter.events_processed(), history.changes.len() as u64);
             // Its annotations have their points, which are made of no byte of it, and every other resource has its own.
-            assert_eq!(holds(&rig).await, folded(&history.changes).index(Some(unread)));
+            folded(&history.changes).assert_is_what(holds(&rig).await, Some(unread));
             assert!(rig.signals().iter().all(|(resource, ..)| resource != unread));
         });
     }
 
     #[test]
-    fn the_last_signal_of_each_resource_is_the_decision_for_its_bytes_as_they_are(history in histories()) {
+    fn the_last_signal_of_each_resource_is_the_decision_for_the_text_it_has(history in histories()) {
         run(async {
-            let rig = Rig::start(setup()).await;
+            let rig = Rig::start(Setup::default()).await;
             followed(&rig, &history.changes, &history.caught_up).await;
 
             let mut last = BTreeMap::new();
@@ -833,10 +1064,25 @@ proptest! {
                 last.insert(signal.0.clone(), signal);
             }
             // Every resource was made, and so was to be indexed: each that is not archived has a decision, `indexed` or
-            // `skipped` with its reason.
+            // `skipped` with its reason, unless it waits for a text. Of one that waits, whatever was signalled is a
+            // decision there was to make.
             let said = folded(&history.changes);
             last.retain(|resource, _| !said.archived.contains(resource.as_str()));
-            assert_eq!(last, said.decisions());
+            for resource in said.waiting() {
+                if let Some(signal) = last.remove(resource) {
+                    let mut ever = said.ever.get(resource).into_iter().flatten();
+                    assert!(ever.any(|decision| Folded::signal(resource, decision) == signal), "{signal:?}");
+                }
+            }
+            let decisions: BTreeMap<String, rig::Signal> = said
+                .stored
+                .keys()
+                .filter_map(|resource| {
+                    let decision = said.decision(resource)?;
+                    Some(((*resource).to_owned(), Folded::signal(resource, &decision)))
+                })
+                .collect();
+            assert_eq!(last, decisions);
         });
     }
 }

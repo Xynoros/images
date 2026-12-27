@@ -11,3 +11,4 @@ mod generation;
 mod instrument;
 mod mark;
 mod reports;
+mod text;

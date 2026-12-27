@@ -24,7 +24,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
-use xynolog::errors::TransportError;
+use xynolog::client::{ClientOptions, XynologClient};
 use xynolog::identity::kb_did;
 use xynolog::service_texts::{
     librarian_messages_boot_api_key_unnamed, librarian_messages_boot_catalogue_refused,
@@ -33,10 +33,10 @@ use xynolog::service_texts::{
     librarian_messages_boot_settle_too_long, librarian_messages_boot_vectors_in_memory,
 };
 use xynolog::timing::{ClientTiming, HELD_JOB_STALL, TransportTiming};
-use xynolog::transport::{ContentTransport, Transport};
+use xynolog::transport::Transport;
 use xynolog::types::{
-    AnchoredTextAnswer, ConnectionState, EmbeddingConfig, GraphConfig, KbDid, LibrarianConfig,
-    LibrarianEngineConfig, LibrarianHealth, LibrarianHealthActorsItem, ResourceId, VectorsConfig,
+    ConnectionState, EmbeddingConfig, GraphConfig, KbDid, LibrarianConfig, LibrarianEngineConfig,
+    LibrarianHealth, LibrarianHealthActorsItem, VectorsConfig,
 };
 use xynolog_core::config::{self, Document};
 use xynolog_graph::store::GraphReader;
@@ -49,7 +49,6 @@ use xynolog_librarian_answers::asked::LastAsked;
 use xynolog_librarian_answers::knowledge_graph::LONGEST_WAIT;
 use xynolog_librarian_answers::librarian::{Librarian, Parts, channels};
 use xynolog_librarian_answers::progress::{SmeltProgress, WeaveProgress};
-use xynolog_librarian_answers::reads::AnchoredText;
 use xynolog_librarian_answers::schemas::both_hold_to_a_schema;
 use xynolog_service::archivist::Archivist;
 use xynolog_service::connect::{connected, graph_connected};
@@ -86,15 +85,6 @@ struct Started {
     embedding: EmbeddingDriver,
     matcher: InferenceDriver,
     gatherer: InferenceDriver,
-}
-
-/// The anchored texts of the gateway a Librarian's stream is at.
-struct AtTheGateway(HttpContentTransport);
-
-impl AnchoredText for AtTheGateway {
-    async fn ask(&self, resource_id: &ResourceId) -> Result<AnchoredTextAnswer, TransportError> {
-        self.0.get_anchored_text(resource_id).await
-    }
 }
 
 fn main() {
@@ -322,6 +312,15 @@ async fn serve(started: Started, kb: KbDid) -> Result<(), String> {
     let named = channels();
     let taking = json!({ "channels": named.len() });
     let transport = stream::naming(named, &agent, &http, &timing);
+    let client = Arc::new(XynologClient::new(
+        transport.clone(),
+        Arc::new(HttpContentTransport::new(&transport)),
+        None,
+        ClientOptions {
+            timing: client_timing,
+            cache_persistence: None,
+        },
+    ));
     let librarian = Librarian::start(Parts {
         graph: graph.clone(),
         vectors,
@@ -329,11 +328,9 @@ async fn serve(started: Started, kb: KbDid) -> Result<(), String> {
         matcher,
         gatherer,
         content,
-        anchored: AtTheGateway(HttpContentTransport::new(&transport)),
         weave: Arc::new(WeaveProgress::new()),
         smelt: Arc::new(SmeltProgress::new()),
-        transport: transport.clone() as Arc<dyn Transport>,
-        timing: client_timing,
+        client: client.clone(),
         settle_within: Duration::from_millis(document.gather.settle_timeout_ms),
         semantic_floor: document.search.semantic_floor,
     })
@@ -359,7 +356,8 @@ async fn serve(started: Started, kb: KbDid) -> Result<(), String> {
     }
 
     librarian.close().await;
-    transport.close().await;
+    // The stream closes with the client that is over it.
+    client.close().await;
     let health = match health {
         Ok(Some(serving)) => {
             serving.close().await;

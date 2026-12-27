@@ -2,11 +2,11 @@
 
 The directory the extraction table names as its `fixtures` is kept in Protocol's
 repository, so that every reader of a fixture reads the same bytes.
-`smelter/tools/fixtures/scripts/make-pdf-fixtures.py` writes all of them but one, the
+`worker/tools/fixtures/scripts/make-pdf-fixtures.py` writes all of them but one, the
 same bytes on every run, into the directory the table names: a fixture changed by hand,
 or a program changed without its files written again, fails here. The one is the scan
 the table holds beside its cases as `heldBeside.legibleScan`: it needs a typeface and is
-another program's (`smelter/tools/fixtures/scripts/make-legible-scan.py`), which nothing
+another program's (`worker/tools/fixtures/scripts/make-legible-scan.py`), which nothing
 here can run.
 """
 
@@ -37,9 +37,9 @@ def thing(value: Json, what: str) -> dict[str, Json]:
 
 ROOT: Final = Path(__file__).resolve().parents[1]
 PROTOCOL: Final = ROOT / "protocol"
-PROGRAM: Final = ROOT / "smelter/tools/fixtures/scripts/make-pdf-fixtures.py"
+PROGRAM: Final = ROOT / "worker/tools/fixtures/scripts/make-pdf-fixtures.py"
 
-EXTRACTION_TABLE_FILE: Final = PROTOCOL / "specs/src/smelter/extraction-cases.json"
+EXTRACTION_TABLE_FILE: Final = PROTOCOL / "specs/src/worker/extraction-cases.json"
 EXTRACTION_TABLE: Final[dict[str, Json]] = thing(json.loads(EXTRACTION_TABLE_FILE.read_bytes()), "the extraction table")
 """What deriving a PDF's text comes to, and where the documents it is held to are."""
 FIXTURES: Final = PROTOCOL / text(EXTRACTION_TABLE["fixtures"], "fixtures")

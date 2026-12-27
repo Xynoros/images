@@ -27,14 +27,14 @@ use xynolog::channels::{
     GatherResourceRequested, GatherSummaryRequested, MatchLimitsRequested, MatchResourcesRequested,
     MatchSearchRequested, Request, Response, SmeltSettled, WeaveApplied,
 };
+use xynolog::client::XynologClient;
 use xynolog::event_bus::EventBus;
 use xynolog::service_tables::librarian_places;
 use xynolog::service_texts::{
     archivist_messages_unsent_not_sent, librarian_messages_failures_busy,
 };
-use xynolog::timing::ClientTiming;
 use xynolog::trace::continuing;
-use xynolog::transport::{Frame, Transport};
+use xynolog::transport::Frame;
 use xynolog::types::{
     CommandError, ContextualSummaryResponse, Delivered, FrameRefusal, GatherAnnotationComplete,
     GatherAnnotationRequest, GatherReferencedByRequest, GatherReferencedByResult,
@@ -53,18 +53,18 @@ use crate::asked::{AskedEmbedding, AskedGraph, AskedModel, AskedVectors, LastAsk
 use crate::gathering::{self, Ungathered};
 use crate::places::{Full, Places};
 use crate::progress::{SmeltProgress, WeaveProgress};
-use crate::reads::AnchoredText;
 use crate::record::{AWAITED, BusProfiles, BusRecord};
 use crate::reference_search::{self, Unmatched};
 use crate::searching;
+use crate::settling::Settling;
 use crate::telemetry::{GatherDegraded, SearchDegraded};
 use crate::text_search::{self, Unsearched};
 use crate::{annotation_gather, referenced_by, resource_gather, said, summary};
 
 /// What a Librarian is handed. The graph and the index are connected, and
-/// the transport's stream names what a Librarian reads (`channels`), before
-/// it starts. Nothing it is handed is closed by it but the two folds.
-pub struct Parts<G, V, E, M, C, A> {
+/// the client's stream names what a Librarian reads (`channels`), before it
+/// starts. Nothing it is handed is closed by it but the two folds.
+pub struct Parts<G, V, E, M, C> {
     pub graph: Arc<G>,
     pub vectors: V,
     /// What makes the vector of a search's words.
@@ -74,14 +74,13 @@ pub struct Parts<G, V, E, M, C, A> {
     pub gatherer: M,
     /// What reads a resource's bytes.
     pub content: C,
-    pub anchored: A,
     /// The two folds, which it tells of each signal, and stops as it stops.
     pub weave: Arc<WeaveProgress>,
     pub smelt: Arc<SmeltProgress>,
-    pub transport: Arc<dyn Transport>,
-    /// How long a request it makes on the bus waits.
-    pub timing: ClientTiming,
-    /// How long a gather of a resource waits for the Smelter, at most.
+    /// The client over its stream: the bus its requests arrive and its
+    /// replies leave on, and what reads a resource's anchored text.
+    pub client: Arc<XynologClient>,
+    /// How long a request waits for the Smelter, at most.
     pub settle_within: Duration,
     /// The least score a resource needs to be found by meaning.
     pub semantic_floor: f64,
@@ -133,14 +132,14 @@ fn signalled<C: Channel>(carried: Carried) -> Option<C::Payload> {
 }
 
 /// What a Librarian's tasks work with.
-struct Working<G, V, E, M, C, A> {
+struct Working<G, V, E, M, C> {
     graph: AskedGraph<G>,
     vectors: AskedVectors<V>,
     embedding: AskedEmbedding<E>,
     matcher: AskedModel<M>,
     gatherer: AskedModel<M>,
     content: C,
-    anchored: A,
+    client: Arc<XynologClient>,
     weave: Arc<WeaveProgress>,
     smelt: Arc<SmeltProgress>,
     record: BusRecord,
@@ -151,26 +150,30 @@ struct Working<G, V, E, M, C, A> {
     places: Places,
 }
 
-impl<G, V, E, M, C, A> Working<G, V, E, M, C, A>
+impl<G, V, E, M, C> Working<G, V, E, M, C>
 where
     G: GraphReader + 'static,
     V: VectorReader + 'static,
     E: EmbeddingProvider + 'static,
     M: InferenceClient + 'static,
     C: ContentReads + 'static,
-    A: AnchoredText + 'static,
 {
-    fn gathered_by(&self) -> GatheredBy<'_, G, V, M, C, A> {
+    fn gathered_by(&self) -> GatheredBy<'_, G, V, M, C> {
         gathering::Sources {
             record: &self.record,
             content: &self.content,
-            anchored: &self.anchored,
+            client: &self.client,
             graph: &self.graph,
             weave: &*self.weave,
             vectors: &self.vectors,
             model: &self.gatherer,
             degraded: &GatherDegraded,
         }
+    }
+
+    /// What one request may wait for the Smelter.
+    fn settling(&self) -> Settling<'_, SmeltProgress> {
+        Settling::within(&*self.smelt, self.settle_within)
     }
 
     fn searched_by(
@@ -357,7 +360,9 @@ where
         request: GatherAnnotationRequest,
     ) -> Result<GatherAnnotationComplete, Ungathered> {
         let sources = self.gathered_by();
-        let response = annotation_gather::gather(&request, &sources, &self.embedding).await?;
+        let response =
+            annotation_gather::gather(&request, &sources, &self.embedding, &mut self.settling())
+                .await?;
         Ok(GatherAnnotationComplete {
             annotation_id: request.annotation_id,
             response,
@@ -369,8 +374,7 @@ where
         request: GatherResourceRequest,
     ) -> Result<GatherResourceComplete, Ungathered> {
         let sources = self.gathered_by();
-        let response =
-            resource_gather::gather(&request, &sources, &*self.smelt, self.settle_within).await?;
+        let response = resource_gather::gather(&request, &sources, &mut self.settling()).await?;
         Ok(GatherResourceComplete {
             resource_id: request.resource_id,
             response,
@@ -385,8 +389,9 @@ where
             &request,
             &self.record,
             &self.content,
-            &self.anchored,
+            &self.client,
             &self.gatherer,
+            &mut self.settling(),
         )
         .await?;
         Ok(Response { response })
@@ -423,11 +428,10 @@ fn busy(channel: &str) -> String {
 }
 
 /// What a gather reads by.
-type GatheredBy<'a, G, V, M, C, A> = gathering::Sources<
+type GatheredBy<'a, G, V, M, C> = gathering::Sources<
     'a,
     BusRecord,
     C,
-    A,
     AskedGraph<G>,
     WeaveProgress,
     AskedVectors<V>,
@@ -462,16 +466,15 @@ async fn begun(listening: impl Future<Output = ()> + Send + 'static) -> JoinHand
 impl Librarian {
     /// Start a Librarian of `parts`: once this is done, every frame its
     /// transport delivers is taken.
-    pub async fn start<G, V, E, M, C, A>(parts: Parts<G, V, E, M, C, A>) -> Librarian
+    pub async fn start<G, V, E, M, C>(parts: Parts<G, V, E, M, C>) -> Librarian
     where
         G: GraphReader + 'static,
         V: VectorReader + 'static,
         E: EmbeddingProvider + 'static,
         M: InferenceClient + 'static,
         C: ContentReads + 'static,
-        A: AnchoredText + 'static,
     {
-        let bus = Bus::new(parts.transport.clone(), parts.timing);
+        let bus = parts.client.wire().clone();
         let places = Places::new(PLACES.at_once as usize, PLACES.waiting as usize);
         let last = Arc::new(LastAsked::default());
         let working = Arc::new(Working {
@@ -489,7 +492,7 @@ impl Librarian {
                 last.clone(),
             ),
             content: parts.content,
-            anchored: parts.anchored,
+            client: parts.client.clone(),
             weave: parts.weave.clone(),
             smelt: parts.smelt.clone(),
             record: BusRecord::new(bus.clone()),
@@ -503,7 +506,7 @@ impl Librarian {
         // One stream of every channel it takes, in the order of delivery.
         let delivered = Arc::new(EventBus::new());
         let mut frames = delivered.frames_among(&TAKEN);
-        parts.transport.bridge_into(delivered.clone());
+        parts.client.transport().bridge_into(delivered.clone());
         let taking = working.clone();
         let taken = tokio::spawn(async move {
             // The bus frames are relayed into lives as long as its reader does.

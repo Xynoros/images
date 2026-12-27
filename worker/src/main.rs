@@ -1,14 +1,16 @@
-//! The Xynolog Worker: it claims the annotation and generation jobs of each
-//! knowledge base its document names and does each with a model, as
+//! The Xynolog Worker: it claims the jobs of each knowledge base its document
+//! names, to annotate a resource, to write one and to give one its text, and
+//! does each with a model or with the programs that read files, as
 //! protocol/contract/WORKER-SERVICE.md states it.
 //!
 //! It is started with the path of its configuration document (`--config`),
 //! the key it signs in with at every knowledge base
 //! (`XYNOLOG_OIDC_CLIENT_KEY`), and the variable each engine's `apiKeyEnv`
-//! names. Everything it is started with is read, and its health port taken,
-//! before anything is dialled, so a Worker that cannot start says so while an
-//! operator is watching it boot: one refusal on stderr, and status 1. Once it
-//! has started, everything it writes is its log, on stdout.
+//! names. Everything it is started with is read, each program that is to read
+//! a file has said which it is, and its health port is taken, before anything
+//! is dialled, so a Worker that cannot start says so while an operator is
+//! watching it boot: one refusal on stderr, and status 1. Once it has started,
+//! everything it writes is its log, on stdout.
 //!
 //! It works at every knowledge base at once, apart from every other
 //! (`knowledge_base`), and answers for its health once one is confirmed. Told
@@ -47,21 +49,26 @@ use xynolog::service_texts::{
 };
 use xynolog::timing::{ClientTiming, TransportTiming};
 use xynolog::transport::Transport;
-use xynolog::types::{KbDid, WorkerConfig, WorkerHealth, WorkerKnowledgeBaseConfig};
+use xynolog::types::{
+    KbDid, WorkerConfig, WorkerEngineConfig, WorkerHealth, WorkerKnowledgeBaseConfig,
+};
 use xynolog_core::config::{Document, path_from_args, read};
 use xynolog_http_transport::agent::AgentToken;
 use xynolog_http_transport::content::HttpContentTransport;
 use xynolog_http_transport::service_account::ServiceToken;
 use xynolog_inference_drivers::factory::InferenceDriver;
+use xynolog_pdf_text::extraction::{PdfExtractor, ReadsPdfs};
+use xynolog_pdfium_reader::PdfiumReader;
 use xynolog_service::health::bind_health;
 use xynolog_service::knowledge_base::{Unconfirmed, confirmed_at_the_gateway};
 use xynolog_service::program;
 use xynolog_service::stopping::told_to_stop;
 use xynolog_service::stream;
+use xynolog_tesseract::TesseractEngine;
 use xynolog_typst::TypstCompiler;
 
-use crate::config::SigningKey;
-use crate::engine::{EngineAtWork, There};
+use crate::config::{SigningKey, StatedDocument};
+use crate::engine::{DoesWith, EngineAtWork, There};
 use crate::knowledge_base::KnowledgeBase;
 use crate::unserved::Unserved;
 
@@ -77,17 +84,24 @@ const DOCUMENT: Document = Document {
 /// Where the image has the compiler a generation's PDF is made with.
 const TYPST: &str = "/usr/local/bin/typst";
 
-/// How many compiles are under way at once, whichever engine or knowledge base
-/// each is for. One may use half of the memory a Worker is given, and the
-/// other half is the Worker's own.
-const COMPILES_AT_ONCE: usize = 1;
+/// Where the image has the program that opens a PDF.
+const PDFIUM: &str = "/usr/local/bin/xynolog-pdfium";
+
+/// The program that reads the pixels of an image, which is found on the path
+/// the Worker is started with (W5).
+const TESSERACT: &str = "tesseract";
+
+/// How many programs are under way at once that open a document or compile
+/// one, whichever engine or knowledge base each is for. One may use three
+/// quarters of the memory a Worker is given, and the rest is the Worker's own.
+const PROGRAMS_AT_ONCE: usize = 1;
 
 /// A knowledge base of the document, as the service is started for it.
 struct Entry {
     stated: WorkerKnowledgeBaseConfig,
     kb: KbDid,
-    /// The client of each of its engines, in its order.
-    models: Vec<Arc<InferenceDriver>>,
+    /// What each of its engines does its jobs with, in its order.
+    engines: Vec<Arc<DoesWith<InferenceDriver>>>,
 }
 
 /// Everything the Worker is started with, read and refused before anything is
@@ -96,6 +110,8 @@ struct Started {
     document: WorkerConfig,
     key: SigningKey,
     entries: Vec<Entry>,
+    compiler: Arc<TypstCompiler>,
+    readers: Arc<dyn ReadsPdfs>,
 }
 
 fn main() {
@@ -108,32 +124,66 @@ fn set(read: Result<String, VarError>) -> Option<String> {
     read.ok().filter(|value| !value.is_empty())
 }
 
+/// Where `program` is, by the path this process was started with: in the first
+/// of its directories that has it. Where none has, starting what this answers
+/// fails, and says that it is not there.
+fn on_the_path(program: &str) -> PathBuf {
+    let path = env::var_os(xynolog::service_environment::PATH).unwrap_or_default();
+    let places: Vec<PathBuf> = env::split_paths(&path)
+        .map(|directory| directory.join(program))
+        .collect();
+    let there = places.iter().find(|place| place.is_file());
+    there
+        .or(places.last())
+        .expect("a path has a directory, though it be empty")
+        .clone()
+}
+
 /// Read what the Worker is started with, in the order its refusals are
-/// settled: the document, the key, and each engine's client.
-fn started() -> Result<Started, String> {
+/// settled: the document, the key, and each engine, by its client or by the
+/// programs it reads with.
+async fn started() -> Result<Started, String> {
     let path = path_from_args(env::args().skip(1), &DOCUMENT).map_err(|e| e.to_string())?;
-    let document: WorkerConfig = read(&path, &DOCUMENT).map_err(|e| e.to_string())?;
+    let StatedDocument(document) = read(&path, &DOCUMENT).map_err(|e| e.to_string())?;
     config::each_served_once(&document)?;
+    config::no_text_by_a_model(&document)?;
     let key = env::var(xynolog::service_environment::XYNOLOG_OIDC_CLIENT_KEY);
     let key = SigningKey::of(set(key))?;
-    let models = config::models(&document, |name| set(env::var(name)))?;
+    let turns = Arc::new(Semaphore::new(PROGRAMS_AT_ONCE));
+    let compiler = TypstCompiler::running(PathBuf::from(TYPST), turns.clone());
+    let readers = PdfExtractor::new(
+        PdfiumReader::running(PathBuf::from(PDFIUM), turns.clone()),
+        TesseractEngine::running(on_the_path(TESSERACT), turns),
+    );
+    let engines = config::engines(&document, |name| set(env::var(name)), &readers).await?;
     let stated = document.knowledge_bases.iter().cloned();
     let entries = stated
-        .zip(models)
-        .map(|(stated, models)| {
+        .zip(engines)
+        .map(|(stated, engines)| {
             let kb = kb_did(&stated.domain).map_err(|e| e.to_string())?;
-            Ok(Entry { stated, kb, models })
+            Ok(Entry {
+                stated,
+                kb,
+                engines,
+            })
         })
         .collect::<Result<_, String>>()?;
     Ok(Started {
         document,
         key,
         entries,
+        compiler: Arc::new(compiler),
+        readers: Arc::new(readers),
     })
 }
 
 fn boot() -> Result<i32, String> {
-    let started = started()?;
+    // Its programs are asked which they are before anything of the service runs, so that a refusal is all there is of it.
+    let started = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("cannot start the runtime: {e}"))?
+        .block_on(started())?;
     xynolog_logging::initialize(started.document.log_level, started.document.log_format);
     // It serves several knowledge bases, so what it exports is under none: each signal of a job names that job's.
     program::run(DOCUMENT.service, None, serve(started))
@@ -146,6 +196,7 @@ struct Means {
     timing: TransportTiming,
     client_timing: ClientTiming,
     compiler: Arc<TypstCompiler>,
+    readers: Arc<dyn ReadsPdfs>,
 }
 
 /// Work at every knowledge base until the process is told to stop, or every
@@ -155,6 +206,8 @@ async fn serve(started: Started) -> Result<i32, String> {
         document,
         key,
         entries,
+        compiler,
+        readers,
     } = started;
     let stopping = told_to_stop().map_err(|e| e.to_string())?;
 
@@ -178,10 +231,8 @@ async fn serve(started: Started) -> Result<i32, String> {
         http: program::http_client()?,
         timing: TransportTiming::default(),
         client_timing: ClientTiming::default(),
-        compiler: Arc::new(TypstCompiler::running(
-            PathBuf::from(TYPST),
-            Arc::new(Semaphore::new(COMPILES_AT_ONCE)),
-        )),
+        compiler,
+        readers,
     };
     let working = join_all(entries.iter().zip(&*served).map(|(entry, knowledge_base)| {
         knowledge_base.served(means.timing.reconnect, &stopping, || {
@@ -249,16 +300,23 @@ async fn life(
     means: &Means,
     stopping: &CancellationToken,
 ) -> Result<(), Unserved> {
-    let Entry { stated, kb, models } = entry;
+    let Entry {
+        stated,
+        kb,
+        engines: does_with,
+    } = entry;
     let engines: Vec<Value> = stated
         .engines
         .iter()
-        .map(|stated| {
-            json!({
+        .map(|stated| match stated {
+            WorkerEngineConfig::WorkerModelEngineConfig(stated) => json!({
                 "provider": stated.engine.provider,
                 "model": stated.engine.model,
                 "jobs": stated.jobs,
-            })
+            }),
+            WorkerEngineConfig::WorkerReaderEngineConfig(stated) => json!({
+                "reads": stated.reads,
+            }),
         })
         .collect();
     xynolog_logging::info(
@@ -314,12 +372,13 @@ async fn life(
         kb: kb.clone(),
         domain: stated.domain.clone(),
         compiler: means.compiler.clone(),
+        readers: means.readers.clone(),
     });
     let engines: Vec<_> = stated
         .engines
         .iter()
-        .zip(models)
-        .map(|(stated, model)| Arc::new(EngineAtWork::new(stated, model.clone(), &there.client)))
+        .zip(does_with)
+        .map(|(stated, with)| Arc::new(EngineAtWork::new(stated, with.clone(), &there.client)))
         .collect();
     knowledge_base.confirmed(agent.did(), engines.clone());
     let ended = agent::work(&there, &engines, stopping).await;

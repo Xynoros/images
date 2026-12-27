@@ -4,7 +4,7 @@ workspace = "../packages/rust"
 edition = "2024"
 publish = false
 license = "Apache-2.0"
-description = "The Xynolog Smelter: it indexes the knowledge base's text and derives its anchored text, as protocol/contract/SMELTER.md states it. The binary: it reads its configuration, makes its drivers and serves its health."
+description = "The Xynolog Smelter: it indexes the knowledge base's text, as protocol/contract/SMELTER.md states it. The binary: it reads its configuration, makes its drivers and serves its health."
 
 [[bin]]
 name = "xynolog-smelter"
@@ -14,19 +14,14 @@ path = "src/main.rs"
 reqwest = { workspace = true, features = ["rustls-no-provider"] }
 serde_json.workspace = true
 tikv-jemallocator.workspace = true
-tokio = { workspace = true, features = ["sync"] }
 xynolog.workspace = true
-xynolog-bounded-program.workspace = true
 xynolog-core.workspace = true
 xynolog-http-transport.workspace = true
 xynolog-logging.workspace = true
 xynolog-observability.workspace = true
-xynolog-pdf-text.workspace = true
-xynolog-pdfium-reader.workspace = true
 xynolog-service.workspace = true
 xynolog-service-account.workspace = true
 xynolog-smelter-follow.workspace = true
-xynolog-tesseract.workspace = true
 xynolog-text.workspace = true
 xynolog-vectors.workspace = true
 # Every vendor's driver: an image serves whichever its configuration names.

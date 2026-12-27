@@ -37,29 +37,19 @@ use xynolog::transport::{
     FailureListener, Failures, Frame, Frames, PendingReply, ResourceHold, Transport,
 };
 use xynolog::types::{
-    AnnotationId, BusFrame, ConnectionState, ConversationId, Envelope, ExtractionOutcome,
+    AnchoredTextFieldsFormat, AnnotationId, BusFrame, ConnectionState, ConversationId, Envelope,
     GetAnnotationsResponse, ResourceId, StoredEventResponse,
 };
 use xynolog_core::streams::StreamName;
-use xynolog_pdf_text::extraction::PdfExtractor;
-use xynolog_pdf_text::ocr_engine::{
-    OcrEngine, OcrFailed, OcrLine, OcrParagraph, OcrRead, OcrWord, Rect,
-};
-use xynolog_pdf_text::pdf_reader::{Matrix, PdfReader, Pixels, Run, Unopened};
-use xynolog_pdf_text::scripted::{
-    ScriptedDocument, ScriptedImage, ScriptedOcrEngine, ScriptedOpened, ScriptedPage,
-    ScriptedPdfReader,
-};
 use xynolog_service::archivist::{AnnotationReads, AnnotationsUnread};
 use xynolog_service::content::{Content, ContentReads, ContentUnread};
 use xynolog_service::follower::{Cursors, Record, RecordUnread};
-use xynolog_smelter_follow::anchored::{AnchoredTexts, StoreFailed};
 use xynolog_smelter_follow::smelter::{Kit, Parts, Smelter, channels};
 use xynolog_text::Chunking;
 use xynolog_vectors::embedding::{EmbeddingError, EmbeddingProvider, ProviderError};
 use xynolog_vectors::store::{
-    AnnotationPayload, AnnotationStamp, Declined, EmbeddingChunk, ResourceStamp, SearchFilter,
-    SearchOptions, StoreError, VectorReader, VectorSearchResult, VectorStore,
+    AnnotationPayload, AnnotationStamp, Declined, EmbeddingChunk, ResourcePayload, ResourceStamp,
+    SearchFilter, SearchOptions, StoreError, VectorReader, VectorSearchResult, VectorStore,
 };
 use xynolog_vectors_drivers::memory::MemoryVectorStore;
 use xynolog_vectors_drivers::mock::MockEmbeddingProvider;
@@ -69,16 +59,6 @@ pub const ADA: &str = "did:web:example.org:users:ada";
 
 /// How wide the vectors of a rig's provider are.
 pub const DIMENSIONS: usize = 8;
-
-/// The matrix that places an image over the whole of a US Letter page.
-pub const WHOLE_PAGE: Matrix = Matrix {
-    a: 612.0,
-    b: 0.0,
-    c: 0.0,
-    d: 792.0,
-    e: 0.0,
-    f: 0.0,
-};
 
 /// How long a scenario waits for what it waits on before it fails: long past
 /// anything the rig takes, so a Smelter that never gets there fails instead
@@ -153,86 +133,42 @@ impl Gate {
     }
 }
 
-// ── Stating a PDF ──────────────────────────────────────────────────────
+// ── Writing an anchored text ───────────────────────────────────────────
 
-/// A document of one page that draws these lines: a document with text of
-/// its own.
-pub fn drawn(lines: &[&str]) -> ScriptedDocument {
-    let mut runs = Vec::new();
-    for (down, stated) in lines.iter().enumerate() {
-        let words: Vec<&str> = stated.split(' ').filter(|word| !word.is_empty()).collect();
-        let mut at = 72.0;
-        for (index, each) in words.iter().enumerate() {
-            let width = 6.0 * each.chars().count() as f64;
-            runs.push(Run {
-                text: (*each).to_owned(),
-                x: at,
-                y: 720.0 - 20.0 * down as f64,
-                width,
-                height: 12.0,
-                ends_line: index == words.len() - 1,
-            });
-            at += width + 3.0;
+/// The media type of an anchored text.
+pub const ANCHORED_TEXT: &str =
+    AnchoredTextFieldsFormat::ApplicationVndXynologAnchoredTextPlusJson.as_str();
+
+/// The bytes of an anchored text that says `words`, each of them a word of
+/// one line of a page, got by `method`.
+fn saying_by(method: &str, words: &str) -> Vec<u8> {
+    let mut placed = Vec::new();
+    let mut at = 0;
+    for word in words.split(' ') {
+        let end = at + word.chars().count();
+        if end > at {
+            placed.push(json!([72 + 6 * at, 6 * (end - at), at, end]));
         }
+        at = end + 1;
     }
-    ScriptedDocument {
-        pages: vec![ScriptedPage {
-            runs,
-            ..ScriptedPage::default()
-        }],
-        fields: Vec::new(),
-    }
+    let lines = json!([{"p": 1, "y": 700, "h": 12, "words": placed}]);
+    serde_json::to_vec(&json!({"text": words, "lines": lines, "method": method}))
+        .expect("an anchored text writes as JSON")
 }
 
-/// A document of one page that paints one image, and what an engine reads of
-/// that image: these words, on one line. `mark` is the byte the image's
-/// pixels are made of: images of two marks are two images to an engine. With
-/// no words the engine reads nothing.
-pub fn scanned(mark: u8, words: &[&str]) -> (ScriptedDocument, (Vec<u8>, OcrRead)) {
-    let rgb = vec![mark; 30_000];
-    let pixels = Pixels::new(100, 100, rgb.clone()).expect("100 by 100 pixels");
-    let document = ScriptedDocument {
-        pages: vec![ScriptedPage {
-            images: vec![ScriptedImage {
-                width: 100,
-                height: 100,
-                matrix: WHOLE_PAGE,
-                pixels: Some(pixels),
-            }],
-            ..ScriptedPage::default()
-        }],
-        fields: Vec::new(),
-    };
-    if words.is_empty() {
-        return (document, (rgb, OcrRead::default()));
-    }
-    let read: Vec<OcrWord> = words
-        .iter()
-        .enumerate()
-        .map(|(index, each)| OcrWord {
-            text: (*each).to_owned(),
-            confidence: 96.0,
-            rect: Rect {
-                x0: 10.0 + 12.0 * index as f64,
-                y0: 10.0,
-                x1: 20.0 + 12.0 * index as f64,
-                y1: 20.0,
-            },
-        })
-        .collect();
-    let line = OcrLine {
-        rect: Rect {
-            x0: 10.0,
-            y0: 10.0,
-            x1: 20.0 + 12.0 * (words.len() - 1) as f64,
-            y1: 20.0,
-        },
-        words: read,
-    };
-    let read = OcrRead {
-        paragraphs: vec![OcrParagraph { lines: vec![line] }],
-    };
-    (document, (rgb, read))
+/// One that somebody wrote out.
+pub fn saying(words: &str) -> Vec<u8> {
+    saying_by("transcribed", words)
+}
+
+/// One that was read from pixels.
+pub fn read_from_pixels(words: &str) -> Vec<u8> {
+    saying_by("ocr", words)
+}
+
+/// One that says its document was declined, and why.
+pub fn declining(reason: &str) -> Vec<u8> {
+    serde_json::to_vec(&json!({"declined": reason})).expect("an anchored text writes as JSON")
 }
 
 // ── The knowledge base ─────────────────────────────────────────────────
@@ -244,12 +180,21 @@ pub struct Held {
     /// one states `archived`.
     pub described: BTreeMap<String, Map<String, Value>>,
     pub content: BTreeMap<String, Content>,
+    /// Each anchored text, by its resource and the checksum of the bytes it
+    /// was read from. A newer one of the same bytes takes its place.
+    pub texts: BTreeMap<(String, String), Vec<u8>>,
+    /// What the file of an anchored text holds, by its resource and the
+    /// checksum the record states of it, where that is not what the record
+    /// says.
+    pub written_over: BTreeMap<(String, String), Vec<u8>>,
     /// Each resource's annotations, as a view holds them.
     pub annotations: BTreeMap<String, Vec<Value>>,
-    /// The resources whose bytes cannot be read.
+    /// The resources of which no file can be read.
     pub unread: BTreeSet<String>,
-    /// Every resource whose bytes were asked for, in order.
+    /// Every resource whose display's bytes were asked for, in order.
     pub read_of: Vec<String>,
+    /// Every resource an anchored text of which was asked for, in order.
+    pub texts_of: Vec<String>,
     /// Every resource whose annotations were asked for, in order.
     pub annotations_of: Vec<String>,
     /// Each resource's record: the events recorded of it, in order.
@@ -260,8 +205,8 @@ pub struct Held {
     pub listings: u64,
 }
 
-/// The first read of a resource's bytes, held: `began` is told when it
-/// begins, and it waits until `let_go` is told.
+/// A read that is held: `began` is told when it begins, and it waits until
+/// `let_go` is told.
 pub struct HeldRead {
     pub began: Arc<Notify>,
     pub let_go: Arc<Notify>,
@@ -273,6 +218,19 @@ pub struct HeldRead {
 pub struct World {
     held: Mutex<Held>,
     holding: Mutex<Option<HeldRead>>,
+    holding_annotations: Mutex<Option<(String, HeldRead)>>,
+}
+
+impl HeldRead {
+    /// What the one who holds a read keeps, and what the read is given.
+    fn both() -> (HeldRead, HeldRead) {
+        let (began, let_go) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        let kept = HeldRead {
+            began: began.clone(),
+            let_go: let_go.clone(),
+        };
+        (kept, HeldRead { began, let_go })
+    }
 }
 
 impl World {
@@ -280,17 +238,22 @@ impl World {
         held(&self.held)
     }
 
-    /// Have the next read of a resource's bytes wait: what is told when that
-    /// read begins, and what lets it go. Every read after it is answered as
-    /// it comes.
+    /// Have the next read of a resource's file wait: what is told when that
+    /// read begins, and what lets it go. It is answered with what is held once
+    /// it is let go, and every read after it as it comes.
     pub fn hold_the_next_read(&self) -> HeldRead {
-        let began = Arc::new(Notify::new());
-        let let_go = Arc::new(Notify::new());
-        *held(&self.holding) = Some(HeldRead {
-            began: began.clone(),
-            let_go: let_go.clone(),
-        });
-        HeldRead { began, let_go }
+        let (kept, given) = HeldRead::both();
+        *held(&self.holding) = Some(given);
+        kept
+    }
+
+    /// Have the next read of this resource's annotations wait with its answer:
+    /// it is of what is held when the read begins, whatever changes before it
+    /// is let go.
+    pub fn hold_the_annotations_of(&self, resource: &str) -> HeldRead {
+        let (kept, given) = HeldRead::both();
+        *held(&self.holding_annotations) = Some((resource.to_owned(), given));
+        kept
     }
 
     /// The sequence number of the last event the Archivist recorded of a
@@ -347,14 +310,72 @@ impl World {
             .clone()
     }
 
-    fn beside_the_display(held: &Held, resource: &str) -> Vec<Value> {
-        held.described[resource]["representations"]
-            .as_array()
-            .expect("a description states its representations")
-            .iter()
-            .filter(|representation| representation["rel"] != "display")
+    /// The representations of a resource whose display is `display`, which is
+    /// listed last: what is beside its display, and the anchored text that was
+    /// read from the display's bytes, where there is one.
+    fn shown(held: &Held, resource: &str, display: Value) -> Vec<Value> {
+        let mut shown: Vec<Value> = held
+            .described
+            .get(resource)
+            .and_then(|described| described["representations"].as_array())
+            .into_iter()
+            .flatten()
+            .filter(|each| each["rel"] != "display" && each["rel"] != "anchored-text")
             .cloned()
-            .collect()
+            .collect();
+        let read_from = display["checksum"]
+            .as_str()
+            .expect("a display states its checksum")
+            .to_owned();
+        if let Some(text) = held.texts.get(&(resource.to_owned(), read_from.clone())) {
+            shown.push(World::text_of(text, &read_from));
+        }
+        shown.push(display);
+        shown
+    }
+
+    /// An anchored text as a representation: `text`, read from the bytes of
+    /// checksum `read_from`.
+    fn text_of(text: &[u8], read_from: &str) -> Value {
+        json!({
+            "rel": "anchored-text",
+            "mediaType": ANCHORED_TEXT,
+            "checksum": checksum_of(text),
+            "contentChecksum": read_from,
+            "byteSize": text.len(),
+        })
+    }
+
+    /// Give a resource an anchored text of the bytes it has
+    /// (`yield:representation-added`).
+    pub fn add_text(&self, resource: &str, text: &[u8]) -> Value {
+        let read_from = checksum_of(&self.held().content[resource].data);
+        self.add_text_of(resource, &read_from, text)
+    }
+
+    /// Give a resource an anchored text of the bytes of this checksum, which
+    /// it has or had. Its description shows the one of the bytes it has.
+    pub fn add_text_of(&self, resource: &str, read_from: &str, text: &[u8]) -> Value {
+        let mut held = self.held();
+        held.texts
+            .insert((resource.to_owned(), read_from.to_owned()), text.to_vec());
+        let display = held.described[resource]["representations"]
+            .as_array()
+            .and_then(|shown| shown.iter().find(|each| each["rel"] == "display"))
+            .expect("a resource with text has a display")
+            .clone();
+        let shown = World::shown(&held, resource, display);
+        held.described
+            .get_mut(resource)
+            .expect("a resource")
+            .insert("representations".into(), json!(shown));
+        let added = World::text_of(text, read_from);
+        World::event(
+            &mut held,
+            "yield:representation-added",
+            resource,
+            json!({"representation": added}),
+        )
     }
 
     /// Give a resource a file beside its display, listed before it
@@ -388,12 +409,6 @@ impl World {
             Vec::new()
         };
         let archived = there && held.described[resource].get("archived") == Some(&json!(true));
-        // The files beside the display stay, and are listed before it.
-        let mut representations = if there {
-            World::beside_the_display(&held, resource)
-        } else {
-            Vec::new()
-        };
         held.content.insert(
             resource.to_owned(),
             Content {
@@ -402,7 +417,8 @@ impl World {
             },
         );
         let checksum = checksum_of(data);
-        representations.push(json!({"rel": "display", "mediaType": content_type, "checksum": checksum, "byteSize": data.len()}));
+        let display = json!({"rel": "display", "mediaType": content_type, "checksum": checksum, "byteSize": data.len()});
+        let representations = World::shown(&held, resource, display);
         let Value::Object(mut described) = json!({
             "@context": "https://schema.org",
             "@id": resource,
@@ -668,7 +684,11 @@ impl World {
 }
 
 impl ContentReads for World {
-    async fn read(&self, resource_id: &ResourceId) -> Result<Content, ContentUnread> {
+    async fn read(
+        &self,
+        resource_id: &ResourceId,
+        checksum: Option<&str>,
+    ) -> Result<Content, ContentUnread> {
         let resource = resource_id.as_str().to_owned();
         let holding = held(&self.holding).take();
         if let Some(HeldRead { began, let_go }) = holding {
@@ -676,16 +696,46 @@ impl ContentReads for World {
             let_go.notified().await;
         }
         // A read is counted once it is let go: a held read is none yet.
-        self.held().read_of.push(resource.clone());
+        match checksum {
+            None => self.held().read_of.push(resource.clone()),
+            Some(_) => self.held().texts_of.push(resource.clone()),
+        }
         // A real read waits on a request, and so gives up its turn.
         yield_now().await;
         let held = self.held();
-        match held.content.get(&resource) {
-            Some(content) if !held.unread.contains(&resource) => Ok(content.clone()),
-            _ => Err(ContentUnread(format!(
+        if held.unread.contains(&resource) {
+            return Err(ContentUnread::Failed(format!(
                 "the bytes of {resource} could not be read"
-            ))),
+            )));
         }
+        let absent = || ContentUnread::Absent(format!("the Archivist has no bytes for {resource}"));
+        let Some(checksum) = checksum else {
+            return held.content.get(&resource).cloned().ok_or_else(absent);
+        };
+        // The one the description shows: another of the resource's, and one of bytes it had before, is not
+        // served by its checksum.
+        held.described
+            .get(&resource)
+            .and_then(|described| described["representations"].as_array())
+            .into_iter()
+            .flatten()
+            .find(|shown| shown["rel"] == "anchored-text" && shown["checksum"] == checksum)
+            .ok_or_else(absent)?;
+        let written_over = held
+            .written_over
+            .get(&(resource.clone(), checksum.to_owned()));
+        let data = written_over
+            .or_else(|| {
+                held.texts
+                    .values()
+                    .find(|text| checksum_of(text) == checksum)
+            })
+            .expect("a text that is shown is held")
+            .clone();
+        Ok(Content {
+            data,
+            content_type: ANCHORED_TEXT.to_owned(),
+        })
     }
 }
 
@@ -698,13 +748,20 @@ impl AnnotationReads for World {
         self.held().annotations_of.push(resource.clone());
         // A real read waits on a request, and so gives up its turn.
         yield_now().await;
-        let held = self.held();
-        if !held.described.contains_key(&resource) {
-            return Err(AnnotationsUnread(format!(
-                "the Archivist has no annotations of {resource}: the record holds no such resource"
-            )));
+        let on_it = {
+            let held = self.held();
+            if !held.described.contains_key(&resource) {
+                return Err(AnnotationsUnread(format!(
+                    "the Archivist has no annotations of {resource}: the record holds no such resource"
+                )));
+            }
+            held.annotations.get(&resource).cloned().unwrap_or_default()
+        };
+        let holding = held(&self.holding_annotations).take_if(|(held, _)| *held == resource);
+        if let Some((_, HeldRead { began, let_go })) = holding {
+            began.notify_one();
+            let_go.notified().await;
         }
-        let on_it = held.annotations.get(&resource).cloned().unwrap_or_default();
         let total = on_it.len();
         Ok(read_as(json!({"annotations": on_it, "total": total}))
             .expect("a view's annotations are annotations"))
@@ -822,97 +879,6 @@ impl EmbeddingProvider for Provider {
     }
 }
 
-// ── The anchored-text store ────────────────────────────────────────────
-
-/// The anchored-text store as the Archivist keeps it, played in the process:
-/// each key, holding the outcome. A Smelter over the same store is one over
-/// the same Archivist, and one over another is one whose store was cleared.
-/// While `failing`, every write fails, as an Archivist that cannot keep an
-/// entry answers. Which resource an entry is for is not asked: the
-/// Archivist's suite holds it to that.
-#[derive(Clone, Default)]
-pub struct PlayedStore {
-    kept: Arc<Mutex<BTreeMap<String, ExtractionOutcome>>>,
-    failing: Arc<AtomicBool>,
-}
-
-impl PlayedStore {
-    /// What is kept under a key, whichever resource it was written for.
-    pub fn kept(&self, key: &str) -> Option<ExtractionOutcome> {
-        held(&self.kept).get(key).cloned()
-    }
-
-    pub fn keys(&self) -> Vec<String> {
-        held(&self.kept).keys().cloned().collect()
-    }
-
-    pub fn forget(&self, key: &str) {
-        held(&self.kept).remove(key);
-    }
-
-    pub fn fail(&self, failing: bool) {
-        self.failing.store(failing, Ordering::SeqCst);
-    }
-}
-
-impl AnchoredTexts for PlayedStore {
-    async fn read(&self, _resource_id: &ResourceId, key: &str) -> Option<ExtractionOutcome> {
-        self.kept(key)
-    }
-
-    async fn write(
-        &self,
-        _resource_id: &ResourceId,
-        key: &str,
-        outcome: &ExtractionOutcome,
-    ) -> Result<(), StoreFailed> {
-        if self.failing.load(Ordering::SeqCst) {
-            return Err(StoreFailed(format!(
-                "the played Archivist did not keep {key}"
-            )));
-        }
-        held(&self.kept).insert(key.to_owned(), outcome.clone());
-        Ok(())
-    }
-
-    async fn list(&self) -> Result<Vec<String>, StoreFailed> {
-        Ok(self.keys())
-    }
-}
-
-// ── The reader and the engine ──────────────────────────────────────────
-
-/// The scripted reader of PDFs, shared with the scenario that asks what it
-/// opened.
-#[derive(Clone)]
-pub struct Reader(pub Arc<ScriptedPdfReader>);
-
-impl PdfReader for Reader {
-    type Document = ScriptedOpened;
-
-    fn stamp(&self) -> &str {
-        self.0.stamp()
-    }
-
-    async fn open(&self, content: Vec<u8>) -> Result<ScriptedOpened, Unopened> {
-        self.0.open(content).await
-    }
-}
-
-/// The scripted OCR engine, shared with the scenario that asks what it read.
-#[derive(Clone)]
-pub struct Engine(pub Arc<ScriptedOcrEngine>);
-
-impl OcrEngine for Engine {
-    fn stamp(&self) -> &str {
-        self.0.stamp()
-    }
-
-    async fn read(&self, image: Pixels) -> Result<OcrRead, OcrFailed> {
-        self.0.read(image).await
-    }
-}
-
 // ── The index ──────────────────────────────────────────────────────────
 
 /// An index in the process, which fails to write the points of the resources
@@ -1000,10 +966,7 @@ impl VectorStore for Index {
         &self,
         resource_id: &ResourceId,
         chunks: &[EmbeddingChunk],
-        content_checksum: &str,
-        media_type: &str,
-        entity_types: &[String],
-        machine_read: bool,
+        payload: &ResourcePayload,
     ) -> Result<(), StoreError> {
         if held(&self.refusing).contains(resource_id.as_str()) {
             return Err(StoreError::Unreached(
@@ -1011,14 +974,7 @@ impl VectorStore for Index {
             ));
         }
         self.memory
-            .upsert_resource_vectors(
-                resource_id,
-                chunks,
-                content_checksum,
-                media_type,
-                entity_types,
-                machine_read,
-            )
+            .upsert_resource_vectors(resource_id, chunks, payload)
             .await
     }
 
@@ -1341,9 +1297,6 @@ impl Kit for RigKit {
     type Index = Index;
     type Provider = Provider;
     type Archivist = World;
-    type Anchored = PlayedStore;
-    type Reader = Reader;
-    type Engine = Engine;
 }
 
 /// A directory of the test's own, for its cursors.
@@ -1360,12 +1313,7 @@ pub fn directory() -> PathBuf {
 
 /// What a rig is made with.
 pub struct Setup {
-    /// The documents its reader of PDFs opens, by their bytes.
-    pub pdfs: Vec<(Vec<u8>, Result<ScriptedDocument, Unopened>)>,
-    /// What its OCR engine reads of an image, by the image's pixels.
-    pub reads: Vec<(Vec<u8>, OcrRead)>,
     pub chunking: Chunking,
-    pub pdfs_at_once: usize,
     /// Its embedding provider: one a test holds before the Smelter starts.
     pub provider: Provider,
     /// The operations the Archivist fails to answer from the start.
@@ -1375,10 +1323,7 @@ pub struct Setup {
 impl Default for Setup {
     fn default() -> Setup {
         Setup {
-            pdfs: Vec::new(),
-            reads: Vec::new(),
             chunking: Chunking::new(512, 64).expect("512 tokens cut a text"),
-            pdfs_at_once: 1,
             provider: Provider::default(),
             failing: BTreeSet::new(),
         }
@@ -1386,22 +1331,20 @@ impl Default for Setup {
 }
 
 /// What a Smelter goes on with when it is stopped and started again: its
-/// knowledge base, index, store and cursors.
+/// knowledge base, index and cursors.
 #[derive(Clone)]
 pub struct Kept {
     pub world: Arc<World>,
     pub index: Arc<Index>,
-    pub store: PlayedStore,
     pub cursors: PathBuf,
 }
 
 impl Kept {
-    /// A knowledge base, an index and a store that are new.
+    /// A knowledge base and an index that are new.
     pub fn new(world: Arc<World>) -> Kept {
         Kept {
             world,
             index: Arc::new(Index::default()),
-            store: PlayedStore::default(),
             cursors: directory().join("cursors.json"),
         }
     }
@@ -1413,9 +1356,6 @@ pub struct Rig {
     pub world: Arc<World>,
     pub index: Arc<Index>,
     pub provider: Provider,
-    pub store: PlayedStore,
-    pub reader: Arc<ScriptedPdfReader>,
-    pub engine: Arc<ScriptedOcrEngine>,
     pub transport: Arc<RigTransport>,
     /// The operations nobody answers: each is refused as a peer that is not
     /// there.
@@ -1460,7 +1400,7 @@ fn answer(
 }
 
 impl Rig {
-    /// A Smelter over a new knowledge base, index and store, started: once
+    /// A Smelter over a new knowledge base and index, started: once
     /// its start has listed the record, what the knowledge base holds by
     /// then is what its start takes, and what a test records after that is
     /// new to it.
@@ -1479,11 +1419,8 @@ impl Rig {
         let Kept {
             world,
             index,
-            store,
             cursors,
         } = kept;
-        let reader = Arc::new(ScriptedPdfReader::new("rig-reader-1", setup.pdfs));
-        let engine = Arc::new(ScriptedOcrEngine::new("rig-engine-1", setup.reads));
         let unanswered: Arc<Mutex<BTreeSet<String>>> = Arc::default();
         let failing = Arc::new(Mutex::new(setup.failing));
         let answering = world.clone();
@@ -1521,13 +1458,10 @@ impl Rig {
             index: index.clone(),
             provider: Arc::new(provider.clone()),
             archivist: world.clone(),
-            anchored: store.clone(),
-            extractor: PdfExtractor::new(Reader(reader.clone()), Engine(engine.clone())),
             transport: transport.clone() as Arc<dyn Transport>,
             timing: ClientTiming::default(),
             cursors: Cursors::new(cursors.clone()),
             chunking: setup.chunking,
-            pdfs_at_once: setup.pdfs_at_once,
         });
         // The rig's stream is open from the first: the Smelter's start lists the record at its first turns.
         until(|| world.held().listings > listed).await;
@@ -1535,9 +1469,6 @@ impl Rig {
             world,
             index,
             provider,
-            store,
-            reader,
-            engine,
             transport,
             unanswered,
             failing,
@@ -1546,13 +1477,12 @@ impl Rig {
         }
     }
 
-    /// What this Smelter's knowledge base, index, store and cursors are, for
+    /// What this Smelter's knowledge base, index and cursors are, for
     /// one started after it.
     pub fn kept(&self) -> Kept {
         Kept {
             world: self.world.clone(),
             index: self.index.clone(),
-            store: self.store.clone(),
             cursors: self.cursors.clone(),
         }
     }
@@ -1617,12 +1547,11 @@ impl Rig {
         self.settled().await;
     }
 
-    /// Wait until the Smelter has applied every event delivered so far and
-    /// answered what it was commanded.
+    /// Wait until the Smelter has applied every event delivered so far.
     pub async fn settled(&self) {
         tokio::time::timeout(AT_MOST, async {
             for _ in 0..3 {
-                // A command is taken up a turn or two after it is delivered, and a reply is delivered a turn
+                // An event is taken up a turn or two after it is delivered, and a reply is delivered a turn
                 // after it is sent.
                 for _ in 0..20 {
                     yield_now().await;
@@ -1632,30 +1561,6 @@ impl Rig {
         })
         .await
         .expect("the Smelter settled");
-    }
-
-    /// Deliver a command to the Smelter, as the bus does.
-    pub fn command(&self, channel: &str, payload: Value, correlation_id: &str) {
-        let Value::Object(payload) = payload else {
-            panic!("a command's payload is an object")
-        };
-        let mut frame = BusFrame::new(channel, payload);
-        frame.correlation_id = Some(correlation_id.to_owned());
-        self.transport.faulty.deliver(Frame {
-            bus_frame: frame,
-            trace: None,
-            stream_id: None,
-        });
-    }
-
-    /// Command the Smelter to rebuild anchored text: one resource's, or
-    /// every resource's when none is named.
-    pub fn rebuild(&self, correlation: &str, resource: Option<&str>) {
-        let payload = match resource {
-            None => json!({}),
-            Some(resource) => json!({"resourceId": resource}),
-        };
-        self.command("smelt:rebuild-anchors", payload, correlation);
     }
 
     /// What the Smelter emitted on a channel.

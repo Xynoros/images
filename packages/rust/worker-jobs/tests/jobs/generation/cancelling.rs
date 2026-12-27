@@ -7,7 +7,7 @@ use serde_json::json;
 use tokio::time::{sleep, timeout};
 
 use super::compiler::Compiler;
-use super::made::{DoesYieldJobs, NEW, generating, job, pdf_job};
+use super::made::{DoesYieldJobs, NEW, finding_no_text, generating, job, pdf_job};
 use super::writer::Writer;
 use xynolog_worker_jobs::testing::{Rig, SOURCE};
 
@@ -74,6 +74,7 @@ async fn a_job_cancelled_while_its_source_compiles_stops_once_the_compile_has_en
         let compiler = Compiler::recording();
         compiler.hold(compiles - 1);
         let (_claims, held) = rig.yielding(pdf_job(json!({ "cite": true }))).await;
+        let readers = finding_no_text();
         let cancelling = async {
             while compiler.sources().len() < compiles {
                 sleep(Duration::from_millis(1)).await;
@@ -83,7 +84,10 @@ async fn a_job_cancelled_while_its_source_compiles_stops_once_the_compile_has_en
         };
 
         let (made, ()) = timeout(Duration::from_secs(20), async {
-            tokio::join!(rig.generated(&held, &writer, &compiler), cancelling)
+            tokio::join!(
+                rig.generated(&held, &writer, &compiler, &readers),
+                cancelling
+            )
         })
         .await
         .expect("the job compiles its source, and the compile is let go");

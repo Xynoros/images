@@ -1,5 +1,5 @@
-//! A reconcile: what the index and the anchored-text store hold is read against
-//! the catalog, and the work the plan (`crate::reconcile`) names is done.
+//! A reconcile: what the index holds is read against the catalog, and the work
+//! the plan (`crate::reconcile`) names is done.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -13,7 +13,6 @@ use xynolog_vectors::store::VectorStore;
 
 use super::planned::{Came, Piece, pieces_of};
 use super::{Inner, Kit};
-use crate::anchored::AnchoredTexts;
 use crate::failed::Failed;
 use crate::reconcile::{Held, Work, classify_embeddable, plan_reconcile};
 use crate::said;
@@ -21,7 +20,7 @@ use crate::said;
 impl<K: Kit> Inner<K> {
     /// See `Smelter::reconcile`. Run once it is following, so that nothing
     /// falls between what this reads and what is taken. What it plans is done
-    /// in the lanes, in turn with what is taken, and a resource's bytes are
+    /// in the lanes, in turn with what is taken, and a resource's text is
     /// read afresh when its turn comes: what was planned from an old read
     /// never puts back bytes a later event replaced.
     pub(super) async fn reconcile(self: &Arc<Self>) -> Result<SmelterReconcileSummary, Failed> {
@@ -62,8 +61,8 @@ impl<K: Kit> Inner<K> {
 
     async fn reconciled(self: &Arc<Self>) -> Result<SmelterReconcileSummary, Failed> {
         // The index is read before the catalog: a resource indexed while this runs is then never taken for
-        // one that should not be there. The store's keys are one read, and no entry is opened.
-        let (resources_held, declined, annotations_held, anchored) = tokio::try_join!(
+        // one that should not be there.
+        let (resources_held, declined, annotations_held) = tokio::try_join!(
             async {
                 self.index
                     .list_resource_stamps()
@@ -77,7 +76,6 @@ impl<K: Kit> Inner<K> {
                     .await
                     .map_err(Failed::from)
             },
-            async { self.anchored.list().await.map_err(Failed::from) },
         )?;
         let resources = self.reads.resources().await?;
         xynolog_logging::info(
@@ -86,7 +84,6 @@ impl<K: Kit> Inner<K> {
                 "indexedResources": resources_held.len(),
                 "declinedResources": declined.len(),
                 "indexedAnnotations": annotations_held.len(),
-                "anchoredEntries": anchored.len(),
                 "liveResources": resources.len(),
             }),
         );
@@ -106,7 +103,6 @@ impl<K: Kit> Inner<K> {
             resources: resources_held,
             declined,
             annotations: annotations_held,
-            anchored: anchored.into_iter().collect(),
         };
         let work = plan_reconcile(&held, &embeddable, &live);
         let pieces = pieces_of(&work, &held.annotations);
@@ -140,7 +136,6 @@ impl<K: Kit> Inner<K> {
             resources_unavailable: unavailable,
             resources_failed: failed,
             resources_restamped: count(|item| matches!(item, Work::Restamp(_))),
-            resources_reanchored: count(|item| matches!(item, Work::Reanchor(_))),
             resource_vectors_deleted: count(|item| matches!(item, Work::Purge(_))),
             annotations_embedded: count(|item| matches!(item, Work::EmbedAnnotation { .. })),
             annotations_restamped: count(|item| matches!(item, Work::RestampAnnotation { .. })),

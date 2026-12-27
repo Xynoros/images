@@ -1,6 +1,5 @@
-//! The words of the Smelter's refusals and of the lines it logs that a
-//! reader of its output relies on, held to Protocol's
-//! `specs/src/smelter/messages.json`.
+//! The lines the Smelter logs that a reader of its output relies on, held to
+//! Protocol's `specs/src/smelter/messages.json`.
 //!
 //! Each row is built by the Smelter from facts made up here, and compared
 //! with the row's own form filled with those facts: its level, its message
@@ -133,23 +132,5 @@ fn each_line_the_table_states_is_logged_at_its_level_in_its_words_with_its_facts
                 "{name}: the line does not carry {carried}"
             );
         }
-    }
-}
-
-#[test]
-fn each_refusal_the_table_states_is_said_in_its_words() {
-    let table =
-        smelter_messages(&protocol()).expect("the Smelter's messages are read as their type");
-    assert!(
-        !table.refusals.is_empty(),
-        "the table states no refusal: a gate that runs nothing passes on silence"
-    );
-    for row in &table.refusals {
-        let said = match row.name.as_str() {
-            "rebuild-incomplete" => said::rebuild_incomplete(2, 5),
-            other => panic!("the Smelter says no refusal for the table's {other}"),
-        };
-        let facts = BTreeMap::from([("failed", "2".to_owned()), ("total", "5".to_owned())]);
-        assert_eq!(said, filled(&row.message, &facts), "{}", row.name);
     }
 }

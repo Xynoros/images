@@ -28,7 +28,8 @@ The first four are the Rust SDK's crates, which live in the [SDK repository](htt
 | [xynolog-pdfium-reader](./pdfium-reader/README.md) | Not published | The reader of PDFs: it runs `xynolog-pdfium`, once for each question about a document |
 | [xynolog-service](./service/README.md) | Not published | What the Rust services of a knowledge base do alike: how each runs and ends as a program, and, beside the Archivist, how it follows the record, works in lanes, reads the catalog and the Archivist's own surface, confirms its knowledge base, and answers for its health |
 | [xynolog-service-account](./service-account/README.md) | Not published | A service's own account at its knowledge base's issuer, read from the environment by a service that proves it with a secret |
-| [xynolog-smelter-follow](./smelter-follow/README.md) | Not published | What the Smelter does as it follows the record: the events it applies, the work a start plans, the rebuild of anchored text, and what it logs |
+| [xynolog-smelter-follow](./smelter-follow/README.md) | Not published | What the Smelter does as it follows the record: the events it applies, the work a start plans, and what it logs |
+| [xynolog-steward](./steward/README.md) | Not published | The Steward: it goes by the rules of what a knowledge base must have, and asks for a job where one says that something is lacking |
 | [xynolog-supervisor](./supervisor/README.md) | Not published | A program, linked by no crate: the supervisor of a service in its container, which restarts it when it dies, kills it when it hangs, gives up on it when it refuses to boot, and passes a stop on to it |
 | [xynolog-tesseract](./tesseract/README.md) | Not published | The OCR engine: the `tesseract` program, run once for each image |
 | [xynolog-text](./text/README.md) | Not published | Where a text is cut into chunks, and about how many tokens it is. It links no network crate |
@@ -36,7 +37,7 @@ The first four are the Rust SDK's crates, which live in the [SDK repository](htt
 | [xynolog-vectors](./vectors/README.md) | Not published | What a service asks of a vector index and an embedding provider, with no vendor in it: the traits, what a point is, and how a provider is asked |
 | [xynolog-vectors-drivers](./vectors-drivers/README.md) | Not published | The index in memory and in a Qdrant, the providers Ollama and Voyage and a mock, each vendor behind a feature of its name, and the factory that makes the store, the reader or the provider a configuration names, a reader having no write |
 | [xynolog-weaver-follow](./weaver-follow/README.md) | Not published | What the Weaver does as it follows the record: what each event asks of the graph, the reconcile a start ends with, the rebuild it answers, and what it logs |
-| [xynolog-worker-jobs](./worker-jobs/README.md) | Not published | What the Worker does of a job: what it asks a model for, the pieces it asks about a text in, what it reads a reply as, and the citations of what it generates |
+| [xynolog-worker-jobs](./worker-jobs/README.md) | Not published | What the Worker does of a job: what it asks a model for, the pieces it asks about a text in, what it reads a reply as, the citations of what it generates, and the text it gives a resource |
 
 ## Where things are
 

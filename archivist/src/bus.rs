@@ -21,7 +21,7 @@ use xynolog::channels::{
     FrameAddEntityType, FrameAddTagSchema, JobAssign, JobComplete, JobConclude, JobFail, JobStart,
     MarkArchive, MarkBodyUpdateFailed, MarkCommit, MarkCommitOk, MarkCreateRequest, MarkDelete,
     MarkNameConversation, MarkUnarchive, MarkUpdateBody, MarkUpdateEntityTypes, PrincipalProfile,
-    SmeltSettled, YieldAddTurn, YieldCloneCreate, YieldClonePersist, YieldCloneResourceRequested,
+    YieldAddTurn, YieldCloneCreate, YieldClonePersist, YieldCloneResourceRequested,
     YieldCloneTokenRequested, YieldCreate, YieldUpdate,
 };
 use xynolog::errors::TransportError;
@@ -64,9 +64,8 @@ pub const COMMANDS: [&str; 26] = [
     ConversationEndRun::NAME,
 ];
 
-/// The reads, and the Smelter's signal: answered as they arrive, in no
-/// particular order.
-pub const READS: [&str; 15] = [
+/// The reads: answered as they arrive, in no particular order.
+pub const READS: [&str; 14] = [
     BrowseResourceRequested::NAME,
     BrowseResourcesRequested::NAME,
     BrowseConversationsRequested::NAME,
@@ -81,7 +80,6 @@ pub const READS: [&str; 15] = [
     BrowseDirectoryRequested::NAME,
     YieldCloneTokenRequested::NAME,
     YieldCloneResourceRequested::NAME,
-    SmeltSettled::NAME,
 ];
 
 /// A reply: the channel it goes on, and what it carries.
@@ -111,15 +109,6 @@ fn refused(refusal: Refusal) -> Value {
 pub async fn handle(archivist: &Archivist, channel: &str, payload: &Object) -> Option<Reply> {
     // The channels that are no operation's request.
     match channel {
-        SmeltSettled::NAME => {
-            if let (Some(resource), Some(checksum)) = (
-                payload.get("resourceId").and_then(Value::as_str),
-                payload.get("contentChecksum").and_then(Value::as_str),
-            ) {
-                archivist.smelt.settle(resource, checksum);
-            }
-            return None;
-        }
         MarkUpdateBody::NAME => {
             return match commands::mark_update_body(archivist, payload).await {
                 Ok(()) => None,

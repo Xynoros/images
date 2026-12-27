@@ -1,350 +1,254 @@
-//! Anchored text: which media types have any, the store the Smelter keeps
-//! here (its stamp, its entries, their keys), read under the stamp last
-//! stated, and the wait for the Smelter to settle content not yet in it.
+//! The anchored texts of a resource. Each is the text of one content its display
+//! has had, with the place of each word, or a decline that says why there is
+//! none. A worker reads one for a job, a person may send one of their own, and
+//! either is one of the resource's files, at a place the Archivist chooses.
 
-use crate::archivist::{Archivist, Refusal, display, locked};
-use serde_json::Value;
-use std::collections::HashMap;
-use std::path::Path;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
-use tokio::sync::oneshot;
-use xynolog::media_types::yields_geometry_of;
-use xynolog::types::{
-    AnchoredTextAbsent, AnchoredTextAbsentKind, AnchoredTextAnswer, AnchoredTextDeclinedEntry,
-    AnchoredTextExtractedEntry, ExtractedText, ExtractedTextKind, ExtractionDeclined,
-    ExtractionDeclinedKind, PdfTextItem,
+use crate::archivist::{Archivist, Refusal, display, read_as, text};
+use crate::commands::{Cited, Uncited};
+use crate::content::{canonical, checksum};
+use crate::representations::record_added;
+use axum::body::Bytes;
+use serde_json::{Value, json};
+use xynolog::anchored_text::unpack_anchored_text;
+use xynolog::media_types::derives_text_of;
+use xynolog::roles::XYNOLOG_WORKER_ROLE;
+use xynolog::service_texts::{
+    archivist_layout_chosen_files_anchored_text_path,
+    archivist_messages_http_representation_text_not_derived,
+    archivist_messages_http_representation_text_not_the_holder,
+    archivist_messages_http_representation_text_of_another_job,
+    archivist_messages_http_representation_text_of_other_content,
+    archivist_messages_http_representation_text_replaced,
+    archivist_messages_http_representation_text_unassigned,
+    archivist_messages_http_representation_text_uncited,
 };
-use xynolog_archivist_record::{Object, RecordError, anchored_text};
+use xynolog::types::{
+    AnchoredTextFieldsFormat, Instrument, JobId, OneOrMoreUris, Representation,
+    RepresentationAddedPayload, RepresentationRel,
+};
+use xynolog_archivist_record::Object;
+use xynolog_archivist_record::shard::shard_path;
+use xynolog_archivist_record::view::{Contents, changes_files};
 
-/// How long the last settlement of a resource is remembered.
-const REMEMBERED: Duration = Duration::from_secs(5 * 60);
+/// The media type of an anchored text, which no other file has.
+const MEDIA_TYPE: AnchoredTextFieldsFormat =
+    AnchoredTextFieldsFormat::ApplicationVndXynologAnchoredTextPlusJson;
 
-struct Settled {
-    checksum: String,
-    at: Instant,
+/// The schema its bytes are of, by its id.
+const SCHEMA: &str = "https://xynolog.org/protocol/PageAnchoredText.json";
+
+/// Whether `base`, a media type without its parameters, is an anchored text's.
+pub fn is_its_media_type(base: &str) -> bool {
+    base == MEDIA_TYPE.as_str()
 }
 
-struct Waiter {
-    resource_id: String,
-    checksum: String,
-    tell: oneshot::Sender<()>,
+/// An anchored text somebody sent, and what they say of it.
+pub struct SentText {
+    pub bytes: Bytes,
+    /// The checksum of the content it was read from.
+    pub content_checksum: String,
+    /// The checksum of the text it is to take the place of.
+    pub replaces: Option<String>,
+    /// The job it was read for.
+    pub job_id: Option<JobId>,
+    pub language: Option<String>,
+    /// What it was made with.
+    pub instrument: Option<Vec<Instrument>>,
 }
 
-/// The latest `smelt:settled` of each resource, and who is waiting for one.
-#[derive(Default)]
-pub struct SmeltProgress {
-    settled: Mutex<HashMap<String, Settled>>,
-    waiting: Mutex<Vec<Waiter>>,
-    stopping: AtomicBool,
+/// Why an anchored text is not added, each but the last in the words of its
+/// refusal.
+#[derive(Debug)]
+pub enum NotAdded {
+    /// The job it cites is not one its sender may give this resource a text for.
+    Forbidden(String),
+    /// It is no anchored text, or none of this resource.
+    Unfit(String),
+    /// Its content has another than the one it is to take the place of.
+    Replaced(String),
+    /// It could not be stored or recorded.
+    Failed(Refusal),
 }
 
-impl SmeltProgress {
-    /// The process is stopping. Every read waiting for the Smelter is
-    /// answered now, as one whose wait ran out, and none waits after: a read
-    /// is an HTTP request, and a held one would hold the stop for as long.
-    pub fn stop_waiting(&self) {
-        self.stopping.store(true, Ordering::SeqCst);
-        locked(&self.waiting).clear();
-    }
-
-    /// The Smelter settled this content of this resource.
-    pub fn settle(&self, resource_id: &str, checksum: &str) {
-        {
-            let mut settled = locked(&self.settled);
-            settled.retain(|_, held| held.at.elapsed() < REMEMBERED);
-            settled.insert(
-                resource_id.to_owned(),
-                Settled {
-                    checksum: checksum.to_owned(),
-                    at: Instant::now(),
-                },
-            );
-        }
-        let mut waiting = locked(&self.waiting);
-        let (told, kept): (Vec<Waiter>, Vec<Waiter>) = waiting
-            .drain(..)
-            .partition(|w| w.resource_id == resource_id && w.checksum == checksum);
-        *waiting = kept.into_iter().filter(|w| !w.tell.is_closed()).collect();
-        for waiter in told {
-            let _ = waiter.tell.send(());
-        }
-    }
-
-    /// Whether the Smelter has settled this content, waiting up to `wait` for
-    /// it to if it has not. False when the wait runs out.
-    async fn when_settled(&self, resource_id: &str, checksum: &str, wait: Duration) -> bool {
-        let told = {
-            let settled = locked(&self.settled);
-            let held = settled.get(resource_id);
-            if held.is_some_and(|h| h.checksum == checksum) {
-                return true;
-            }
-            let (tell, told) = oneshot::channel();
-            let mut waiting = locked(&self.waiting);
-            if self.stopping.load(Ordering::SeqCst) {
-                return false;
-            }
-            waiting.push(Waiter {
-                resource_id: resource_id.to_owned(),
-                checksum: checksum.to_owned(),
-                tell,
-            });
-            told
-        };
-        matches!(tokio::time::timeout(wait, told).await, Ok(Ok(())))
+impl<E: Into<Refusal>> From<E> for NotAdded {
+    fn from(error: E) -> NotAdded {
+        NotAdded::Failed(error.into())
     }
 }
 
-/// A word's offset into the text, as its entry stores it: a whole number,
-/// not below zero.
-fn offset(stored: f64) -> Option<u64> {
-    (stored.fract() == 0.0 && (0.0..=u64::MAX as f64).contains(&stored)).then_some(stored as u64)
-}
-
-/// The store's entry for content of this checksum, as an answer: a hit only
-/// for an entry of the store's version under the stamp last stated. Every
-/// miss is none. A word's offsets are the entry's, carried as they are stored.
-async fn read_entry(dir: &Path, checksum: &str) -> Option<AnchoredTextAnswer> {
-    let entry = tokio::task::block_in_place(|| anchored_text::entry(dir, checksum))
-        .ok()
-        .flatten()?;
-    if entry.contains_key("declined") {
-        let entry: AnchoredTextDeclinedEntry = serde_json::from_value(Value::Object(entry)).ok()?;
-        return Some(AnchoredTextAnswer::ExtractionDeclined(ExtractionDeclined {
-            kind: ExtractionDeclinedKind::Declined,
-            declined: entry.declined,
-        }));
+impl SentText {
+    /// Whether `held`, the text its content has, is this one, sent by `user`
+    /// before.
+    fn is(&self, held: &Object, checksum: &str, user: &str) -> bool {
+        text(held, "checksum") == Some(checksum)
+            && text(held, "language") == self.language.as_deref()
+            && held.get("generator").and_then(|by| by.get("@id")) == Some(&json!(user))
+            && canonical(json!(held.get("instrument"))) == canonical(json!(self.instrument))
     }
-    let entry: AnchoredTextExtractedEntry = serde_json::from_value(Value::Object(entry)).ok()?;
-    let mut items = Vec::new();
-    for line in entry.lines {
-        for word in line.words {
-            let [x, width, start, end] = word[..] else {
-                return None;
-            };
-            items.push(PdfTextItem {
-                start: offset(start)?,
-                end: offset(end)?,
-                page: line.p,
-                x,
-                y: line.y,
-                width,
-                height: line.h,
-            });
-        }
-    }
-    Some(AnchoredTextAnswer::ExtractedText(ExtractedText {
-        text: entry.text,
-        items,
-        kind: ExtractedTextKind::Extracted,
-        method: entry.method,
-        pdf_class: entry.pdf_class,
-        ocr_confidence: entry.ocr_confidence,
-        unread_pages: entry.unread_pages,
-    }))
 }
 
-fn absent(kind: AnchoredTextAbsentKind) -> AnchoredTextAnswer {
-    AnchoredTextAnswer::AnchoredTextAbsent(AnchoredTextAbsent { kind })
-}
-
-/// A resource's anchored text: the stored entry for its content, or why
-/// there is none to give. Only a media type whose text has places on a page
-/// has any (`media_types::yields_geometry_of`): a type whose text is decoded
-/// from its bytes has none, nor has a type with no text, and one the
-/// registry does not have is one or the other. `no-map` is decided here, by
-/// the media type alone, before the store is read.
-///
-/// Content the Smelter has settled and the store has no entry of is
-/// `not-yet`, however it was settled. Every outcome of deriving a text is
-/// stored, a decline too, so the entry was lost, and the Smelter derives it
-/// again when it next starts. Content not yet settled is waited for up to
-/// `settle_wait` (the operation's `x-xynolog-limits.settleWaitSeconds`).
-pub async fn anchored_text(
+/// What the log of `resource_id` says of the contents its display has had, and of
+/// the job `job_id`: read together, since the log may be long.
+fn read_from_the_log(
     archivist: &Archivist,
     resource_id: &str,
-    settle_wait: Duration,
-) -> Result<AnchoredTextAnswer, Refusal> {
-    let view = archivist.held_view(resource_id)?;
-    let representation = view.as_ref().and_then(display);
-    let checksum = representation
-        .and_then(|r| r.get("checksum"))
-        .and_then(Value::as_str);
-    let Some(checksum) = checksum else {
-        return Ok(absent(AnchoredTextAbsentKind::Unknown));
-    };
-    let has_anchored_text = representation
-        .and_then(|r| r.get("mediaType"))
-        .and_then(Value::as_str)
-        .is_some_and(yields_geometry_of);
-    if !has_anchored_text {
-        return Ok(absent(AnchoredTextAbsentKind::NoMap));
+    job_id: Option<&JobId>,
+) -> Result<(Contents, Cited), Refusal> {
+    archivist.events(resource_id, |events| {
+        let mut files = Vec::new();
+        let mut cited = Cited::default();
+        for event in events {
+            let event = event?;
+            if changes_files(&event) {
+                files.push(event.clone());
+            }
+            if let Some(job_id) = job_id {
+                cited.is_assigned_by(event, job_id);
+            }
+        }
+        Ok((Contents::of(files), cited))
+    })
+}
+
+/// Refuse a text that `user` sent for the job `job_id`, unless the job is theirs
+/// and is one that gives `resource_id` its text.
+fn refuse_another_job(
+    cited: &Cited,
+    resource_id: &str,
+    job_id: &str,
+    user: &str,
+) -> Result<(), NotAdded> {
+    match cited.requester(resource_id, job_id, user) {
+        Ok(_) if cited.may_give_a_text() => Ok(()),
+        Ok(_) => Err(NotAdded::Forbidden(
+            archivist_messages_http_representation_text_of_another_job(job_id),
+        )),
+        Err(Uncited::Unassigned) => Err(NotAdded::Forbidden(
+            archivist_messages_http_representation_text_unassigned(resource_id, job_id),
+        )),
+        Err(Uncited::HeldBy(holder)) => Err(NotAdded::Forbidden(
+            archivist_messages_http_representation_text_not_the_holder(job_id, &holder, user),
+        )),
+        Err(Uncited::Unsaid(why)) => Err(why.into()),
     }
-    let dir = Path::new(&archivist.config.anchored_text_dir);
-    if let Some(entry) = read_entry(dir, checksum).await {
-        return Ok(entry);
+}
+
+/// Give a content of `resource_id`, whose view is `view`, the text that `user`
+/// sent, who holds `roles`, and answer it as a view shows it. Sent again, it is
+/// stored where it is not there as it was, and nothing is recorded twice. The
+/// caller holds the resource since before the view was read, and shares the
+/// working tree's files.
+pub async fn add(
+    archivist: &Archivist,
+    user: &str,
+    roles: &[String],
+    resource_id: &str,
+    view: Object,
+    sent: SentText,
+) -> Result<Representation, NotAdded> {
+    let shown_as = display(&view).and_then(|shown| text(shown, "mediaType"));
+    let shown_as = shown_as.map(str::to_owned);
+    // The view may be large, and so may what is read next.
+    drop(view);
+
+    let job_id = sent.job_id.as_ref();
+    if job_id.is_none() && roles.iter().any(|role| role == XYNOLOG_WORKER_ROLE) {
+        return Err(NotAdded::Forbidden(
+            archivist_messages_http_representation_text_uncited(),
+        ));
     }
-    if archivist
-        .smelt
-        .when_settled(resource_id, checksum, settle_wait)
-        .await
-        && let Some(entry) = read_entry(dir, checksum).await
+    let (contents, cited) = read_from_the_log(archivist, resource_id, job_id)?;
+    if let Some(job_id) = job_id {
+        refuse_another_job(&cited, resource_id, job_id, user)?;
+    }
+    let checksum = tokio::task::block_in_place(|| {
+        unpack_anchored_text(&sent.bytes).map_err(|why| NotAdded::Unfit(why.message))?;
+        Ok::<_, NotAdded>(checksum(&sent.bytes))
+    })?;
+    if !shown_as.as_deref().is_some_and(derives_text_of) {
+        return Err(NotAdded::Unfit(
+            archivist_messages_http_representation_text_not_derived(
+                shown_as.as_deref().unwrap_or("no display"),
+            ),
+        ));
+    }
+    if !contents.had(&sent.content_checksum) {
+        return Err(NotAdded::Unfit(
+            archivist_messages_http_representation_text_of_other_content(),
+        ));
+    }
+
+    let held = contents.text_of(&sent.content_checksum);
+    if let Some(held) = held
+        && sent.is(held, &checksum, user)
     {
-        return Ok(entry);
+        let uri = text(held, "storageUri").ok_or("a recorded anchored text is at no place")?;
+        archivist.content.keep(uri, &sent.bytes, &checksum).await?;
+        return Ok(read_as(
+            Value::Object(held.clone()),
+            "a recorded representation",
+        )?);
     }
-    Ok(absent(AnchoredTextAbsentKind::NotYet))
-}
+    let held = held.and_then(|held| text(held, "checksum"));
+    if held != sent.replaces.as_deref() {
+        return Err(NotAdded::Replaced(
+            archivist_messages_http_representation_text_replaced(held.unwrap_or("none")),
+        ));
+    }
 
-/// What became of a call that names a resource and the content it read.
-pub enum Checked<T> {
-    /// The resource's display is that content: what was done.
-    Done(T),
-    /// The record holds no such resource.
-    Unheld,
-    /// The resource's display has other content, or none: the
-    /// checksum it has, when it has one.
-    Stale(Option<String>),
-}
-
-/// Do `work` on the store when the resource's display is the
-/// content of `checksum`.
-fn checked<T>(
-    archivist: &Archivist,
-    resource_id: &str,
-    checksum: &str,
-    work: impl FnOnce(&Path) -> Result<T, RecordError>,
-) -> Result<Checked<T>, Refusal> {
-    let Some(view) = archivist.held_view(resource_id)? else {
-        return Ok(Checked::Unheld);
+    let path = archivist_layout_chosen_files_anchored_text_path(
+        &shard_path(resource_id),
+        resource_id,
+        &sent.content_checksum,
+    );
+    let uri = format!("file://{path}");
+    archivist.content.keep(&uri, &sent.bytes, &checksum).await?;
+    let representation = Representation {
+        checksum: Some(checksum),
+        byte_size: Some(sent.bytes.len() as u64),
+        rel: Some(RepresentationRel::AnchoredText),
+        content_checksum: Some(sent.content_checksum),
+        language: sent.language,
+        storage_uri: Some(uri),
+        conforms_to: Some(OneOrMoreUris::Text(SCHEMA.to_owned())),
+        ..Representation::new(MEDIA_TYPE.as_str())
     };
-    let has = display(&view)
-        .and_then(|r| r.get("checksum"))
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    if has.as_deref() != Some(checksum) {
-        return Ok(Checked::Stale(has));
-    }
-    let dir = Path::new(&archivist.config.anchored_text_dir);
-    Ok(Checked::Done(tokio::task::block_in_place(|| work(dir))?))
-}
-
-/// Store an entry for the content of this resource, filed under its checksum.
-pub fn store(
-    archivist: &Archivist,
-    resource_id: &str,
-    checksum: &str,
-    entry: &Object,
-) -> Result<Checked<()>, Refusal> {
-    checked(archivist, resource_id, checksum, |dir| {
-        anchored_text::store(dir, checksum, entry)
-    })
-}
-
-/// The entry stored for the content of this resource, as stored, without
-/// waiting: none when there is no entry under the stamp last stated.
-pub fn stored(
-    archivist: &Archivist,
-    resource_id: &str,
-    checksum: &str,
-) -> Result<Checked<Option<Object>>, Refusal> {
-    checked(archivist, resource_id, checksum, |dir| {
-        anchored_text::entry(dir, checksum)
-    })
-}
-
-/// The checksums the store holds entries of, under the stamp last stated.
-pub fn keys(archivist: &Archivist) -> Result<Vec<String>, Refusal> {
-    let dir = Path::new(&archivist.config.anchored_text_dir);
-    Ok(tokio::task::block_in_place(|| anchored_text::keys(dir))?)
-}
-
-/// State the stamp the store's entries are taken under.
-pub fn state_stamp(archivist: &Archivist, stamp: &str) -> Result<(), Refusal> {
-    let dir = Path::new(&archivist.config.anchored_text_dir);
-    Ok(tokio::task::block_in_place(|| {
-        anchored_text::state_stamp(dir, stamp)
-    })?)
+    let payload = RepresentationAddedPayload {
+        representation,
+        job_id: sent.job_id,
+    };
+    let instrument = sent.instrument.as_deref();
+    Ok(record_added(
+        archivist,
+        user,
+        resource_id,
+        instrument,
+        &payload,
+    )?)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use serde_json::json;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use super::SCHEMA;
+    use std::path::Path;
+    use xynolog::anchored_text::unpack_anchored_text;
+    use xynolog::service_texts::archivist_messages_http_representation_not_an_anchored_text;
+    use xynolog_protocol_data::schema;
 
-    const STAMP: &str = "reader-1+engine-1";
-
-    /// How many stores this process's tests have made, so no two share a
-    /// directory, however close in time they are made.
-    static STORES: AtomicU64 = AtomicU64::new(0);
-
-    fn stored(entry: Value) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "archivist-anchored-{}-{}",
-            std::process::id(),
-            STORES.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&dir).expect("a temporary directory");
-        anchored_text::state_stamp(&dir, STAMP).expect("stated");
-        let Value::Object(entry) = entry else {
-            unreachable!("an entry is an object")
-        };
-        anchored_text::store(&dir, "ab12", &entry).expect("stored");
-        dir
+    #[test]
+    fn what_a_text_s_bytes_are_said_to_be_is_a_schema_of_protocol_s() {
+        let protocol = Path::new(env!("CARGO_MANIFEST_DIR")).join("../protocol");
+        let stated = schema(&protocol, SCHEMA).expect("the schema is read");
+        assert_eq!(stated["$id"], SCHEMA);
     }
 
-    async fn answered(entry: Value) -> Option<Value> {
-        let dir = stored(entry);
-        read_entry(&dir, "ab12")
-            .await
-            .map(|answer| serde_json::to_value(answer).expect("an answer serializes"))
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_extracted_entry_is_answered_as_its_text_with_one_item_per_word() {
-        let answer = answered(json!({
-            "v": 3, "stamp": STAMP, "text": "Hello world",
-            "lines": [{ "p": 1, "y": 700.5, "h": 12, "words": [[72, 30.25, 0, 5], [104, 33, 6, 11]] }],
-            "method": "ocr", "pdfClass": "C",
-            "ocrConfidence": { "mean": 0.92, "lowConfidenceWords": 1, "totalWords": 2 },
-            "unreadPages": [2],
-        }))
-        .await;
-        assert_eq!(
-            answer,
-            Some(json!({
-                "text": "Hello world",
-                "items": [
-                    { "start": 0, "end": 5, "page": 1, "x": 72, "y": 700.5, "width": 30.25, "height": 12 },
-                    { "start": 6, "end": 11, "page": 1, "x": 104, "y": 700.5, "width": 33, "height": 12 },
-                ],
-                "kind": "extracted", "method": "ocr", "pdfClass": "C",
-                "ocrConfidence": { "mean": 0.92, "lowConfidenceWords": 1, "totalWords": 2 },
-                "unreadPages": [2],
-            }))
-        );
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_declined_entry_is_answered_as_its_decline() {
-        let answer = answered(json!({ "v": 3, "stamp": STAMP, "declined": "encrypted" })).await;
-        assert_eq!(
-            answer,
-            Some(json!({ "kind": "declined", "declined": "encrypted" }))
-        );
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_entry_whose_offset_is_no_whole_number_is_a_miss() {
-        let answer = answered(json!({
-            "v": 3, "stamp": STAMP, "text": "Hello",
-            "lines": [{ "p": 1, "y": 700, "h": 12, "words": [[72, 30, 0.5, 5]] }],
-            "method": "pdf-text-layer",
-        }))
-        .await;
-        assert_eq!(answer, None);
+    /// The SDK says why bytes are no anchored text, to whoever reads one. The
+    /// Archivist answers whoever sends one with those words.
+    #[test]
+    fn why_a_file_is_no_anchored_text_is_said_in_the_table_s_words() {
+        let why = unpack_anchored_text(b"no JSON").expect_err("it is refused");
+        let said = archivist_messages_http_representation_not_an_anchored_text("");
+        let (why, said) = (why.message, said.as_str());
+        assert!(why.strip_prefix(said).is_some_and(|why| !why.is_empty()));
     }
 }

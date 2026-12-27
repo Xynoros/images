@@ -17,7 +17,8 @@ Typst's and no network crate.
 - **A source reaches nothing but itself:** no file outside a directory made for
   the one compile, nothing of the Worker's environment, and no package. It has
   the SDK's `PDF_COMPILE_TIMEOUT` to compile in, and `LARGEST_MEMORY`. One that
-  uses more is refused, and one that has the compiler crash ends nothing else.
+  uses more is as one refused, in words that say so, and so is one that has the
+  compiler crash.
 - **One source is the same bytes every time:** the creation time is always
   `PINNED_CREATION_TIMESTAMP`.
 

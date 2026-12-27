@@ -23,7 +23,7 @@ use xynolog::types::{
     GetEntityTypesResponse, GetEventsResponse, GetResourceResponse, GetTagSchemasResponse,
     JobFilter, KbDescription, ListConversationsResponse, ListResourcesResponse, MarkJobFilter,
     MarkJobFilterParams, ResourceId, RunEnd, RunId, RunStartedPayload, ToolCallMade,
-    ToolCallResult, ToolCallsMade, TurnAddedPayload, YieldJobFilter,
+    ToolCallResult, ToolCallsMade, TurnAddedPayload, YieldJobFilter, YieldJobFilterParams,
 };
 use xynolog_archivist_record::agents::did_to_agent;
 use xynolog_archivist_record::catalog::Told;
@@ -588,7 +588,7 @@ pub async fn tag_schemas(
 /// The knowledge base's engines: each once, in the order it is first named,
 /// with the jobs it is used for, each named as a claim would name it. The
 /// order is the engines document's own: a `mark` job of each motivation it
-/// names, a `yield` job, then each actor. An engine is a provider and a
+/// names, a `yield` job of each thing it names, then each actor. An engine is a provider and a
 /// model, not a principal: it carries no identity of its own.
 pub async fn engines(archivist: &Archivist, _: &Object) -> Result<BrowseEnginesResult, Refusal> {
     let unreadable = |error: serde_json::Error| Refusal::from(error.to_string());
@@ -601,8 +601,11 @@ pub async fn engines(archivist: &Archivist, _: &Object) -> Result<BrowseEnginesR
         let filter = MarkJobFilter::new(MarkJobFilterParams { motivation });
         uses.push((read_as(engine.clone(), "an engine")?, Some(filter.into())));
     }
-    if let Some(engine) = &engines.jobs.r#yield {
-        uses.push((engine.clone(), Some(YieldJobFilter::new().into())));
+    let yielding = serde_json::to_value(&engines.jobs.r#yield).map_err(unreadable)?;
+    for (yields, engine) in yielding.as_object().into_iter().flatten() {
+        let yields = serde_json::from_value(Value::String(yields.clone())).map_err(unreadable)?;
+        let filter = YieldJobFilter::new(YieldJobFilterParams::new(yields));
+        uses.push((read_as(engine.clone(), "an engine")?, Some(filter.into())));
     }
     let actors = serde_json::to_value(&engines.actors).map_err(unreadable)?;
     for engine in actors

@@ -4,8 +4,10 @@
 //! through the states protocol/contract/JOBS.md gives it. What a queue must
 //! provide, whatever holds it:
 //!
-//! - **An atomic claim by filter.** A claim takes a pending job that matches
-//!   any of its filters. Of any number of simultaneous claims, one wins each
+//! - **An atomic claim by filter, in order.** A claim takes the pending job
+//!   whose turn it is, of those that match any of its filters: which may be
+//!   given out, and in what order, is one rule for every queue
+//!   (`crate::turns`). Of any number of simultaneous claims, one wins each
 //!   pending job; the rest are declined, never errors.
 //! - **Safe transitions.** Each transition reads the record, checks the state
 //!   it needs and writes only if nothing wrote in between; one of two racing
@@ -22,12 +24,15 @@
 //!   announced, and that the queue has let go of a job is the last said of it
 //!   (`Announcement`).
 //! - **Notices.** Workers are woken for a pending job (`job:queued`) when it
-//!   is delivered to the dispatcher, and again at every tick while it waits.
+//!   is delivered to the dispatcher, unless it waits for a text; when it has
+//!   waited for one and does no more; and at every tick for one job of each
+//!   kind that waits.
 //!   That the sweep concluded a job is said (`job:conclude`) once that is
 //!   written, and before the job is redelivered (`Notice`).
 //! - **The periodic work.** The tick wakes workers again and sweeps running
 //!   jobs a worker abandoned. Retention lets go of jobs that ended longer ago
-//!   than the queue keeps them (`crate::record::is_kept`), and of records
+//!   than the queue keeps them (`crate::record::is_kept`), but for one it goes
+//!   by still (`crate::turns::Turns::is_gone_by`), and of records
 //!   that do not decode once that long has passed since each was written: it
 //!   announces that, then deletes the record.
 //!
@@ -125,15 +130,16 @@ pub struct Checkpoint {
 }
 
 pub trait JobQueue: Send + Sync + 'static {
-    /// Store a new pending job and make it deliverable. Fails if the id exists.
-    fn create_job(&self, job: JobPending) -> impl Future<Output = Result<(), QueueError>> + Send;
+    /// Store a new pending job and make it deliverable. Whether it is new:
+    /// a job the queue has under its id is left as it is.
+    fn create_job(&self, job: JobPending) -> impl Future<Output = Result<bool, QueueError>> + Send;
 
     /// The job as its record states it, if the queue has it: until it has been
-    /// ended for as long as the queue keeps one (`crate::record::is_kept`).
+    /// ended for as long as the queue keeps one.
     fn get_job(&self, id: &JobId) -> impl Future<Output = Result<Option<Job>, QueueError>> + Send;
 
-    /// Move one pending job that matches any of `accepts` to running,
-    /// atomically.
+    /// Move the pending job whose turn it is, of those that match any of
+    /// `accepts`, to running, atomically (`crate::turns`).
     fn claim_next_job(
         &self,
         accepts: &[JobFilter],

@@ -1,11 +1,11 @@
-//! A resource's points and its anchored text: made from its bytes, restamped, and
-//! taken out.
+//! A resource's points: made from its text, restamped, and taken out.
 
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use xynolog::anchored_text::unpack_anchored_text;
 use xynolog::channels;
-use xynolog::media_types::{TextSource, text_source_of, yields_geometry_of};
-use xynolog::resources::{decode_representation, primary_representation, resource_entity_types};
+use xynolog::media_types::{TextSource, text_source_of};
+use xynolog::resources::{decode_representation, resource_entity_types};
 use xynolog::types::{
     Envelope, ExtractionDeclinedReason, ExtractionMethod, ExtractionOutcome, ResourceDescriptor,
     ResourceId, SmeltSettled, SmeltSettledOutcome, SmeltSettledReason,
@@ -14,32 +14,33 @@ use xynolog_observability::telemetry::resident_bytes;
 use xynolog_service::content::{Content, ContentReads, ContentUnread};
 use xynolog_text::chunk_text;
 use xynolog_vectors::embedding::EmbeddingProvider;
-use xynolog_vectors::store::{EmbeddingChunk, VectorStore};
+use xynolog_vectors::store::{EmbeddingChunk, ResourcePayload, VectorReader, VectorStore};
 
 use super::concluded::Concluded;
-use super::{Declined, Inner, Kit, Unindexed};
-use crate::anchored::AnchoredTexts;
+use super::{Declined, Inner, Kit, Source, Unindexed};
 use crate::failed::Failed;
+use crate::reconcile::{Embeddable, Text, embeddable};
 use crate::said;
 
-/// What reading a resource's bytes came to.
+/// What reading a resource's text came to.
 enum Read {
-    /// Its text, the checksum of the bytes it came from, what those bytes
-    /// were read as, and whether it was read from pixels.
+    /// Its text, what that was read from, and whether it was read from
+    /// pixels.
     Text {
         text: String,
-        checksum: String,
-        content_type: String,
+        source: Source,
         machine_read: bool,
     },
     /// Bytes that were read and give no text to index, and why.
     Declined(Declined),
+    /// Its text is derived, and it has no anchored text of the bytes it has.
+    NoText,
     /// Bytes that could not be read. Nothing is known of them, so nothing is
     /// decided.
     Unread(ContentUnread),
-    /// A PDF's bytes, read outside a PDF turn: the description said they were
-    /// not, and they were replaced since.
-    OutsideTurn,
+    /// The bytes are not the ones its description says: the resource changed
+    /// in between.
+    Changed(ContentUnread),
 }
 
 /// What setting out to index a resource came to.
@@ -47,78 +48,107 @@ pub(super) enum Indexing {
     Done,
     /// It was not indexed, and why.
     Concluded(Concluded),
+    /// Its text is derived, and nobody has added one of the bytes it has.
+    /// Nothing is decided, and what the index holds of it stays.
+    NoText,
     /// It is archived. An archived resource has no points, and nothing of it
     /// is read or decided.
     Archived,
 }
 
 impl<K: Kit> Inner<K> {
-    /// Make a resource's points from its bytes as they are now, and signal
-    /// the decision.
+    /// Make a resource's points from its text as it is now, and signal the
+    /// decision.
     ///
     /// Every chunk is embedded before any point is written, so a resource
-    /// whose chunks could not all be embedded keeps the points it had. A PDF
-    /// is indexed in a PDF turn, from reading its bytes to writing its
-    /// points. A read of its description that fails is a failure: points
-    /// written with no entity types would be found by a search that was to
-    /// leave the resource out.
+    /// whose chunks could not all be embedded keeps the points it had. A read
+    /// of its description that fails is a failure: points written with no
+    /// entity types would be found by a search that was to leave the resource
+    /// out.
     pub(super) async fn index_resource(&self, resource: &ResourceId) -> Result<Indexing, Failed> {
         let described = self.reads.described(resource).await?;
-        if described.archived == Some(true) {
-            return Ok(Indexing::Archived);
-        }
-        if a_pdf(&described) {
-            let _turn = self.pdf_turn().await?;
-            let read = self.text_of(resource, true).await?;
-            return self.indexed(resource, &described, read).await;
-        }
-        match self.text_of(resource, false).await? {
-            Read::OutsideTurn => {
-                let _turn = self.pdf_turn().await?;
-                let read = self.text_of(resource, true).await?;
-                self.indexed(resource, &described, read).await
-            }
-            read => self.indexed(resource, &described, read).await,
-        }
+        self.index_as(resource, described).await
     }
 
-    async fn pdf_turn(&self) -> Result<tokio::sync::SemaphorePermit<'_>, Failed> {
-        self.pdf_turns.acquire().await.map_err(|_| Failed::Stopping)
+    /// The same, of a resource that was given a file which is its display or
+    /// an anchored text; but one the index says was made from the text it has
+    /// is left as it is, and nothing is signalled.
+    pub(super) async fn index_added(&self, resource: &ResourceId) -> Result<(), Failed> {
+        let described = self.reads.described(resource).await?;
+        if let Some(catalog) = embeddable(&described)
+            && self.is_indexed_as(resource, &catalog).await?
+        {
+            return Ok(());
+        }
+        self.index_as(resource, described).await.map(drop)
+    }
+
+    /// Whether the index says that the points of a resource, or its decline,
+    /// were made from the text the resource has.
+    async fn is_indexed_as(
+        &self,
+        resource: &ResourceId,
+        catalog: &Embeddable,
+    ) -> Result<bool, Failed> {
+        if let Some(points) = self.index.get_resource_stamp(resource).await? {
+            return Ok(catalog.is_of_its_text((&points).into()));
+        }
+        let declined = self.index.get_declined(resource).await?;
+        Ok(declined.is_some_and(|declined| catalog.is_of_its_text((&declined).into())))
+    }
+
+    /// Index a resource whose description was `described` when it was asked
+    /// for. Where the resource has changed since, it begins again from its
+    /// description, once.
+    async fn index_as(
+        &self,
+        resource: &ResourceId,
+        mut described: ResourceDescriptor,
+    ) -> Result<Indexing, Failed> {
+        let mut began_again = false;
+        loop {
+            if described.archived == Some(true) {
+                return Ok(Indexing::Archived);
+            }
+            match self.text_of(resource, &described).await? {
+                Read::Changed(_) if !began_again => {
+                    began_again = true;
+                    described = self.reads.described(resource).await?;
+                }
+                read => return self.indexed(resource, &described, read).await,
+            }
+        }
     }
 
     /// Index a resource whose description is `described` from what reading
-    /// its bytes came to.
+    /// its text came to.
     async fn indexed(
         &self,
         resource: &ResourceId,
         described: &ResourceDescriptor,
         read: Read,
     ) -> Result<Indexing, Failed> {
-        let (text, checksum, content_type, machine_read) = match read {
+        let (text, source, machine_read) = match read {
             Read::Text {
                 text,
-                checksum,
-                content_type,
+                source,
                 machine_read,
-            } => (text, checksum, content_type, machine_read),
+            } => (text, source, machine_read),
+            Read::NoText => return Ok(Indexing::NoText),
             Read::Declined(declined) => {
                 return self
                     .conclude(resource, Unindexed::Declined(declined))
                     .await
                     .map(Indexing::Concluded);
             }
-            Read::Unread(unread) => {
+            Read::Unread(unread) | Read::Changed(unread) => {
                 return self
                     .conclude(resource, Unindexed::Unread(unread))
                     .await
                     .map(Indexing::Concluded);
             }
-            Read::OutsideTurn => {
-                unreachable!("bytes read in a PDF turn are never read outside one")
-            }
         };
         let chunks = chunk_text(&text, &self.chunking);
-        let types = resource_entity_types(described).to_vec();
         let embeddings = self.embedded(&chunks).await?;
         let points: Vec<EmbeddingChunk> = chunks
             .into_iter()
@@ -131,19 +161,19 @@ impl<K: Kit> Inner<K> {
                 embedding,
             })
             .collect();
+        let payload = ResourcePayload {
+            content_checksum: source.checksum.clone(),
+            anchored_text_checksum: source.anchored_text_checksum,
+            media_type: source.media_type,
+            entity_types: resource_entity_types(described).to_vec(),
+            machine_read,
+        };
         self.index
-            .upsert_resource_vectors(
-                resource,
-                &points,
-                &checksum,
-                &content_type,
-                &types,
-                machine_read,
-            )
+            .upsert_resource_vectors(resource, &points, &payload)
             .await?;
         self.settle(SmeltSettled {
             resource_id: resource.clone(),
-            content_checksum: checksum,
+            content_checksum: source.checksum,
             outcome: SmeltSettledOutcome::Indexed,
             reason: None,
         })
@@ -167,112 +197,100 @@ impl<K: Kit> Inner<K> {
         Ok(embeddings)
     }
 
-    /// A resource's text, from its bytes as they are stored now; or why there
-    /// is none to index.
+    /// A resource's text, as it is stored now; or why there is none to index.
+    /// Where its description says the text is derived, that is its anchored
+    /// text, and the display's bytes are not read.
+    async fn text_of(
+        &self,
+        resource: &ResourceId,
+        described: &ResourceDescriptor,
+    ) -> Result<Read, Failed> {
+        match embeddable(described) {
+            Some(Embeddable {
+                checksum,
+                media_type,
+                text: Text::Derived(text),
+                ..
+            }) => Ok(match (checksum, text) {
+                (Some(checksum), Some(text)) => {
+                    self.anchored_text(resource, checksum, media_type, text)
+                        .await
+                }
+                _ => Read::NoText,
+            }),
+            _ => self.decoded(resource).await,
+        }
+    }
+
+    /// The text of a resource's display, decoded.
     ///
     /// The bytes are read and their checksum taken before anything is
-    /// decided, so whatever is decided is said of those bytes. The content
-    /// type says where the text comes from: decoded from the bytes, derived
-    /// from a PDF, or nowhere. A PDF's bytes read outside a PDF turn are let
-    /// go of, and that is answered: they are read again in the turn.
-    async fn text_of(&self, resource: &ResourceId, in_turn: bool) -> Result<Read, Failed> {
-        let Content { data, content_type } = match self.archivist.read(resource).await {
+    /// decided, so whatever is decided is said of those bytes, whatever the
+    /// description says. The content type they come with says whether they are
+    /// text.
+    async fn decoded(&self, resource: &ResourceId) -> Result<Read, Failed> {
+        let Content { data, content_type } = match self.archivist.read(resource, None).await {
             Ok(content) => content,
             Err(unread) => return Ok(Read::Unread(unread)),
         };
-        let checksum = checksum_of(&data);
-        let declined = |reason| {
-            Read::Declined(Declined {
-                checksum: checksum.clone(),
-                content_type: content_type.clone(),
-                reason,
-            })
+        let source = Source {
+            checksum: checksum_of(&data),
+            media_type: content_type,
+            anchored_text_checksum: None,
         };
-        let (text, machine_read) = match text_source_of(&content_type) {
-            TextSource::None => return Ok(declined(SmeltSettledReason::NoExtractor)),
-            TextSource::Decode => (
-                decode_representation(&data, &content_type).map_err(Failed::Undecoded)?,
-                false,
-            ),
-            TextSource::PdfTextLayer => {
-                if !in_turn {
-                    return Ok(Read::OutsideTurn);
-                }
-                match self.derived(resource, &checksum, data).await? {
-                    ExtractionOutcome::ExtractionDeclined(refused) => {
-                        return Ok(declined(settled_reason(refused.declined)));
-                    }
-                    ExtractionOutcome::ExtractedText(derived) => {
-                        if let Some(confidence) = derived
-                            .ocr_confidence
-                            .as_ref()
-                            .filter(|confidence| confidence.low_confidence_words > 0)
-                        {
-                            // How well the pixels were read, which no reader of the index can work out again.
-                            xynolog_logging::info(
-                                "OCR read words it was unsure of",
-                                json!({
-                                    "resourceId": resource.as_str(),
-                                    "contentType": content_type,
-                                    "mean": confidence.mean,
-                                    "lowConfidenceWords": confidence.low_confidence_words,
-                                    "totalWords": confidence.total_words,
-                                }),
-                            );
-                        }
-                        if let Some(unread) = derived
-                            .unread_pages
-                            .as_ref()
-                            .filter(|pages| !pages.is_empty())
-                        {
-                            // The resource is indexed, and a search cannot see these pages.
-                            xynolog_logging::info(
-                                "Partial extraction coverage",
-                                json!({
-                                    "resourceId": resource.as_str(),
-                                    "contentType": content_type,
-                                    "unreadPages": unread,
-                                }),
-                            );
-                        }
-                        (derived.text, derived.method == ExtractionMethod::Ocr)
-                    }
-                }
+        Ok(match text_source_of(&source.media_type) {
+            TextSource::None => Read::Declined(Declined {
+                source,
+                reason: SmeltSettledReason::NoExtractor,
+            }),
+            TextSource::Decode => {
+                let text =
+                    decode_representation(&data, &source.media_type).map_err(Failed::Undecoded)?;
+                Read::of(text, source, false)
             }
-        };
-        if text.trim().is_empty() {
-            return Ok(declined(SmeltSettledReason::Empty));
-        }
-        Ok(Read::Text {
-            text,
-            checksum,
-            content_type,
-            machine_read,
+            TextSource::Derived => Read::Changed(ContentUnread::Failed(format!(
+                "the bytes of {resource} are {}, whose text is derived, and its description says another type",
+                source.media_type
+            ))),
         })
     }
 
-    /// What deriving a PDF's text comes to, for a resource's bytes of this
-    /// checksum: the stored outcome, or derived and stored. Bytes whose
-    /// outcome is stored are not derived again, a decline no more than a
-    /// text. An outcome that cannot be stored is still the outcome: the entry
-    /// is found missing when the Smelter next starts.
-    async fn derived(
+    /// The anchored text of a resource, the one of checksum `text`, which was
+    /// read from the display's bytes, of `checksum` and `media_type`. The
+    /// file is taken where its bytes are that text's: a newer text of the
+    /// same bytes is written over it before the record says so.
+    async fn anchored_text(
         &self,
         resource: &ResourceId,
-        checksum: &str,
-        data: Vec<u8>,
-    ) -> Result<ExtractionOutcome, Failed> {
-        if let Some(held) = self.anchored.read(resource, checksum).await {
-            return Ok(held);
+        checksum: String,
+        media_type: String,
+        text: String,
+    ) -> Read {
+        let data = match self.archivist.read(resource, Some(&text)).await {
+            Ok(content) => content.data,
+            Err(absent @ ContentUnread::Absent(_)) => return Read::Changed(absent),
+            Err(unread) => return Read::Unread(unread),
+        };
+        if checksum_of(&data) != text {
+            return Read::Changed(ContentUnread::Failed(format!(
+                "the file read as the anchored text of {resource} is not the one of checksum {text}"
+            )));
         }
-        let outcome = self.extractor.extract(data).await?;
-        if let Err(unkept) = self.anchored.write(resource, checksum, &outcome).await {
-            xynolog_logging::warn(
-                "An anchored-text entry could not be written",
-                json!({"resourceId": resource.as_str(), "contentChecksum": checksum, "error": unkept.to_string()}),
-            );
+        let source = Source {
+            checksum,
+            media_type,
+            anchored_text_checksum: Some(text),
+        };
+        match unpack_anchored_text(&data) {
+            Err(unread) => Read::Unread(ContentUnread::Failed(said::words_of(&unread))),
+            Ok(ExtractionOutcome::ExtractionDeclined(refused)) => Read::Declined(Declined {
+                source,
+                reason: settled_reason(refused.declined),
+            }),
+            Ok(ExtractionOutcome::ExtractedText(read)) => {
+                Read::of(read.text, source, read.method == ExtractionMethod::Ocr)
+            }
         }
-        Ok(outcome)
     }
 
     /// Signal a decision on `smelt:settled`. A signal that cannot be sent
@@ -319,51 +337,23 @@ impl<K: Kit> Inner<K> {
         );
         Ok(())
     }
+}
 
-    /// Derive a resource's anchored text where the store has no entry for
-    /// its bytes, and store it.
-    ///
-    /// The entry is filed under the checksum of the bytes read here, and not
-    /// under the one the catalog stated: bytes that changed since are
-    /// described by the entry they get. Nothing is embedded, the index is not
-    /// touched and nothing is signalled. An entry that is there is kept.
-    ///
-    /// Fails where the bytes cannot be read and where the entry cannot be
-    /// written: here the entry is the work, so a rebuild that could not store
-    /// one says so. It is done in a PDF turn: what is re-anchored is a PDF as
-    /// the catalog states it, or a resource a rebuild named, which holds the
-    /// turn for as long as it takes to find it has no PDF.
-    pub(super) async fn reanchor(&self, resource: &ResourceId) -> Result<(), Failed> {
-        let _turn = self.pdf_turn().await?;
-        let content = self.archivist.read(resource).await?;
-        if !yields_geometry_of(&content.content_type) {
-            // Planned from what the catalog said, which the bytes no longer are: there is nothing to derive.
-            xynolog_logging::info(
-                "Re-anchor found no text with places on a page",
-                json!({"resourceId": resource.as_str(), "contentType": content.content_type}),
-            );
-            return Ok(());
+impl Read {
+    /// A text that was read, or the decline of one that is nothing but white
+    /// space.
+    fn of(text: String, source: Source, machine_read: bool) -> Read {
+        if text.trim().is_empty() {
+            return Read::Declined(Declined {
+                source,
+                reason: SmeltSettledReason::Empty,
+            });
         }
-        let checksum = checksum_of(&content.data);
-        if self.anchored.read(resource, &checksum).await.is_some() {
-            return Ok(());
+        Read::Text {
+            text,
+            source,
+            machine_read,
         }
-        let outcome = self.extractor.extract(content.data).await?;
-        self.anchored.write(resource, &checksum, &outcome).await?;
-        let kind = match outcome {
-            ExtractionOutcome::ExtractedText(_) => "extracted",
-            ExtractionOutcome::ExtractionDeclined(_) => "declined",
-        };
-        xynolog_logging::info(
-            "Re-anchored resource",
-            json!({
-                "resourceId": resource.as_str(),
-                "contentChecksum": checksum,
-                "outcome": kind,
-                "residentBytes": resident_bytes(),
-            }),
-        );
-        Ok(())
     }
 }
 
@@ -376,16 +366,8 @@ fn checksum_of(data: &[u8]) -> String {
         .collect()
 }
 
-/// Whether a resource's description says its bytes are a PDF's: whether it
-/// is indexed in a PDF turn.
-fn a_pdf(described: &ResourceDescriptor) -> bool {
-    primary_representation(described).is_some_and(|representation| {
-        text_source_of(&representation.media_type) == TextSource::PdfTextLayer
-    })
-}
-
-/// The reason a decline of a PDF's extraction is signalled with: the same
-/// word, in the type `smelt:settled` carries.
+/// The reason a document that was declined is skipped for: the word its
+/// anchored text has, in the type `smelt:settled` carries.
 fn settled_reason(declined: ExtractionDeclinedReason) -> SmeltSettledReason {
     match declined {
         ExtractionDeclinedReason::NoTextLayer => SmeltSettledReason::NoTextLayer,

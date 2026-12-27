@@ -5,7 +5,8 @@
 //! kind under it).
 //!
 //! The Archivist serves the bytes of a resource's display as they are stored,
-//! under the content type they are stored with
+//! or of another of its files by that file's checksum, under the content type
+//! they are stored with
 //! (protocol/specs/src/archivist/openapi.json). Nothing between changes them,
 //! so the checksum a service takes of what it reads is the one the record
 //! states. A resource's annotations are read here too, not over the bus:
@@ -17,8 +18,9 @@
 //!
 //! Whatever keeps the bytes from being read is a `ContentUnread`, which says
 //! what it was: the account could not sign in, the Archivist did not answer
-//! or answered with a failure, or it has no such bytes. A 404 says which half
-//! of the lookup failed, the resource or its bytes, and that is said too.
+//! or answered with a failure, or, told apart from those, it has no such
+//! bytes. A 404 says which half of the lookup failed, the resource or its
+//! bytes, and that is said too.
 //! Whatever keeps the annotations from being read is an `AnnotationsUnread`,
 //! and the record a `RecordUnread`, which say the same. A failure to sign in
 //! names the service by its one word, which it hands in.
@@ -191,21 +193,31 @@ impl<A: Authorizes> Archivist<A> {
 }
 
 impl<A: Authorizes> ContentReads for Archivist<A> {
-    async fn read(&self, resource_id: &ResourceId) -> Result<Content, ContentUnread> {
-        let path = GET_RESOURCE_CONTENT
+    async fn read(
+        &self,
+        resource_id: &ResourceId,
+        checksum: Option<&str>,
+    ) -> Result<Content, ContentUnread> {
+        let mut path = GET_RESOURCE_CONTENT
             .path
             .replace("{id}", resource_id.as_str());
-        let what = format!("the bytes of {resource_id}");
-        let answered = self.answer(&path, &what, ContentUnread).await?;
+        let mut whose = resource_id.to_string();
+        if let Some(checksum) = checksum {
+            path.push_str("?checksum=");
+            path.push_str(&encode_uri_component(checksum));
+            whose = format!("{resource_id}, of checksum {checksum}");
+        }
+        let what = format!("the bytes of {whose}");
+        let answered = self.answer(&path, &what, ContentUnread::Failed).await?;
         if answered.status == StatusCode::NOT_FOUND {
-            return Err(ContentUnread(format!(
-                "the Archivist has no bytes for {resource_id}: {}",
+            return Err(ContentUnread::Absent(format!(
+                "the Archivist has no bytes for {whose}: {}",
                 missing(&answered.body)
             )));
         }
         let content_type = answered.content_type.ok_or_else(|| {
-            ContentUnread(format!(
-                "the Archivist stated no content type for the bytes of {resource_id}"
+            ContentUnread::Failed(format!(
+                "the Archivist stated no content type for the bytes of {whose}"
             ))
         })?;
         Ok(Content {

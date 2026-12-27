@@ -30,8 +30,8 @@ use xynolog_protocol_data::{
     vectors_payload_cases, vectors_token_cases,
 };
 use xynolog_vectors::store::{
-    AnnotationPayload, Declined, Dimensions, EmbeddingChunk, SearchOptions, StoreError,
-    VectorReader, VectorStore,
+    AnnotationPayload, Declined, Dimensions, EmbeddingChunk, ResourcePayload, SearchOptions,
+    StoreError, VectorReader, VectorStore,
 };
 use xynolog_vectors_drivers::qdrant::{
     CollectionNames, QdrantVectorReader, QdrantVectorStore, collection_names,
@@ -50,6 +50,17 @@ fn kb(did: &str) -> KbDid {
 
 fn resource(id: &str) -> ResourceId {
     ResourceId::new(id).expect("a resource's id")
+}
+
+/// What the points of a plain text say of it.
+fn plain() -> ResourcePayload {
+    ResourcePayload {
+        content_checksum: "checksum".into(),
+        anchored_text_checksum: None,
+        media_type: "text/plain".into(),
+        entity_types: Vec::new(),
+        machine_read: false,
+    }
 }
 
 fn motivation(stated: VectorsPayloadCasesMotivation) -> Motivation {
@@ -369,10 +380,13 @@ async fn each_point_is_written_under_its_id_with_exactly_its_payload_as_the_payl
                     .upsert_resource_vectors(
                         &resource(&given.resource_id),
                         &chunks,
-                        &given.content_checksum,
-                        &given.media_type,
-                        &given.entity_types,
-                        given.machine_read == Some(true),
+                        &ResourcePayload {
+                            content_checksum: given.content_checksum.clone(),
+                            anchored_text_checksum: given.anchored_text_checksum.clone(),
+                            media_type: given.media_type.clone(),
+                            entity_types: given.entity_types.clone(),
+                            machine_read: given.machine_read == Some(true),
+                        },
                     )
                     .await
                     .expect("the put is written");
@@ -419,6 +433,7 @@ async fn each_point_is_written_under_its_id_with_exactly_its_payload_as_the_payl
                 let store = connected(port, &of, 2).await;
                 let declined = Declined {
                     content_checksum: given.content_checksum.clone(),
+                    anchored_text_checksum: given.anchored_text_checksum.clone(),
                     media_type: given.media_type.clone(),
                     reason: given.reason.clone(),
                 };
@@ -468,6 +483,7 @@ async fn every_request_a_store_makes_presents_its_token_in_the_api_key_header_al
     };
     let declined = Declined {
         content_checksum: "checksum".into(),
+        anchored_text_checksum: None,
         media_type: "image/png".into(),
         reason: "no text was read from the image".into(),
     };
@@ -478,7 +494,7 @@ async fn every_request_a_store_makes_presents_its_token_in_the_api_key_header_al
     };
     // Every member of the store that asks the index something, each with what it takes.
     store
-        .upsert_resource_vectors(&res, &[chunk], "checksum", "text/plain", &[], false)
+        .upsert_resource_vectors(&res, &[chunk], &plain())
         .await
         .expect("upsert_resource_vectors");
     store

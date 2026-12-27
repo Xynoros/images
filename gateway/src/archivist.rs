@@ -1,8 +1,8 @@
 //! The gateway's calls onto the Archivist's HTTP surface
 //! (protocol/specs/src/archivist/openapi.json): an upload is stored and recorded there,
-//! bytes, a resource's JSON-LD description, its annotations and its anchored text are read
-//! back, and so are a conversation and a run of one, and a scope's persisted
-//! events are read for a replay. The gateway
+//! bytes, a resource's JSON-LD description and its annotations are read back,
+//! and so are a conversation and a run of one, and a scope's persisted events
+//! are read for a replay. The gateway
 //! parses none of it; it forwards, and maps the answer onto its own
 //! responses. It reaches the Archivist as itself, with its service account's
 //! token, and waits for it as the Archivist's document says (its
@@ -34,13 +34,12 @@ use xynolog_http_transport::service_account::{Credential, ServiceToken};
 
 /// The Archivist operations the gateway calls. The embedded Archivist
 /// document must declare each, or the gateway does not start.
-const CALLS: [(&str, &str); 11] = [
+const CALLS: [(&str, &str); 10] = [
     ("POST", "/resources"),
     ("POST", "/resources/{id}/representations"),
     ("GET", "/resources/{id}/content"),
     ("GET", "/resources/{id}/jsonld"),
     ("GET", "/resources/{id}/annotations"),
-    ("GET", "/resources/{id}/anchored-text"),
     ("GET", "/events/resources/{resourceId}"),
     ("PUT", "/conversations/{conversationId}/turns/{turnId}"),
     ("POST", "/given-texts"),
@@ -347,9 +346,9 @@ impl Archivist {
 
     /// Forward an upload to `path`, streamed and untouched, naming the
     /// principal this gateway verified, with the upload's `Idempotency-Key`
-    /// when it has one; answer what the Archivist does. Its 400, 404, 409 and 500 come back
-    /// with its message, and its 422 as `unprocessable`; anything else is a
-    /// 503.
+    /// when it has one; answer what the Archivist does. Its 400, 403, 404, 409
+    /// and 500 come back with its message, and its 422 as `unprocessable`;
+    /// anything else is a 503.
     async fn forward(
         &self,
         method: Method,
@@ -436,6 +435,7 @@ impl Archivist {
         if let Some(message) = message {
             match status {
                 StatusCode::BAD_REQUEST
+                | StatusCode::FORBIDDEN
                 | StatusCode::NOT_FOUND
                 | StatusCode::CONFLICT
                 | StatusCode::INTERNAL_SERVER_ERROR => {
@@ -525,38 +525,6 @@ impl Archivist {
                 Err(unavailable())
             }
         }
-    }
-
-    /// A resource's anchored text: the Archivist's answer, streamed as it
-    /// arrives and never read.
-    pub async fn anchored_text(&self, resource_id: &ResourceId) -> Result<Body, ApiError> {
-        let authorization = self.authorized("resources.anchored_text").await?;
-        let request = self
-            .reads
-            .get(format!(
-                "{}/resources/{}/anchored-text",
-                self.base,
-                encode_uri_component(resource_id)
-            ))
-            .header("authorization", authorization);
-        let response = in_client_span("resources.anchored_text", self.waits.answer(request))
-            .await
-            .map_err(|error| {
-                xynolog_logging::error(
-                    "Archivist unreachable for an anchored text",
-                    client(json!({ "resourceId": resource_id, "error": error })),
-                );
-                unavailable()
-            })?;
-        let status = response.status();
-        if status != StatusCode::OK {
-            xynolog_logging::error(
-                "Archivist anchored-text read failed",
-                client(json!({ "resourceId": resource_id, "status": status.as_u16() })),
-            );
-            return Err(unavailable());
-        }
-        Ok(Body::from_stream(self.waits.parts(response)))
     }
 
     /// A conversation, or the run of it that is `run_id`: the Archivist's
@@ -954,15 +922,6 @@ mod tests {
             .expect("it ended")
     }
 
-    /// The longest the Archivist holds a read of anchored text.
-    fn settle_wait() -> Duration {
-        spec().archivist["paths"]["/resources/{id}/anchored-text"]["get"]["x-xynolog-limits"]
-            ["settleWaitSeconds"]
-            .as_u64()
-            .map(Duration::from_secs)
-            .unwrap()
-    }
-
     /// What the stand-in Archivist does on a connection, once a read has come
     /// whole on it.
     enum Answering {
@@ -1046,7 +1005,7 @@ mod tests {
         let _clock = QuickClock::start();
         let waits = Waits::stated().unwrap();
         let connecting = waits.connect - Duration::from_secs(1);
-        let held = settle_wait() + Duration::from_secs(2);
+        let held = waits.read - Duration::from_secs(1);
         let begins = connecting + held;
         assert!(
             begins > waits.read && begins < waits.connect + waits.read,

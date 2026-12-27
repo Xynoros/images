@@ -20,8 +20,8 @@ use xynolog_vectors::embedding::EmbeddingError;
 #[cfg(any(feature = "ollama", feature = "voyage"))]
 use xynolog_vectors::embedding::EmbeddingProvider;
 use xynolog_vectors::store::{
-    AnnotationPayload, AnnotationStamp, Declined, Dimensions, EmbeddingChunk, ResourceStamp,
-    SearchOptions, StoreError, VectorReader, VectorSearchResult, VectorStore,
+    AnnotationPayload, AnnotationStamp, Declined, Dimensions, EmbeddingChunk, ResourcePayload,
+    ResourceStamp, SearchOptions, StoreError, VectorReader, VectorSearchResult, VectorStore,
 };
 
 use crate::memory::MemoryVectorStore;
@@ -285,16 +285,9 @@ impl VectorStore for VectorStoreDriver {
         &self,
         resource_id: &ResourceId,
         chunks: &[EmbeddingChunk],
-        content_checksum: &str,
-        media_type: &str,
-        entity_types: &[String],
-        machine_read: bool,
+        payload: &ResourcePayload,
     ) -> Result<(), StoreError> {
-        each_store!(self, store => {
-            store
-                .upsert_resource_vectors(resource_id, chunks, content_checksum, media_type, entity_types, machine_read)
-                .await
-        })
+        each_store!(self, store => store.upsert_resource_vectors(resource_id, chunks, payload).await)
     }
 
     async fn update_resource_entity_types(

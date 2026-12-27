@@ -97,7 +97,7 @@ knowledge base and never answers from a cache.
   session did. Hold the query open (`async with query:`) from before that, as
   an app does while it shows it: one that is not held is only asked again.
 - `eventually` asks again and again. It is for what no event tells of: the
-  search index and a PDF's text, which the Smelter derives.
+  search index, which the Smelter fills.
 - To prove that something did *not* arrive, send something later the same way
   and wait for that
   ([`test_17_tag_schema_single_delivery`](../specs/test_17_tag_schema_single_delivery.py)).

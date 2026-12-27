@@ -11,7 +11,7 @@ use xynolog_librarian_answers::searching::Sources;
 use xynolog_librarian_answers::text_search::{Unsearched, answer, search_resources, with_previews};
 use xynolog_logging::testing::logging;
 use xynolog_service::content::Content;
-use xynolog_vectors::store::{EmbeddingChunk, VectorSearchResult, VectorStore};
+use xynolog_vectors::store::{EmbeddingChunk, ResourcePayload, VectorSearchResult, VectorStore};
 use xynolog_vectors_drivers::memory::MemoryVectorStore;
 
 use crate::doubles::{
@@ -47,10 +47,13 @@ async fn a_text_the_graph_matches_nothing_by_is_answered_from_the_stores_by_mean
             .upsert_resource_vectors(
                 &resource.id,
                 &[chunk],
-                "sha256:1",
-                "text/markdown",
-                &[],
-                false,
+                &ResourcePayload {
+                    content_checksum: "sha256:1".into(),
+                    anchored_text_checksum: None,
+                    media_type: "text/markdown".into(),
+                    entity_types: Vec::new(),
+                    machine_read: false,
+                },
             )
             .await
             .expect("the index takes a chunk");

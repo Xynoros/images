@@ -1,11 +1,15 @@
 //! The dispatcher: the knowledge base's job control plane, as
 //! protocol/contract/JOBS.md states it. It boots from the document its `--config`
 //! names, signs in as its service account, opens the job queue on the broker
-//! within its boot deadline, and then answers the ten job channels over the
+//! within its boot deadline, and then answers the eleven job channels over the
 //! gateway's bus. It tells everyone how each job stands on `job:announce`,
 //! wakes workers for each pending job it is delivered on `job:queued`, and
 //! says that it concluded a job itself on `job:conclude`. It serves
 //! `GET /health` and nothing else.
+//!
+//! The Steward (protocol/contract/STEWARD.md) runs in this process beside it,
+//! on a stream of its own. Neither calls the other: the Steward asks for a job
+//! over the bus, as anyone does. What ends one ends both.
 
 #![forbid(unsafe_code)]
 
@@ -28,12 +32,13 @@ use xynolog_dispatcher_handlers::vocabulary::{BusReads, READS};
 use xynolog_dispatcher_jetstream::{JetStreamQueue, Settings};
 use xynolog_http_transport::agent::AgentToken;
 use xynolog_http_transport::service_account::{Credential, SecretCredential, ServiceToken};
-use xynolog_http_transport::transport::{HttpTransport, HttpTransportConfig};
 use xynolog_observability::telemetry;
 use xynolog_service::health::{Bound, bind_health};
 use xynolog_service::program;
 use xynolog_service::stopping::told_to_stop;
+use xynolog_service::stream::naming;
 use xynolog_service_account::service_account;
+use xynolog_steward::Steward;
 
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
@@ -111,7 +116,7 @@ async fn serve(
     let (tell, announcements) = tokio::sync::mpsc::unbounded_channel();
     let (notify, notices) = tokio::sync::mpsc::unbounded_channel();
     let deadline = Duration::from_millis(document.timing.boot_deadline_ms);
-    let tick = settings.tick;
+    let (tick, look_every) = (settings.tick, settings.retention_sweep);
     let connecting = JetStreamQueue::connect(settings, tell, notify);
     let connecting = tokio::time::timeout(deadline, connecting);
     let Some(connected) = stopping.run_until_cancelled(connecting).await else {
@@ -131,26 +136,13 @@ async fn serve(
 
     // The stream names what this service answers and the replies it awaits,
     // and nothing else: it is not sent every other client's replies.
-    let channels: Vec<String> = COMMANDS
-        .iter()
-        .copied()
-        .chain(reply_channels_for(&READS))
-        .map(str::to_owned)
-        .collect();
-    let transport = HttpTransport::new(HttpTransportConfig {
-        base_url: agent.gateway().to_owned(),
-        token: agent.token(),
-        refresher: Some(agent.clone()),
-        channels,
-        http,
-        timing,
-        random: None,
-    });
+    let channels = COMMANDS.iter().copied().chain(reply_channels_for(&READS));
+    let transport = naming(channels, &agent, &http, &timing);
     let mut commands = Vec::new();
     for command in COMMANDS {
         commands.push(transport.frames(command).map_err(|e| e.to_string())?);
     }
-    let transport: Arc<dyn Transport> = Arc::new(transport);
+    let transport: Arc<dyn Transport> = transport;
     let largest_message = xynolog_core::spec::spec().largest_message;
     let handlers = Arc::new(Handlers::new(
         queue.clone(),
@@ -170,6 +162,17 @@ async fn serve(
     tokio::spawn(answer_each(transport, commands, handlers));
     xynolog_logging::info("Dispatcher serving", json!({ "channels": COMMANDS.len() }));
 
+    let steward = Arc::new(
+        Steward::new(
+            naming(xynolog_steward::channels(), &agent, &http, &timing),
+            tick,
+            look_every,
+        )
+        .map_err(|e| format!("the Steward cannot go by its rules: {e}"))?,
+    );
+    observe_stewarded(steward.clone());
+    let stewarding = tokio::spawn(async move { steward.run().await });
+
     let serving = bind_health(document.port, health)
         .and_then(Bound::serve)
         .map_err(|e| format!("cannot listen on port {}: {e}", document.port))?;
@@ -177,10 +180,17 @@ async fn serve(
         "Dispatcher HTTP surface ready",
         json!({ "port": document.port, "paths": ["/health"] }),
     );
-    stopping.cancelled().await;
+    let outcome = tokio::select! {
+        () = stopping.cancelled() => Ok(()),
+        ended = stewarding => Err(match ended {
+            Ok(Ok(())) => "the Steward's stream ended".to_owned(),
+            Ok(Err(why)) => format!("the Steward cannot go on: {why}"),
+            Err(why) => format!("the Steward ended: {why}"),
+        }),
+    };
     shutting_down();
     serving.close().await;
-    Ok(())
+    outcome
 }
 
 /// `xynolog.job.queue.size`, one observation per status, when the process
@@ -223,6 +233,29 @@ fn observe_queue_size(queue: Arc<JetStreamQueue>, every: Duration) {
             }
         }
     });
+}
+
+/// `xynolog.steward.resources`, one observation for each rule and outcome,
+/// when the process exports.
+fn observe_stewarded(steward: Arc<Steward>) {
+    let Some(meter) = telemetry::meter() else {
+        return;
+    };
+    meter
+        .u64_observable_gauge("xynolog.steward.resources")
+        .with_description("Resources that lack what a rule says must hold, by outcome")
+        .with_callback(move |observer| {
+            for (rule, outcome, count) in steward.counts() {
+                observer.observe(
+                    count,
+                    &[
+                        KeyValue::new("job.rule", rule.as_str()),
+                        KeyValue::new("job.rule.outcome", outcome.as_str()),
+                    ],
+                );
+            }
+        })
+        .build();
 }
 
 fn health() -> serde_json::Value {

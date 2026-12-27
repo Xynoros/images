@@ -20,16 +20,22 @@ use serde_json::json;
 use tokio::sync::watch;
 use xynolog::claims::{Claims, Held, HeldJob, HeldMarkJob, HeldYieldJob};
 use xynolog::errors::XynologError;
-use xynolog::service_texts::{worker_messages_errors_not_served, worker_messages_job_mark};
+use xynolog::service_texts::{
+    worker_messages_errors_not_served, worker_messages_job_mark, worker_messages_job_yield,
+};
 use xynolog::trace::continuing;
-use xynolog::types::{Instrument, JobFailure, JobId, JobReached, JobType};
+use xynolog::transport::BoxFuture;
+use xynolog::types::{
+    Instrument, JobFailure, JobId, JobReached, MarkJobResult, YieldJobParams, YieldJobResult,
+};
 use xynolog_inference::client::InferenceClient;
-use xynolog_typst::TypstCompiler;
 use xynolog_worker_jobs::failure::{DeterministicJobError, WorkError};
 use xynolog_worker_jobs::generation::generate;
 use xynolog_worker_jobs::mark::{mark, motivation_of};
-use xynolog_worker_jobs::work::{AtWork, Ended, Stood};
+use xynolog_worker_jobs::text::give_text;
+use xynolog_worker_jobs::work::{AtWork, Ended, Stood, yields_of};
 
+use crate::engine::{DoesWith, There};
 use crate::said;
 use crate::telemetry::{JobOutcome, NamedJob};
 
@@ -39,13 +45,21 @@ enum Left<Why> {
     Interrupted(Why),
 }
 
-/// Do `job`, handed over by `claims`, and settle it.
+/// The work of a job, which ends in what it completes with.
+///
+/// A future given to an async function is kept in its own twice over, and the
+/// work goes through several: held by its address, it does not fill the stack
+/// of the thread that does it.
+type Work<'a, Done> = BoxFuture<'a, Result<Ended<Done>, WorkError>>;
+
+/// Do `job`, handed over by `claims`, `there` and `with` what its engine does
+/// its jobs with, and settle it.
 ///
 /// A failure of the work is the job's, and is not answered here. What
 /// `interrupted` says is answered once the job is failed for it.
 pub(crate) async fn hold<Model: InferenceClient, Why>(
-    at: &AtWork<'_, Model>,
-    compiler: &TypstCompiler,
+    there: &There,
+    with: &DoesWith<Model>,
     claims: &Claims,
     job: HeldJob,
     interrupted: Pin<&mut impl Future<Output = Why>>,
@@ -56,7 +70,8 @@ pub(crate) async fn hold<Model: InferenceClient, Why>(
         "Processing job",
         json!({ "jobId": job_id, "type": record.job_type, "resourceId": record.resource_id }),
     );
-    let named = NamedJob::of(at.kb, &job);
+    let named = NamedJob::of(&there.kb, &job);
+    let instrument = with.instrument(&job);
     let counting = named.counting();
     let trace = job.trace().clone();
     let stood = Stood::of(record);
@@ -64,22 +79,42 @@ pub(crate) async fn hold<Model: InferenceClient, Why>(
         claims,
         interrupted,
         job_id: &job_id,
-        instrument: at.instrument,
+        instrument: &instrument,
         stood: &stood,
     };
     let held = async {
-        // A future given to an async function is kept in its own twice over, and the work goes through several: held
-        // by its address, it does not fill the stack of the thread that does it.
+        let at = match with {
+            DoesWith::Model { model, .. } => Some(AtWork {
+                client: &there.client,
+                kb: &there.kb,
+                model: &**model,
+                instrument: &instrument,
+            }),
+            DoesWith::Programs(_) => None,
+        };
         match job {
             HeldJob::Mark(job) => {
                 let called = worker_messages_job_mark(motivation_of(job.description()));
-                let work = Box::pin(mark(at, &job, &stood));
+                let work: Work<'_, MarkJobResult> = match &at {
+                    Some(at) => Box::pin(mark(at, &job, &stood)),
+                    None => not_served(&called),
+                };
                 let worked = holding.worked(&job, &called, work).await;
                 holding.settled(job, worked, HeldMarkJob::complete).await
             }
             HeldJob::Yield(job) => {
-                let work = Box::pin(generate(at, &job, compiler));
-                let worked = holding.worked(&job, JobType::Yield.as_str(), work).await;
+                let called = worker_messages_job_yield(yields_of(job.description()));
+                let work: Work<'_, YieldJobResult> = match (&at, job.description()) {
+                    (Some(at), YieldJobParams::GenerationJobParams(params)) => {
+                        Box::pin(generate(at, &job, params, &there.compiler, &*there.readers))
+                    }
+                    (None, YieldJobParams::AnchoredTextJobParams(params)) => {
+                        Box::pin(give_text(&there.client, &job, params, &*there.readers))
+                    }
+                    (Some(_), YieldJobParams::AnchoredTextJobParams(_))
+                    | (None, YieldJobParams::GenerationJobParams(_)) => not_served(&called),
+                };
+                let worked = holding.worked(&job, &called, work).await;
                 holding.settled(job, worked, HeldYieldJob::complete).await
             }
         }
@@ -94,6 +129,13 @@ pub(crate) async fn hold<Model: InferenceClient, Why>(
         // Said by now, of the job and in the log.
         Err(_) => ControlFlow::Continue(()),
     }
+}
+
+/// The work of a job the engine is not claimed for, which a failure calls
+/// `called`. No further attempt changes the jobs it is claimed for.
+fn not_served<'a, Done: Send + 'a>(called: &str) -> Work<'a, Done> {
+    let not_served = DeterministicJobError::new(worker_messages_errors_not_served(called));
+    Box::pin(std::future::ready(Err(WorkError::Refused(not_served))))
 }
 
 /// A job while it is held: whose claims handed it over, and what may
@@ -112,21 +154,21 @@ struct Holding<'a, Interrupted> {
 impl<Interrupted: Future> Holding<'_, Interrupted> {
     /// Start `job`, which a failure calls `called`, and do its `work`:
     /// answers how that ended, or what interrupted it.
-    async fn worked<V, Done>(
+    async fn worked<V, Done: Send>(
         &mut self,
         job: &Held<V>,
         called: &str,
-        work: impl Future<Output = Result<Ended<Done>, WorkError>>,
+        work: Work<'_, Done>,
     ) -> Result<Result<Ended<Done>, WorkError>, Interrupted::Output> {
         let instrument = Some(self.instrument.to_vec());
         let from_its_start = async {
             job.start(instrument).await?;
-            if !job.accepted() {
-                // The dispatcher hands out what the claim accepts, so the two disagree about this job. No further
-                // attempt changes the jobs this engine is claimed for.
-                let not_served = worker_messages_errors_not_served(called);
-                return Err(WorkError::Refused(DeterministicJobError::new(not_served)));
-            }
+            // The dispatcher hands out what the claim accepts. Where it handed out another, the two disagree about this job.
+            let work = if job.accepted() {
+                work
+            } else {
+                not_served(called)
+            };
             work.await
         };
         tokio::select! {

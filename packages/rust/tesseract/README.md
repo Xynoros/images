@@ -7,7 +7,7 @@ none of the service's keys and at no network
 ([`xynolog-bounded-program`](../bounded-program/README.md)).
 
 **Not published.** It is a crate of this workspace, built into the
-[Smelter](../../../smelter/README.md), whose binary alone links it.
+[Worker](../../../worker/README.md), whose binary alone links it.
 `scripts/check-dependency-boundaries.sh` holds that, and that this crate links
 no library of Tesseract's, no PDF reader and no network crate.
 
@@ -17,13 +17,14 @@ no library of Tesseract's, no PDF reader and no network crate.
   nothing else is. With the four it would start, it takes longer wherever it has
   fewer processors than that to itself, and reads the same words.
 - **An image with nothing legible** is read as nothing. A program that is not
-  installed, exits with a failure or prints anything else is `OcrFailed`.
-- **A run has** `PAGE_READ_TIMEOUT` and `LARGEST_MEMORY`. One that uses more,
-  or crashes, is `OcrFailed` too, and ends nothing but itself.
+  installed, exits with a failure or prints anything else is a `ProgramFailed`.
+- **A run has** Protocol's `readerTimeoutMs`, or what the document has left of
+  its own time, and `LARGEST_MEMORY`. One that uses more, or crashes, is a
+  `ProgramFailed` too, and ends nothing but itself.
 - **A caller who stops waiting** ends the program reading its image.
-- **The stamp** is the program's version, and the first eight characters of the
-  SHA-256 of the English data it reads. It is taken when a `TesseractEngine`
-  is made.
+- **Its version** is the program's, and the first eight characters of the
+  SHA-256 of the English data it reads. The program is asked when it is first
+  wanted, and once.
 
 `src/tests.rs` holds how the program is run, with a stand-in for it.
 `tests/engine.rs` runs the real one, so `make test-rust` runs both in its

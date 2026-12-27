@@ -2,7 +2,6 @@
 //! holds the record, so a command's events for a stream are on the disk, their
 //! views changed and their facts queued before the next append is begun.
 
-use crate::anchored::SmeltProgress;
 use crate::content::Content;
 use crate::locks::Locks;
 use serde::Serialize;
@@ -65,7 +64,6 @@ pub struct Archivist {
     pub content: Content,
     pub staging: Arc<dyn Staging>,
     pub tokens: Mutex<HashMap<String, CloneToken>>,
-    pub smelt: SmeltProgress,
     facts: UnboundedSender<Object>,
     /// Events appended and not yet published.
     pub unpublished: Arc<AtomicI64>,
@@ -254,7 +252,6 @@ impl Archivist {
             files: RwLock::new(()),
             staging,
             tokens: Mutex::new(HashMap::new()),
-            smelt: SmeltProgress::default(),
             facts,
             unpublished: Arc::new(AtomicI64::new(0)),
             largest_bus_message,
@@ -286,7 +283,17 @@ impl Archivist {
     /// when its type calls for one. A resource's view is read for it, and may be
     /// large: whoever looked at it before drops theirs first.
     pub fn append(&self, events: Vec<Object>) -> Result<(), Refusal> {
-        tokio::task::block_in_place(|| self.append_to(&mut self.record(), events))
+        self.append_and(events, |_| ())
+    }
+
+    /// Append events as [`Archivist::append`] does, and answer what `ask` makes of
+    /// them as they are stored.
+    pub fn append_and<T>(
+        &self,
+        events: Vec<Object>,
+        ask: impl FnOnce(&[Object]) -> T,
+    ) -> Result<T, Refusal> {
+        tokio::task::block_in_place(|| self.append_to(&mut self.record(), events, ask))
     }
 
     /// Append an event of the vocabulary or of a principal, unless it says
@@ -299,14 +306,19 @@ impl Archivist {
             if record.repeats(&event)? {
                 return Ok(false);
             }
-            self.append_to(&mut record, vec![event])?;
+            self.append_to(&mut record, vec![event], |_| ())?;
             Ok(true)
         })
     }
 
     /// Append to the record while it is held. Where the disk may not have what
     /// the log holds the process ends, before anything reads the record again.
-    fn append_to(&self, record: &mut Record, events: Vec<Object>) -> Result<(), Refusal> {
+    fn append_to<T>(
+        &self,
+        record: &mut Record,
+        events: Vec<Object>,
+        ask: impl FnOnce(&[Object]) -> T,
+    ) -> Result<T, Refusal> {
         let appended = match record.append(events) {
             Ok(appended) => appended,
             Err(NotAppended::Refused(why)) => return Err(why.into()),
@@ -333,6 +345,7 @@ impl Archivist {
         let annotations = view
             .as_ref()
             .and_then(|view| view["annotations"]["annotations"].as_array());
+        let answer = ask(&appended.events);
         for mut fact in appended.events {
             let annotation = annotation_changed(&fact)
                 .zip(annotations)
@@ -343,7 +356,7 @@ impl Archivist {
             self.unpublished.fetch_add(1, Ordering::SeqCst);
             let _ = self.facts.send(fact);
         }
-        Ok(())
+        Ok(answer)
     }
 
     /// A resource's view, as `Record::view` has it. None for a resource with no

@@ -55,7 +55,7 @@ impl<Model: InferenceClient> Generating<'_, Model> {
         self.say_creating();
         self.say_complete(truncated);
         Ok(Some(Made {
-            bytes,
+            bytes: bytes.into(),
             cites: Cites::InPdf(citations),
             citations_written,
             truncated,
@@ -81,7 +81,7 @@ impl<Model: InferenceClient> Generating<'_, Model> {
             // A source that was cut off and does not compile is not wrong, it is unfinished: every repair is asked for at
             // the same length, and none restores what was never written.
             if document.truncated {
-                let max_tokens = document::tokens_asked(self.job.description());
+                let max_tokens = document::tokens_asked(self.params);
                 return Err(GenerationFailed::CutOff { max_tokens, said }.into());
             }
             if repairs == MAX_COMPILE_REPAIRS {

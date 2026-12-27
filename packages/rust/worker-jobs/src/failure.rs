@@ -14,10 +14,10 @@ use tokio::task::JoinError;
 use xynolog::errors::{SpanRefusal, XynologError};
 use xynolog::retry::{JOB, RetryFacts};
 use xynolog::service_texts::{
-    worker_messages_errors_not_settled, worker_messages_errors_output_too_large,
-    worker_messages_errors_pdf_cut_off, worker_messages_errors_pdf_uncompiled,
+    worker_messages_errors_output_too_large, worker_messages_errors_pdf_cut_off,
+    worker_messages_errors_pdf_uncompiled,
 };
-use xynolog::types::{FailureClass, InvalidIdentifier, ResourceId};
+use xynolog::types::{FailureClass, InvalidIdentifier};
 use xynolog_inference::error::InferenceError;
 use xynolog_logging::chain;
 use xynolog_typst::CompilerFailed;
@@ -155,22 +155,27 @@ impl From<InferenceError> for CallError {
     }
 }
 
-/// The Smelter has not settled the resource's text: the work is not ready,
-/// and a later attempt may find it so.
+/// A failure that says nothing of what a later attempt meets: a text nobody
+/// has made yet, content that changed as it was read, a program that did not
+/// start. It is reported in no class, so the job is tried again.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TextNotSettled {
-    pub resource_id: ResourceId,
+pub struct PassingJobError {
+    message: String,
 }
 
-impl fmt::Display for TextNotSettled {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&worker_messages_errors_not_settled(
-            self.resource_id.as_str(),
-        ))
+impl PassingJobError {
+    pub fn new(message: String) -> PassingJobError {
+        PassingJobError { message }
     }
 }
 
-impl std::error::Error for TextNotSettled {}
+impl fmt::Display for PassingJobError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for PassingJobError {}
 
 /// A tagging job names a category its schema does not have.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,8 +231,8 @@ pub enum WorkError {
     /// The job is one no attempt could do: its resource has nothing to read
     /// it by, or it states something the worker does not do.
     Refused(DeterministicJobError),
-    /// There is no text yet to do the job over.
-    NotSettled(TextNotSettled),
+    /// The job could not be done as things stood.
+    Passing(PassingJobError),
     /// The job names a category that is none.
     UnknownCategory(UnknownCategory),
     /// The SDK builds no annotation of a span the job found.
@@ -256,7 +261,7 @@ impl WorkError {
     fn failure(&self) -> &(dyn std::error::Error + 'static) {
         match self {
             WorkError::Refused(failure) => failure,
-            WorkError::NotSettled(failure) => failure,
+            WorkError::Passing(failure) => failure,
             WorkError::UnknownCategory(failure) => failure,
             WorkError::Span(failure) => failure,
             WorkError::Call(failure) => failure,
@@ -286,7 +291,7 @@ impl WorkError {
             | WorkError::Call(CallError::Deterministic(_) | CallError::YieldCollapse(_)) => {
                 Some(FailureClass::Deterministic)
             }
-            WorkError::NotSettled(_)
+            WorkError::Passing(_)
             | WorkError::UnknownCategory(_)
             | WorkError::Span(_)
             | WorkError::Generation(_)

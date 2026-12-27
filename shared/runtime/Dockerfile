@@ -1,5 +1,5 @@
-# What the gateway's, the dispatcher's, the Weaver's, the Librarian's and the
-# Worker's images are built FROM: Alpine, with its fixes, and tini.
+# What the gateway's, the dispatcher's, the Smelter's, the Weaver's and the
+# Librarian's images are built FROM: Alpine, with its fixes, and tini.
 #
 # ci-images.json builds it once for each change of what it is made from, the
 # base's digest and alpine-packages.date among them, and CI's suites and the
@@ -8,8 +8,8 @@
 # since, write today's date in alpine-packages.date: every runtime image is
 # then built again.
 #
-# The Archivist's and the Smelter's images have runtime images of their own
-# (archivist/runtime.Dockerfile, smelter/runtime.Dockerfile).
+# The Archivist's and the Worker's images have runtime images of their own
+# (archivist/runtime.Dockerfile, worker/runtime.Dockerfile).
 #
 # tini, and busybox, which is the shell and the `wget` that check a service's
 # health, are started with every variable the service is, its keys among them.

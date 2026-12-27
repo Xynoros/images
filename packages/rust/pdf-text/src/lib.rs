@@ -1,6 +1,6 @@
-//! A PDF's text, and where each word of it is on its pages, as the Smelter
-//! derives it: the document sorted into one class and read that class's way,
-//! or declined by name (protocol/contract/SMELTER.md § A PDF's text).
+//! A PDF's text, and where each word of it is on its pages: the document
+//! sorted into one class and read that class's way, or declined by name
+//! (protocol/contract/WORKER-SERVICE.md § Giving a resource its text).
 //!
 //! What reads the file (`PdfReader`) and what reads an image (`OcrEngine`)
 //! are each behind a trait, and each has a scripted implementation that reads
@@ -21,16 +21,11 @@ pub mod extraction;
 mod floats;
 pub mod ocr_engine;
 pub mod ocr_text;
+pub mod packed;
+pub mod pdf_file;
 pub mod pdf_reader;
 pub mod png;
+pub mod program;
 pub mod scripted;
 pub mod tables;
 mod wire;
-
-use std::time::Duration;
-
-/// How long a program that reads somebody else's file has for each page of
-/// it, and for each image a page has.
-///
-/// The SDK states no such time yet. Once it does, this one goes.
-pub const PAGE_READ_TIMEOUT: Duration = Duration::from_secs(120);

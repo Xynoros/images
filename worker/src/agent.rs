@@ -18,7 +18,7 @@ use xynolog_http_transport::agent::AgentSignInError;
 use xynolog_inference::client::InferenceClient;
 use xynolog_inference::limits_report::answer_limits_requests;
 
-use crate::engine::{EngineAtWork, There};
+use crate::engine::{DoesWith, EngineAtWork, There};
 use crate::unserved::Unserved;
 
 /// What the agent's stream names: what claiming and committing read; the
@@ -38,7 +38,7 @@ pub(crate) fn channels() -> Vec<&'static str> {
 
 /// Work `there` with `engines` until `stopping` is cancelled.
 ///
-/// The limits of the engines are answered for from before any of them claims.
+/// The limits of the engines' models are answered for from before any engine claims.
 /// Each claims and works in a task of its own: what one does with its
 /// processor holds up no other. Whatever ends one engine's work ends the
 /// others', and each fails the job it holds before this answers.
@@ -47,7 +47,13 @@ pub(crate) async fn work<Model: InferenceClient + 'static>(
     engines: &[Arc<EngineAtWork<Model>>],
     stopping: &CancellationToken,
 ) -> Result<(), Unserved> {
-    let models: Vec<Arc<Model>> = engines.iter().map(|engine| engine.model.clone()).collect();
+    let models: Vec<Arc<Model>> = engines
+        .iter()
+        .filter_map(|engine| match &*engine.with {
+            DoesWith::Model { model, .. } => Some(model.clone()),
+            DoesWith::Programs(_) => None,
+        })
+        .collect();
     let answering = async {
         answer_limits_requests::<JobLimitsRequested, _>(there.client.wire(), &models)
             .await

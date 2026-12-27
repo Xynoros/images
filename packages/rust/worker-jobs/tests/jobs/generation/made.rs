@@ -1,12 +1,15 @@
 //! A `yield` job done on the rig, what it uploaded and what it left.
 
-use std::path::Path;
-
 use serde_json::{Value, json};
 use xynolog::claims::{Claims, HeldJob, HeldYieldJob};
 use xynolog::testing::ContentCall;
-use xynolog::types::{GenerationJobParams, PutBinaryRequest, ResourceId, YieldJobResult};
-use xynolog_protocol_data::smelter_extraction_cases;
+use xynolog::timing::MAX_GENERATED_BYTES_COUNT;
+use xynolog::types::{
+    ExtractionDeclined, ExtractionDeclinedReason, ExtractionOutcome, GenerationJobParams,
+    PutBinaryRequest, YieldJobParams, YieldJobResult,
+};
+use xynolog_pdf_text::extraction::ReadsPdfs;
+use xynolog_pdf_text::scripted::ScriptedTexts;
 use xynolog_worker_jobs::failure::WorkError;
 use xynolog_worker_jobs::generation::generate;
 use xynolog_worker_jobs::work::{AtWork, Ended};
@@ -18,20 +21,11 @@ use xynolog_worker_jobs::testing::{Rig, SOURCE, instrument, report, sent_between
 /// The id the gateway's double gives the first resource uploaded to it.
 pub const NEW: &str = "test-content-1";
 
-/// What a generation may weigh, in bytes: the largest PDF a Smelter reads, as
-/// Protocol's `specs/src/smelter/extraction-cases.json` states it.
-pub fn budget() -> usize {
-    let protocol = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../protocol");
-    let cases = smelter_extraction_cases(&protocol).expect("the table is read as its type");
-    usize::try_from(cases.largest_pdf_bytes).expect("a size")
-}
-
 /// What is said of one that weighs a byte more.
 pub fn over_budget() -> String {
-    let budget = budget();
+    let over = MAX_GENERATED_BYTES_COUNT + 1;
     format!(
-        "Generated artifact exceeds the output byte budget: {} bytes > {budget}. Refusing a runaway generation.",
-        budget + 1
+        "Generated artifact exceeds the output byte budget: {over} bytes > {MAX_GENERATED_BYTES_COUNT}. Refusing a runaway generation."
     )
 }
 
@@ -76,7 +70,7 @@ pub fn context_showing(annotations: &[&str]) -> Value {
 /// A job about the source that states `stated`, beside what every job does.
 pub fn job(stated: Value) -> Value {
     let mut params = json!({
-        "title": "Generated", "storageUri": "file://generated/out.md", "context": context(),
+        "yields": "resource", "title": "Generated", "storageUri": "file://generated/out.md", "context": context(),
     });
     let Value::Object(stated) = stated else {
         panic!("what a job states is an object")
@@ -159,11 +153,27 @@ pub trait DoesYieldJobs {
     /// Do a job for a text: one the compiler has no part in.
     async fn written(&self, params: Value, writer: &Writer) -> Made;
 
-    /// Do a job, for a PDF that `compiler` makes.
+    /// Do a job, for a PDF that `compiler` makes and in which no text is
+    /// found.
     async fn compiled(&self, params: Value, writer: &Writer, compiler: &Compiler) -> Made;
 
+    /// Do a job, for a PDF that `compiler` makes and `readers` read.
+    async fn read_back(
+        &self,
+        params: Value,
+        writer: &Writer,
+        compiler: &Compiler,
+        readers: &dyn ReadsPdfs,
+    ) -> Made;
+
     /// Do the job `held` is.
-    async fn generated(&self, held: &HeldYieldJob, writer: &Writer, compiler: &Compiler) -> Made;
+    async fn generated(
+        &self,
+        held: &HeldYieldJob,
+        writer: &Writer,
+        compiler: &Compiler,
+        readers: &dyn ReadsPdfs,
+    ) -> Made;
 
     /// Each upload, with the bytes it sent.
     fn uploads(&self) -> Vec<(PutBinaryRequest, Vec<u8>)>;
@@ -176,9 +186,6 @@ pub trait DoesYieldJobs {
 
     /// The annotations committed on the new resource: its citations.
     fn citations(&self) -> Vec<Value>;
-
-    /// How often a PDF's text was asked for, each time the new resource's.
-    fn text_asks(&self) -> usize;
 }
 
 impl DoesYieldJobs for Rig {
@@ -194,11 +201,31 @@ impl DoesYieldJobs for Rig {
     }
 
     async fn compiled(&self, params: Value, writer: &Writer, compiler: &Compiler) -> Made {
-        let (_claims, held) = self.yielding(params).await;
-        self.generated(&held, writer, compiler).await
+        let readers = finding_no_text();
+        self.read_back(params, writer, compiler, &readers).await
     }
 
-    async fn generated(&self, held: &HeldYieldJob, writer: &Writer, compiler: &Compiler) -> Made {
+    async fn read_back(
+        &self,
+        params: Value,
+        writer: &Writer,
+        compiler: &Compiler,
+        readers: &dyn ReadsPdfs,
+    ) -> Made {
+        let (_claims, held) = self.yielding(params).await;
+        self.generated(&held, writer, compiler, readers).await
+    }
+
+    async fn generated(
+        &self,
+        held: &HeldYieldJob,
+        writer: &Writer,
+        compiler: &Compiler,
+        readers: &dyn ReadsPdfs,
+    ) -> Made {
+        let YieldJobParams::GenerationJobParams(params) = held.description() else {
+            panic!("the job is for a text")
+        };
         let instrument = instrument();
         let at = AtWork {
             client: &self.client,
@@ -206,7 +233,7 @@ impl DoesYieldJobs for Rig {
             model: writer,
             instrument: &instrument,
         };
-        Made(sent_between_threads(generate(&at, held, &compiler.program)).await)
+        Made(sent_between_threads(generate(&at, held, params, &compiler.program, readers)).await)
     }
 
     fn uploads(&self) -> Vec<(PutBinaryRequest, Vec<u8>)> {
@@ -238,20 +265,12 @@ impl DoesYieldJobs for Rig {
             .flat_map(|(_, batch)| batch)
             .collect()
     }
+}
 
-    fn text_asks(&self) -> usize {
-        let asked: Vec<ResourceId> = self
-            .content
-            .calls()
-            .into_iter()
-            .filter_map(|call| match call {
-                ContentCall::GetAnchoredText(resource) => Some(resource),
-                _ => None,
-            })
-            .collect();
-        assert!(asked.iter().all(|resource| resource.as_str() == NEW));
-        asked.len()
-    }
+/// What reads one PDF, and finds no text in it.
+pub fn finding_no_text() -> ScriptedTexts {
+    let declined = ExtractionDeclined::new(ExtractionDeclinedReason::NoTextLayer);
+    ScriptedTexts::of([ExtractionOutcome::ExtractionDeclined(declined)])
 }
 
 /// The body of a citation of `resource`: of `passage` of it, or of the whole.

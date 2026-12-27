@@ -1,4 +1,4 @@
-//! The reader's stamp: which PDFium this process is linked against, and
+//! The reader's version: which PDFium this process is linked against, and
 //! which binding of it, read from what is installed when it is asked for.
 //!
 //! PDFium has no call that answers its version. The library is unpacked whole
@@ -8,7 +8,7 @@
 //! line each for MAJOR, MINOR, BUILD and PATCH. The library is found where
 //! this process mapped it, in /proc/self/maps, by the path the kernel gives
 //! the file, which is where the file is and not a link to it; and its
-//! archive's `VERSION` is read beside it. So the stamp names the library that
+//! archive's `VERSION` is read beside it. So it names the library that
 //! is loaded, whatever else is installed.
 //!
 //! The binding is pdfium-render, at the version the workspace's Cargo.lock
@@ -26,13 +26,13 @@ const LIBRARY: &str = "libpdfium.so";
 /// The keys of an archive's `VERSION`, in the order a version is written.
 const VERSION_KEYS: [&str; 4] = ["MAJOR", "MINOR", "BUILD", "PATCH"];
 
-/// `pdfium-<MAJOR.MINOR.BUILD.PATCH>+pdfium-render-<version>`.
+/// `<MAJOR.MINOR.BUILD.PATCH>+pdfium-render-<version>`.
 pub(crate) fn installed() -> Result<String, String> {
     let file = root()?.join("VERSION");
     let text = std::fs::read_to_string(&file)
         .map_err(|error| format!("{} does not read: {error}", file.display()))?;
     let version = version(&text).map_err(|why| format!("{} {why}", file.display()))?;
-    Ok(format!("pdfium-{version}+{BINDING}"))
+    Ok(format!("{version}+{BINDING}"))
 }
 
 /// The directory the PDFium this process is linked against was unpacked into:
@@ -56,6 +56,14 @@ pub(crate) fn root() -> Result<PathBuf, String> {
                 library.display()
             )
         })
+}
+
+/// `root`, for a test. The linker leaves out a library that nothing of a binary
+/// calls, and the tests' calls nothing of PDFium but what this does.
+#[cfg(test)]
+pub(crate) fn root_of_the_linked() -> PathBuf {
+    pdfium_render::prelude::Pdfium::bind_to_statically_linked_library().expect("PDFium is bound");
+    root().expect("the library's archive was unpacked whole")
 }
 
 /// The version an archive's `VERSION` names, as `MAJOR.MINOR.BUILD.PATCH`.
@@ -112,7 +120,7 @@ mod tests {
 
     #[test]
     fn the_root_is_where_the_linked_library_s_archive_was_unpacked_and_has_its_version() {
-        let root = root().expect("the library's archive was unpacked whole");
+        let root = root_of_the_linked();
         assert!(
             root.join("lib").join(LIBRARY).is_file(),
             "{}",

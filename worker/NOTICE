@@ -6,8 +6,9 @@ This product is licensed under the Apache License, Version 2.0.
 This product includes software developed by Xynolog. The Worker in this
 image is Xynolog's, written in Rust in December 2026: its claiming of jobs
 at each knowledge base, the annotations it marks and the resources it
-generates with the models it asks, the PDFs it has Typst compile, and its
-service identity and integrations.
+generates with the models it asks, the PDFs it has Typst compile, its PDF
+text extraction, page anchoring and OCR, and its service identity and
+integrations.
 
 Attribution carried forward
 Earlier versions of this image included software developed by The AI
@@ -20,6 +21,12 @@ components:
 
   Alpine Linux - MIT License
   tini - MIT License
+  libgcc (the GCC runtime, libgcc_s.so.1, which the `xynolog-pdfium` program unwinds through) - GPL-3.0-or-later WITH GCC-exception-3.1 License
+    Installed as Alpine Linux packages it. The GCC Runtime Library Exception
+    leaves a program linked against it under its own license. Its source is
+    Alpine's (https://gitlab.alpinelinux.org/alpine/aports), at the release
+    of Alpine the image is built on, which /etc/alpine-release in the image
+    names.
 
   Typst (typesetting compiler, v0.15.1) - Apache-2.0 License
     The Typst Project Developers - https://github.com/typst/typst
@@ -36,7 +43,45 @@ components:
         Bitstream Vera is a trademark of Bitstream, Inc.
         DejaVu changes are in the public domain.
 
-  Rust crates compiled into the worker binary and the supervisor (from crates.io):
+  tesseract-ocr (Tesseract, the OCR engine: the `tesseract` program) - Apache-2.0 License
+    https://github.com/tesseract-ocr/tesseract
+    Installed as Alpine Linux packages it. Alpine installs with it the
+    packages it depends on, each as Alpine built it. The image's own record
+    names every one of them (`apk info`), and the license Alpine states for
+    each (`apk info --license <name>`). The image links none of them: the
+    Worker runs `tesseract` as a program of its own. The source of each,
+    and of Tesseract as packaged, is Alpine's
+    (https://gitlab.alpinelinux.org/alpine/aports), at the release of Alpine
+    the image is built on, which /etc/alpine-release in the image names.
+  tesseract-ocr-data-eng (the English language data Tesseract reads with) - Apache-2.0 License
+    Installed as Alpine Linux packages it.
+
+  PDFium (Chromium's PDF library, which the `xynolog-pdfium` program reads a PDF with) - BSD-3-Clause License
+    https://pdfium.googlesource.com/pdfium/
+    Parts of it are under the Apache-2.0 License, whose text its license
+    carries too. The image carries bblanchon/pdfium-binaries' build of it for
+    musl (https://github.com/bblanchon/pdfium-binaries), at the chromium
+    build packages/rust/pdfium/pdfium.json pins, unpacked whole at /opt/pdfium.
+    That build's packaging is under the MIT License (/opt/pdfium/LICENSE).
+    Built into its libpdfium.so, each under its own license, whose text is in
+    /opt/pdfium/licenses:
+      abseil-cpp - Apache-2.0
+      Anti-Grain Geometry 2.3 - its own permissive license
+      fast_float - MIT
+      FreeType - the FreeType License
+      ICU - Unicode-3.0
+      Little CMS - MIT
+      libjpeg-turbo - IJG AND BSD-3-Clause
+      libpng - the PNG Reference Library License version 2
+      musl - MIT
+      OpenJPEG - BSD-2-Clause
+      simdutf - Apache-2.0 OR MIT
+      zlib - Zlib
+    And the C++ runtime it is built with, GCC's libstdc++, GPL-3.0-or-later
+    WITH GCC-exception-3.1, which /opt/pdfium/licenses does not list.
+
+  Rust crates compiled into the worker's binaries and the supervisor (from crates.io):
+    adler2 - 0BSD OR MIT OR Apache-2.0
     ahash - MIT OR Apache-2.0
     aho-corasick - Unlicense OR MIT
     allocator-api2 - MIT OR Apache-2.0
@@ -46,16 +91,25 @@ components:
     bit-set - Apache-2.0 OR MIT
     bit-vec - Apache-2.0 OR MIT
     bitflags - MIT OR Apache-2.0
+    block-buffer - MIT OR Apache-2.0
     borrow-or-share - MIT-0
     bytecount - Apache-2.0 OR MIT
+    bytemuck - Zlib OR Apache-2.0 OR MIT
+    byteorder - Unlicense OR MIT
     bytes - MIT
     cfg-if - MIT OR Apache-2.0
     chacha20 - MIT OR Apache-2.0
     chrono - MIT OR Apache-2.0
+    cmov - Apache-2.0 OR MIT
+    const-oid - Apache-2.0 OR MIT
     core_detect - MIT OR Apache-2.0
     cpufeatures - MIT OR Apache-2.0
+    crypto-common - MIT OR Apache-2.0
+    ctutils - Apache-2.0 OR MIT
     data-encoding - MIT
     deranged - MIT OR Apache-2.0
+    digest - MIT OR Apache-2.0
+    either - MIT OR Apache-2.0
     email_address - MIT
     encoding_rs - (Apache-2.0 OR MIT) AND BSD-3-Clause
     equivalent - Apache-2.0 OR MIT
@@ -80,6 +134,7 @@ components:
     http-body-util - MIT
     httparse - MIT OR Apache-2.0
     httpdate - MIT OR Apache-2.0
+    hybrid-array - MIT OR Apache-2.0
     hyper - MIT
     hyper-rustls - Apache-2.0 OR ISC OR MIT
     hyper-util - MIT
@@ -94,6 +149,7 @@ components:
     idna_adapter - Apache-2.0 OR MIT
     indexmap - Apache-2.0 OR MIT
     ipnet - MIT OR Apache-2.0
+    itertools - MIT OR Apache-2.0
     itoa - MIT OR Apache-2.0
     jiff - Unlicense OR MIT
     jiff-core - Unlicense OR MIT
@@ -101,11 +157,14 @@ components:
     jsonschema-regex - MIT
     jsonschema-value - MIT
     libc - MIT OR Apache-2.0
+    libloading - ISC
     litemap - Unicode-3.0
     lock_api - MIT OR Apache-2.0
     log - MIT OR Apache-2.0
+    maybe-owned - MIT OR Apache-2.0
     memchr - Unlicense OR MIT
     micromap - MIT
+    miniz_oxide - MIT OR Zlib OR Apache-2.0
     mio - MIT
     nuid - Apache-2.0
     num - MIT OR Apache-2.0
@@ -128,9 +187,11 @@ components:
     outref - MIT
     parking_lot - MIT OR Apache-2.0
     parking_lot_core - MIT OR Apache-2.0
+    pdfium-render - MIT OR Apache-2.0
     percent-encoding - MIT OR Apache-2.0
     pin-project - Apache-2.0 OR MIT
     pin-project-lite - Apache-2.0 OR MIT
+    piston-float - MIT
     portable-atomic - Apache-2.0 OR MIT
     potential_utf - Unicode-3.0
     powerfmt - MIT OR Apache-2.0
@@ -157,6 +218,7 @@ components:
     serde_core - MIT OR Apache-2.0
     serde_json - MIT OR Apache-2.0
     serde_nanos - MIT OR Apache-2.0
+    sha2 - MIT OR Apache-2.0
     signal-hook-registry - MIT OR Apache-2.0
     simdutf8 - MIT OR Apache-2.0
     slab - MIT
@@ -185,12 +247,15 @@ components:
     tracing-core - MIT
     try-lock - MIT
     tryhard - MIT OR Apache-2.0
+    typenum - MIT OR Apache-2.0
     unicode-general-category - Apache-2.0
     untrusted - ISC
     url - MIT OR Apache-2.0
+    utf16string - MIT OR Apache-2.0
     utf8_iter - Apache-2.0 OR MIT
     uuid - Apache-2.0 OR MIT
     uuid-simd - MIT
+    vecmath - MIT
     vsimd - MIT
     want - MIT
     writeable - Unicode-3.0
@@ -207,4 +272,4 @@ components:
 
 Each crate's license text is part of its published source on crates.io, and so
 is the license of the native code a crate compiles in; the image carries the
-binaries alone.
+binaries, and PDFium with the license texts of what is built into it.

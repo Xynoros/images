@@ -1,5 +1,7 @@
 //! Gathering around a resource (protocol/contract/LIBRARIAN.md § Gathering
-//! around a resource), and the wait for the index (§ The two waits).
+//! around a resource), and what it waits for the Smelter (§ The waits).
+
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use xynolog::types::SmeltSettledOutcome::{Indexed, Skipped};
@@ -12,9 +14,9 @@ use xynolog_logging::testing::logging;
 use xynolog_vectors::store::{Declined, ResourceStamp, SearchFilter, SearchOptions};
 
 use crate::doubles::{
-    Call, IndexFailure, conversation_id, described, for_a_text, hit, id, reference,
+    Call, IndexFailure, Text, conversation_id, described, extracted, for_a_text, hit, id, reference,
 };
-use crate::gathering::{SETTLE, World, checksum, link, nodes, said, stored};
+use crate::gathering::{SETTLE, World, checksum, link, nodes, said, stored, stored_pdf};
 
 const QUAY: &str = "res-quay";
 const FERRY: &str = "res-ferry";
@@ -86,6 +88,7 @@ fn searched(limit: usize, excluding: &[&str]) -> (xynolog::types::ResourceId, Se
 fn stamp(checksum: &str) -> ResourceStamp {
     ResourceStamp {
         content_checksum: Some(checksum.to_owned()),
+        anchored_text_checksum: None,
         media_type: Some("text/plain".to_owned()),
         entity_types: Vec::new(),
         machine_read: false,
@@ -381,11 +384,11 @@ async fn a_resource_the_smelter_skipped_and_a_wait_that_was_let_go_are_answered_
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_index_that_does_not_settle_within_the_bound_is_counted_and_the_gather_is_answered() {
     logging();
     let mut world = quay(json!({}));
-    world.smelt.settled = Some(Err(Unsignalled::TimedOut));
+    world.smelt.takes = SETTLE * 2;
     let said = gathered(&world, json!({})).await;
     assert!(said.get("semanticContext").is_none());
     assert_eq!(nodes(&said), [QUAY]);
@@ -395,10 +398,78 @@ async fn an_index_that_does_not_settle_within_the_bound_is_counted_and_the_gathe
 
 #[tokio::test]
 async fn a_wait_that_fails_in_any_way_but_running_out_fails_the_gather() {
-    let mut world = quay(json!({}));
-    world.smelt.settled = Some(Err(Unsignalled::Failed("the fold is broken".into())));
-    assert_eq!(refusal(&world).await, "the fold is broken");
-    assert!(world.degraded.all().is_empty());
+    let for_the_index = quay(json!({}));
+    let mut for_the_text = quay(json!({}));
+    for_the_text.records(&stored_pdf(QUAY, "The quay"));
+    for_the_text.has_text(QUAY, &[Text::NotYet]);
+    for (mut world, reads) in [(for_the_index, 1), (for_the_text, 0)] {
+        world.smelt.settled = Some(Err(Unsignalled::Failed("the fold is broken".into())));
+        assert_eq!(refusal(&world).await, "the fold is broken");
+        assert_eq!(world.index.asked_alike.all().len(), reads);
+        assert!(world.degraded.all().is_empty());
+    }
+}
+
+/// The crossing, where each resource is a PDF that has no text yet, and then
+/// has one.
+fn crossing_of_pdfs() -> World {
+    let mut world = crossing();
+    for (resource, name) in [
+        (QUAY, "The quay"),
+        (FERRY, "The ferry"),
+        (TIDES, "The tides"),
+    ] {
+        world.records(&stored_pdf(resource, name));
+        let text = extracted(&format!("The text of {resource}."));
+        world.has_text(resource, &[Text::NotYet, text]);
+    }
+    world
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_gather_of_many_resources_whose_texts_do_not_come_waits_no_longer_than_a_gather_of_one() {
+    logging();
+    let one = json!({"includeContent": true, "maxResources": 1});
+    for (options, waits) in [(one, 2), (json!({"depth": 2}), 4)] {
+        let mut world = crossing_of_pdfs();
+        world.smelt.takes = SETTLE * 2;
+        let began = tokio::time::Instant::now();
+
+        let said = gathered(&world, options).await;
+
+        assert_eq!(began.elapsed().as_secs(), SETTLE.as_secs());
+        assert_eq!(said["focus"]["content"], json!({"related": {}}));
+        let waited = world.waited();
+        assert_eq!(waited.len(), waits);
+        assert_eq!(waited[0], (QUAY.to_owned(), 15.0));
+        assert!(waited[1..].iter().all(|(_, within)| *within == 0.0));
+        // Of the texts nothing is counted, and of the index that it was gone without.
+        assert_eq!(world.degraded.all(), [Projection::Vectors]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_wait_of_a_gather_has_what_the_waits_before_it_left_and_a_model_s_time_is_not_waited()
+{
+    let mut world = crossing_of_pdfs();
+    world.smelt.takes = Duration::from_secs(4);
+    world.model.takes = Duration::from_secs(60);
+    world.model.texts = vec![Some("It is where the ferry leaves.")];
+
+    let said = gathered(&world, json!({"depth": 2, "includeSummary": true})).await;
+
+    assert_eq!(
+        said["focus"]["content"],
+        json!({
+            "main": "The text of res-quay.",
+            "related": {FERRY: "The text of res-ferry.", TIDES: "The text of res-tides."},
+        })
+    );
+    let waited = [(QUAY, 15.0), (FERRY, 11.0), (TIDES, 7.0), (QUAY, 3.0)];
+    assert_eq!(
+        world.waited(),
+        waited.map(|(resource, within)| (resource.to_owned(), within))
+    );
 }
 
 #[tokio::test]
@@ -459,6 +530,7 @@ async fn a_resource_whose_bytes_the_index_remembers_a_skip_of_is_not_waited_for_
         let mut world = quay(json!({}));
         world.index.declined = Some(Ok(Some(Declined {
             content_checksum: skipped.clone(),
+            anchored_text_checksum: None,
             media_type: "text/markdown".to_owned(),
             reason: "empty".to_owned(),
         })));

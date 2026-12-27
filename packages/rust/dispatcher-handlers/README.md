@@ -13,10 +13,11 @@ client.
 
 | Module | What it holds |
 |---|---|
-| `handlers` | `Handlers`: the ten `job:*` commands, each frame decoded, acted on through the queue, and answered with the replies it owes |
+| `handlers` | `Handlers`: the eleven `job:*` commands, each frame decoded, acted on through the queue, and answered with the replies it owes |
 | `on_the_bus` | What is said on the bus and how what is heard there is answered: each announcement, each notice, and the replies to each command. One the gateway does not take is logged, and the next is sent |
 | `queue` | `JobQueue`: what a queue must provide, whatever holds it. An atomic claim, safe transitions, abandoned work delivered again, announcements, and the periodic work |
-| `admission` | What `job:create` checks, in order, the record it admits, and what workers are woken with |
+| `admission` | What `job:create` and `job:ask` check, in order, the record each admits, and what workers are woken with |
+| `turns` | In what order the pending jobs are handed out, and which of them is passed over until a resource's text is there. It holds a little of each job, and every implementation of the queue goes by it |
 | `vocabulary` | The knowledge base's vocabulary, read from the Archivist over the bus |
 | `transitions` | What each change makes of a job's record, and whether everyone is told of it |
 | `checkpoint` | A checkpoint merged into a record: finished units by union, and a cursor replaced only by one that got further |

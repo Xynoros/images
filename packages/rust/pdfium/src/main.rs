@@ -40,9 +40,9 @@
 //!   same in all three, and a fourth byte is left out, so an alpha is not
 //!   applied.
 //!
-//! **The stamp** is the version in the `VERSION` file of the archive the
+//! **Its version** is the one in the `VERSION` file of the archive the
 //! PDFium this process is linked against was unpacked from, and the version
-//! of pdfium-render: see `stamp`.
+//! of pdfium-render: see `version`.
 //!
 //! Its unsafe code is the calls into PDFium, every one in `calls`, and the
 //! mapping of the document, in `mapped`.
@@ -52,7 +52,7 @@
 mod calls;
 mod headers;
 mod mapped;
-mod stamp;
+mod version;
 
 use pdfium_render::prelude::{Pdfium, PdfiumLibraryBindingsAccessor, PdfiumLibraryConfig};
 use std::error::Error;
@@ -60,9 +60,11 @@ use std::io::{BufWriter, Write};
 use std::os::raw::c_int;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
-use xynolog_pdf_text::pdf_reader::PdfUnreadable;
+use xynolog_pdf_text::pdf_reader::{FormField, PdfUnreadable, Run};
 use xynolog_pdfium_reader::carried::Carried;
-use xynolog_pdfium_reader::question::{Pages, Question, READS_ON_FOR, READS_ON_UNTIL};
+use xynolog_pdfium_reader::question::{
+    Pages, Question, READS_ON_FOR, READS_ON_UNTIL, READS_ON_UNTIL_BYTES,
+};
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -82,8 +84,8 @@ fn main() -> ExitCode {
 
 /// Answers `question` on `to`.
 fn answer(question: Question, to: &mut impl Write) -> Result<(), Box<dyn Error>> {
-    if question == Question::Stamp {
-        return Ok(stamp::installed()?.write(to)?);
+    if question == Question::Version {
+        return Ok(version::installed()?.write(to)?);
     }
     let bindings = Pdfium::bind_to_statically_linked_library()
         .map_err(|error| format!("PDFium was not bound: {error:?}"))?;
@@ -92,7 +94,7 @@ fn answer(question: Question, to: &mut impl Write) -> Result<(), Box<dyn Error>>
     // A document that does not open is answered as that, whatever was asked of it.
     let document = calls::open(pdfium, mapped::input()?);
     let written = match question {
-        Question::Stamp => unreachable!("the stamp was answered"),
+        Question::Version => unreachable!("the version was answered"),
         Question::Words { from } => {
             let from = index(from)?;
             document
@@ -128,9 +130,27 @@ fn index(page: u64) -> Result<c_int, String> {
         .ok_or_else(|| format!("PDFium counts no page {page}"))
 }
 
+/// What is read of a page, and has a text.
+trait OfAPage {
+    /// How many bytes its text is.
+    fn bytes(&self) -> usize;
+}
+
+impl OfAPage for Run {
+    fn bytes(&self) -> usize {
+        self.text.len()
+    }
+}
+
+impl OfAPage for FormField {
+    fn bytes(&self) -> usize {
+        self.name.len() + self.value.len()
+    }
+}
+
 /// What `read` reads of the page at `from`, and of each page after it until
 /// one cannot be read, or enough was.
-fn read_on<T>(
+fn read_on<T: OfAPage>(
     document: &calls::Opened,
     from: c_int,
     read: impl Fn(c_int) -> Result<Vec<T>, PdfUnreadable>,
@@ -140,26 +160,29 @@ fn read_on<T>(
         count: document.pages(),
         read: Vec::new(),
     };
-    let mut things = 0;
+    let (mut things, mut bytes) = (0, 0);
     for index in from.. {
         if index as u64 >= pages.count {
             break;
         }
         let page = read(index);
-        things += page.as_ref().map_or(0, Vec::len);
+        for thing in page.iter().flatten() {
+            things += 1;
+            bytes += thing.bytes();
+        }
         let unreadable = page.is_err();
         pages.read.push(page);
-        if unreadable || enough(begun.elapsed(), things) {
+        if unreadable || enough(begun.elapsed(), things, bytes) {
             break;
         }
     }
     pages
 }
 
-/// Whether a run that has read for so long, and so many words or widgets, is
-/// to read no page more.
-fn enough(read_for: Duration, things: usize) -> bool {
-    read_for >= READS_ON_FOR || things >= READS_ON_UNTIL
+/// Whether a run that has read for so long, and so many words or widgets of so
+/// many bytes, is to read no page more.
+fn enough(read_for: Duration, things: usize, bytes: usize) -> bool {
+    read_for >= READS_ON_FOR || things >= READS_ON_UNTIL || bytes >= READS_ON_UNTIL_BYTES
 }
 
 #[cfg(test)]
@@ -169,8 +192,9 @@ mod tests {
     #[test]
     fn a_run_reads_on_until_its_time_is_over_or_it_has_read_enough() {
         let short = READS_ON_FOR - Duration::from_nanos(1);
-        assert!(!enough(short, READS_ON_UNTIL - 1));
-        assert!(enough(READS_ON_FOR, 0));
-        assert!(enough(Duration::ZERO, READS_ON_UNTIL));
+        assert!(!enough(short, READS_ON_UNTIL - 1, READS_ON_UNTIL_BYTES - 1));
+        assert!(enough(READS_ON_FOR, 0, 0));
+        assert!(enough(Duration::ZERO, READS_ON_UNTIL, 0));
+        assert!(enough(Duration::ZERO, 0, READS_ON_UNTIL_BYTES));
     }
 }

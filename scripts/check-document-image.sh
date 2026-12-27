@@ -1,8 +1,8 @@
 #!/bin/sh
 # check-document-image.sh <service> <image> [runtime] — what the image of a
 # Rust service that only reads a configuration document promises (the
-# dispatcher's, the Archivist's, the Smelter's, the Weaver's, the Librarian's),
-# checked against a built image:
+# dispatcher's, the Archivist's, the Smelter's, the Weaver's, the Librarian's,
+# the Worker's), checked against a built image:
 #
 #   1. No source: nothing that is Rust or TypeScript source, a Cargo file, a
 #      build tree, node_modules or the spec (the spec is inside the binary).
@@ -11,10 +11,8 @@
 #      to read one, it refuses promptly and by name — exit 1, naming the
 #      document it cannot read — rather than waiting on a broker or a gateway.
 #      Prompt is START_BOUND_MS, from spawning its command to its exit,
-#      measured inside the container. The Smelter's binary names the GCC
-#      runtime as a library it needs, so its refusal is also the loader
-#      finding that.
-#   4. The Smelter's alone: it has the `xynolog-pdfium` program, which loads
+#      measured inside the container.
+#   4. The Worker's alone: it has the `xynolog-pdfium` program, which loads
 #      PDFium and says which one it is; and the `tesseract` program, with its
 #      English data.
 #
@@ -82,23 +80,23 @@ if [ "$ms" -gt "$START_BOUND_MS" ]; then
 fi
 echo "✓ $IMAGE refused ${ms} ms after its command started (bound ${START_BOUND_MS} ms)"
 
-# What follows is promised of the smelter's image alone.
-if [ "$SERVICE" != smelter ]; then
+# What follows is promised of the worker's image alone.
+if [ "$SERVICE" != worker ]; then
   exit 0
 fi
 
-# The program's stamp names the PDFium it has loaded. It is run as the Smelter
+# The program's version names the PDFium it has loaded. It is run as the Worker
 # runs it, with no variable set. An answer begins with its length, in bytes
 # that are no text.
 # shellcheck disable=SC2086
-answer=$("$RT" run --rm $LAUNCHED_WITH --entrypoint /usr/bin/env "$IMAGE" -i /usr/local/bin/xynolog-pdfium stamp 2>&1 | tr -d '\000') || true
-stamp=$(echo "$answer" | sed -n 's/^.*\(pdfium-[0-9].*\)$/\1/p')
-if [ -z "$stamp" ]; then
+answer=$("$RT" run --rm $LAUNCHED_WITH --entrypoint /usr/bin/env "$IMAGE" -i /usr/local/bin/xynolog-pdfium version 2>&1 | tr -d '\000') || true
+version=$(echo "$answer" | grep -ao '[0-9][0-9.]*+pdfium-render-[0-9.]*') || true
+if [ -z "$version" ]; then
   echo "✗ $IMAGE has no xynolog-pdfium program that says which PDFium it has:"
   echo "$answer"
   exit 1
 fi
-echo "✓ $IMAGE has the xynolog-pdfium program, with PDFium: $stamp"
+echo "✓ $IMAGE has the xynolog-pdfium program, with PDFium $version"
 
 # The program names the directory of its data, and then each language it has
 # data for, on a line of its own.

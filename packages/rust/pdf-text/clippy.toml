@@ -1,5 +1,5 @@
-# The Smelter's rules start no process. Its OCR engine runs the `tesseract`
-# program from a crate of its own, beside this one.
+# What reads a PDF, and what reads an image, each runs a program from a crate of
+# its own, beside this one.
 disallowed-types = [
   { path = "std::process::Command", reason = "xynolog-pdf-text starts no process" },
 ]

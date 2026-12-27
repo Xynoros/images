@@ -16,8 +16,8 @@
 # refused to boot: the same refusal comes every time, so after MAX_RAPID in a
 # row the supervisor gives up and exits, and the failure is seen. A child that
 # lives longer than that and still dies within SHORT_SECS booted and then
-# failed at its work, and may be making progress between deaths (work it kept
-# on disk, as a Smelter's derived text is): it is started again, after a wait
+# failed at its work, and may be making progress between deaths (work it kept,
+# as a Smelter's index is): it is started again, after a wait
 # that doubles each time up to MAX_WAIT, and each death says plainly that it
 # is crash-looping and how it died. A life of SHORT_SECS or more ends both
 # counts.

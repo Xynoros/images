@@ -140,19 +140,29 @@ async fn what_the_compiler_said_is_read_as_utf_8_and_a_byte_that_is_none_is_repl
     );
 }
 
-#[tokio::test]
-async fn a_compiler_that_refuses_and_says_nothing_answers_the_status_it_exited_with() {
-    let stand_in = StandIn::new("says-nothing").await;
+/// What a source is told to be whose compile took too much, or ended before
+/// it had said whether the source compiles.
+const OUTGREW: &str = "error: compiling the source took more memory, or wrote more, than a compile may, and it was stopped. Look for a loop that builds too much";
 
-    assert_eq!(
-        stand_in.does("exit 3").compile(SOURCE).await,
-        refused("typst exited with status 3 and said nothing")
-    );
-    // One that a signal ended has no status of its own: the signal's number is said, negated.
-    assert_eq!(
-        stand_in.does("kill -KILL $$").compile(SOURCE).await,
-        refused("typst exited with status -9 and said nothing")
-    );
+#[tokio::test]
+async fn a_compiler_that_ends_before_it_says_whether_a_source_compiles_took_too_much() {
+    let stand_in = StandIn::new("no-verdict").await;
+
+    for ends in [
+        // It refuses, and says nothing of why.
+        "exit 1",
+        // A thread it was to have cannot be started.
+        "echo 'failed to spawn thread' >&2; exit 101",
+        // It is refused memory. What it says then is for whoever wrote the compiler, and not for whoever wrote the source.
+        "echo 'memory allocation of 67108880 bytes failed' >&2; kill -ABRT $$",
+        "kill -KILL $$",
+    ] {
+        assert_eq!(
+            stand_in.does(ends).compile(SOURCE).await,
+            refused(OUTGREW),
+            "{ends}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -203,7 +213,6 @@ async fn a_run_that_is_not_done_in_its_time_is_ended_and_its_source_is_as_one_re
     assert_eq!(began.elapsed().as_secs(), PDF_COMPILE_TIMEOUT.as_secs());
 
     // The asking where the marks landed is a run of its own. While a thread works the paused clock stands still, so this one
-    // The asking where the marks landed is a run of its own. While a thread works the paused clock stands still, so this one
     // holds it until the asking has begun: the compile before it is done in its time.
     let begun = tokio::task::spawn_blocking(|| {
         while !compiles().iter().any(|of| of.join("asking").exists()) {
@@ -245,19 +254,10 @@ async fn a_compile_that_ends_badly_ends_itself_alone() {
         typst.compile("printf '%%PDF-BEHIND'\n"),
     );
     assert_eq!(behind, Ok(Ok(b"%PDF-BEHIND".to_vec())));
-    assert_eq!(
-        crashed,
-        refused("typst exited with status -11 and said nothing")
-    );
+    assert_eq!(crashed, refused(OUTGREW));
     assert_eq!(endless, refused(ENDED));
-    let Ok(Err(Refused(said))) = hungry else {
-        panic!("it answered {hungry:?}");
-    };
-    assert_ne!(said, ENDED);
-    assert_eq!(
-        failure(loud),
-        "`typst compile` printed more than 268435456 bytes"
-    );
+    assert_eq!(hungry, refused(OUTGREW));
+    assert_eq!(loud, refused(OUTGREW));
     assert_eq!(std::process::id(), itself);
 }
 

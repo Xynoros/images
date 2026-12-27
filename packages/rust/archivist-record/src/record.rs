@@ -8,10 +8,10 @@ use crate::index::UriIndex;
 use crate::log::{Appended, Events, Log, NotAppended};
 use crate::names::Ways;
 use crate::projections::Projections;
-use crate::view::{self, Changing, Views};
+use crate::view::{self, Changing, Contents, Views};
 use crate::{Object, RecordError};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -77,10 +77,12 @@ fn subject(event: &Object) -> Option<&Value> {
     }
 }
 
-/// The places of the files of the resource `id`, whose view is `view`.
-fn places_of(id: &ResourceId, view: &Object) -> impl Iterator<Item = (String, ResourceId)> {
-    let places = view::places(view).into_iter();
-    places.map(|place| (place, id.clone()))
+/// Each of `places`, as held by the resource `id`.
+fn held_by(
+    id: &ResourceId,
+    places: BTreeSet<String>,
+) -> impl Iterator<Item = (String, ResourceId)> {
+    places.into_iter().map(|place| (place, id.clone()))
 }
 
 impl Record {
@@ -113,21 +115,24 @@ impl Record {
         // As it is before the append: afterwards the log says more. Where it cannot
         // be read the events are recorded all the same.
         let before = match stream {
-            StreamName::Resource(id) => self.view(id),
+            StreamName::Resource(id) => self.to_change(id, &events).map(Some),
             _ => Ok(None),
         };
         let appended = self.log.append(stream, events)?;
         match stream {
             StreamName::Resource(id) => {
-                let mut view = before?.unwrap_or_else(|| view::empty(id));
-                let before = view::places(&view);
-                let held = view.contains_key("lastSequence");
-                view::apply(&mut view, &appended.events);
+                let mut changing = before?.expect("a resource's view was read");
+                let before = changing.places();
+                let held = changing.has_events();
+                for event in &appended.events {
+                    changing.apply(event);
+                }
+                let after = changing.places();
+                let view = changing.changed();
                 self.views.save(id, &view)?;
                 if let Some(catalog) = &mut self.catalog {
                     catalog.put(id, &view, held);
                 }
-                let after = view::places(&view);
                 self.index
                     .follow(id, &before, &after, &mut Ways::default())?;
             }
@@ -253,9 +258,36 @@ impl Record {
             None => {
                 let id = ResourceId::new(resource_id).map_err(NoStream::from)?;
                 let mut events = self.resource_events(&id)?;
-                Record::built(&self.log, &id, &mut events)
+                let built = Record::built(&self.log, &id, &mut events)?;
+                Ok(built.map(Changing::changed))
             }
         }
+    }
+
+    /// The view of the resource `id`, begun where it has none, to apply `events`
+    /// to. Where they change its files the stream is read for the contents it had
+    /// before: the view does not tell of their texts.
+    fn to_change(&self, id: &ResourceId, events: &[Object]) -> Result<Changing, RecordError> {
+        // Before the view, which is not held while the stream is read.
+        let contents = match events.iter().any(view::changes_files) {
+            true => Some(self.contents(id)?),
+            false => None,
+        };
+        let Some(view) = self.views.get(id)? else {
+            let built = Record::built(&self.log, id, &mut self.resource_events(id)?)?;
+            return Ok(built.unwrap_or_else(|| Changing::begun(id)));
+        };
+        Ok(match contents {
+            Some(contents) => Changing::with(view, contents),
+            None => Changing::of(view),
+        })
+    }
+
+    /// The contents the display of the resource `id` has had.
+    fn contents(&self, id: &ResourceId) -> Result<Contents, RecordError> {
+        let events = self.resource_events(id)?;
+        let files = events.filter(|event| event.as_ref().map_or(true, view::changes_files));
+        Ok(Contents::of(files.collect::<Result<_, _>>()?))
     }
 
     /// The view that `events`, those of the resource's stream from its first, add
@@ -266,20 +298,18 @@ impl Record {
         log: &Log,
         id: &ResourceId,
         events: &mut Events,
-    ) -> Result<Option<Object>, RecordError> {
-        let mut view = Changing::of(view::empty(id));
-        let mut any = false;
+    ) -> Result<Option<Changing>, RecordError> {
+        let mut view = Changing::begun(id);
         for event in events.by_ref() {
             let event = event?;
             if !view.is_in_order(&event) {
                 *events = log.events(&StreamName::Resource(id.clone()))?;
                 let all = events.collect::<Result<Vec<_>, _>>()?;
-                return Ok(view::build(id, &all));
+                return Ok(Changing::built(id, &all));
             }
             view.apply(&event);
-            any = true;
         }
-        Ok(any.then(|| view.changed()))
+        Ok(view.has_events().then_some(view))
     }
 
     /// Every resource that has a view, as a list tells of it. The views are read
@@ -323,11 +353,13 @@ impl Record {
         held: &mut BTreeMap<String, ResourceId>,
         gathering: &mut Gathering,
     ) -> Result<Option<PathBuf>, RecordError> {
-        let Some(view) = Record::built(log, id, events)? else {
+        let Some(built) = Record::built(log, id, events)? else {
             return Ok(None);
         };
+        let places = built.places();
+        let view = built.changed();
         let path = views.save_if_changed(id, &view, found)?;
-        held.extend(places_of(id, &view));
+        held.extend(held_by(id, places));
         gathering.add(id, &view);
         Ok(Some(path))
     }
@@ -408,7 +440,7 @@ impl Record {
                     if let StreamName::Resource(id) = stream {
                         match views.get(id)? {
                             Some(view) => {
-                                held_by_failed.extend(places_of(id, &view));
+                                held_by_failed.extend(held_by(id, view::places(&view)));
                                 gathering.add(id, &view);
                             }
                             None => all_gathered = false,
@@ -469,7 +501,6 @@ mod tests {
     use crate::agents::a_text_made_by;
     use crate::ahead::{LARGEST_AHEAD, READ_AT_ONCE};
     use crate::traced::Seen;
-    use std::collections::BTreeSet;
     use xynolog::channels::{
         ConversationRunStarted, ConversationToolsCalled, JobAssigned, JobCancelled, JobCompleted,
         JobFailed, JobStarted, MarkAdded, MarkArchived, MarkBodyUpdated, MarkConversationNamed,

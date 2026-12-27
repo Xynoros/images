@@ -2,8 +2,12 @@
 //! how long a queue keeps it, and how a client is given it.
 
 use crate::clock::age_of;
+use serde::Deserialize;
+use serde::de::value::MapDeserializer;
 use std::time::Duration;
-use xynolog::types::{Job, JobMetadata, JobParams, JobPosition, JobType};
+use xynolog::types::{
+    AnchoredTextJobParams, Job, JobMetadata, JobParams, JobPosition, JobType, JobYield,
+};
 
 pub fn metadata_of(job: &Job) -> &JobMetadata {
     match job {
@@ -33,6 +37,31 @@ pub fn params_of(job: &Job) -> &JobParams {
         Job::JobFailed(j) => &j.params,
         Job::JobCancelled(j) => &j.params,
     }
+}
+
+/// What a `yield` job yields; nothing of any other.
+pub fn yields_of(params: &JobParams) -> Option<JobYield> {
+    let yields = params.rest.get("yields")?;
+    JobYield::deserialize(yields).ok()
+}
+
+/// The text the job was asked to make, of the resource it is about; nothing
+/// for a job that is asked for anything else.
+pub fn text_asked_for(params: &JobParams) -> Option<AnchoredTextJobParams> {
+    stated(params)
+        .ok()
+        .filter(|_| yields_of(params) == Some(JobYield::AnchoredText))
+}
+
+/// The parameters a job was created with, as `T` reads them: what the
+/// caller sent, without whatever `T` does not name.
+pub fn stated<'a, T: Deserialize<'a>>(params: &'a JobParams) -> Result<T, serde_json::Error> {
+    T::deserialize(MapDeserializer::new(
+        params
+            .rest
+            .iter()
+            .map(|(name, value)| (name.as_str(), value)),
+    ))
 }
 
 /// When the job ended, as its record says; nothing for one that has not.

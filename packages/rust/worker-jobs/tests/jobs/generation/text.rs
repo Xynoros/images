@@ -6,12 +6,12 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::time::sleep;
 use xynolog::service_texts::worker_messages_errors_unsupported_output;
-use xynolog::timing::INFERENCE_HEARTBEAT;
+use xynolog::timing::{INFERENCE_HEARTBEAT, MAX_GENERATED_BYTES_COUNT};
 use xynolog::types::FailureClass;
 use xynolog_logging::testing::{logged_by, logging};
 
 use super::made::{
-    DoesYieldJobs, NEW, budget, cited, complete, context, creating, generating, job, over_budget,
+    DoesYieldJobs, NEW, cited, complete, context, creating, generating, job, over_budget,
 };
 use super::writer::Writer;
 use xynolog_worker_jobs::testing::{
@@ -348,7 +348,7 @@ fn a_location_whose_extension_is_not_the_format_s_is_said_and_one_that_is_in_any
 async fn a_text_over_the_budget_is_refused_by_its_weight_in_bytes_once_it_is_made() {
     let rig = Rig::for_a_job();
     // One byte of UTF-8 over the budget, in half as many characters.
-    let heavy = "é".repeat(budget() / 2) + "e";
+    let heavy = "é".repeat(MAX_GENERATED_BYTES_COUNT / 2) + "e";
 
     let made = rig
         .written(job(json!({})), &Writer::writing(&[&heavy]))

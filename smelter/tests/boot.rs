@@ -5,12 +5,14 @@
 //! an issuer, a gateway and an index stood in for
 //! (`xynolog_service::testing::stand_in`), and its being told to stop at each
 //! point of it: it signs in, asks the knowledge base which it is on a stream
-//! of its own, and closes that stream before it reaches its index.
+//! of its own, and closes that stream before it reaches its index. Last, that
+//! it ends where its health port is taken.
 //!
 //! How a document that is not the schema's is refused is `xynolog-core`'s
 //! `config::read`, held by its own tests.
 
 use serde_json::{Value, json};
+use std::net::{Ipv4Addr, TcpListener};
 use std::path::PathBuf;
 use std::process::Output;
 use std::time::Duration;
@@ -19,7 +21,7 @@ use xynolog::service_texts::{
     service_environment_boot_refusals_refusals_invalid,
     service_environment_boot_refusals_refusals_no_service_account,
     service_environment_boot_refusals_refusals_unnamed,
-    service_environment_boot_refusals_refusals_unset,
+    service_environment_boot_refusals_refusals_unset, worker_messages_boot_cannot_listen,
 };
 use xynolog::types::{Fault, FrameRefusalReason};
 use xynolog_service::knowledge_base::confirming_channels;
@@ -55,7 +57,6 @@ fn document() -> Value {
         "embedding": {"type": "ollama", "model": "nomic-embed-text", "baseUrl": "http://127.0.0.1:1"},
         "vectors": {"type": "qdrant", "host": "127.0.0.1", "port": 1, "tokenEnv": "QDRANT_TOKEN"},
         "chunking": {"chunkSize": 512, "overlap": 64},
-        "pdfsAtOnce": 1,
         "cursorsPath": "/tmp/xynolog/smelter-cursors.json",
         "port": 24101,
         "logLevel": "warn",
@@ -82,23 +83,17 @@ fn written(name: &str, document: &Value) -> PathBuf {
 }
 
 /// A Smelter to be started with `arguments`, and nothing in its environment
-/// but `environment` and the machine's `PATH`.
+/// but `environment`.
 fn smelter(arguments: &[&str], environment: &[(&str, &str)]) -> Command {
-    let mut smelter = service(
+    service(
         env!("CARGO_BIN_EXE_xynolog-smelter"),
         arguments,
         environment,
-    );
-    // Where the programs it runs are found: what it starts is the `tesseract` its machine has.
-    smelter.env(
-        "PATH",
-        std::env::var("PATH").expect("the tests run with a PATH"),
-    );
-    smelter
+    )
 }
 
 /// What a Smelter started with `arguments` and nothing in its environment
-/// but `environment` and the machine's `PATH` said, refusing to start.
+/// but `environment` said, refusing to start.
 async fn refused(arguments: &[&str], environment: &[(&str, &str)]) -> String {
     process::refused(smelter(arguments, environment)).await
 }
@@ -250,7 +245,7 @@ async fn stood_in(knowledge_base: KnowledgeBase) -> StoodIn {
 /// The stream the Smelter asks its knowledge base on, opened: the channels
 /// `confirming_channels` names, which
 /// `packages/rust/service/tests/knowledge_base.rs` holds to be the answer's
-/// replies and not `smelt:rebuild-anchors`, which it cannot answer yet.
+/// replies alone.
 fn asked_on() -> String {
     format!("opened {}", confirming_channels().join(" "))
 }
@@ -309,25 +304,6 @@ async fn how_many_threads_it_runs_is_no_variable_s_to_say() {
         .expect("it is started");
 
     while_it_runs(&mut running, GETS_THERE_WITHIN, issuer.once_dialled()).await;
-}
-
-/// It is started with its secret, and it runs programs that open what somebody
-/// else made, as its own user.
-#[tokio::test]
-async fn it_is_hidden_from_its_own_user() {
-    let issuer = Silent::new();
-    let port = issuer.port();
-    let realm = format!("http://127.0.0.1:{port}/realms/xynolog");
-    let running = started_on("hidden", &with("identity", json!({"issuer": realm})))
-        .spawn()
-        .expect("it is started");
-
-    let _unanswered = issuer.once_dialled().await;
-    let pid = running.id().expect("it is running");
-    let refused = std::fs::read(format!("/proc/{pid}/environ")).expect_err("it is hidden");
-    assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
-    tell_to_stop(pid).await;
-    exited(running.wait_with_output()).await;
 }
 
 #[tokio::test]
@@ -422,4 +398,37 @@ async fn told_to_stop_while_its_index_connects_it_exits_0() {
 
     assert_eq!(ended.status.code(), Some(0));
     assert_eq!(String::from_utf8(ended.stderr).expect("UTF-8"), "");
+}
+
+/// A vector index made as the Smelter of `document` makes one, so that it goes
+/// on to follow the record.
+const STAMPED: Store = Store {
+    named: "vector index",
+    status: 200,
+    media: "application/json",
+    body: r#"{"result": {"status": "completed", "count": 0, "config": {"metadata": {"stamp": {
+        "embedding": {"type": "ollama", "model": "nomic-embed-text"},
+        "chunking": {"chunkSize": 512, "overlap": 64}
+    }}}}}"#,
+};
+
+#[tokio::test]
+async fn a_health_port_that_cannot_be_taken_ends_it() {
+    let stood_in = StoodIn::new("smelter", KnowledgeBase::as_domain(NAMED), STAMPED).await;
+    let held = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).expect("a port is taken");
+    let port = held.local_addr().expect("the port taken").port();
+    let why = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).expect_err("it is held");
+    let mut document = at(&stood_in);
+    document["port"] = json!(port);
+
+    let ended = stood_in.ended(started_on("no-port", &document)).await;
+
+    assert_eq!(ended.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(ended.stderr).expect("UTF-8"),
+        said(&worker_messages_boot_cannot_listen(
+            &port.to_string(),
+            &why.to_string()
+        ))
+    );
 }

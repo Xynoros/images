@@ -107,11 +107,10 @@ pub async fn hold_to<S: VectorStore>(
     stamp: &SmelterHealthIndexStamp,
     cursors: &Cursors,
 ) -> Result<bool, NotHeld> {
-    // The stamp speaks for the index as a whole, and says only what made its vectors. The stores a
-    // knowledge base is kept in are managed apart from each other: its record, each collection of this
-    // index, the anchored-text store. One that is restored from a copy or cleared while the others are
-    // not is out of step with them, and no stamp says so. Whether the index holds what the record holds
-    // now is the reconcile's to find.
+    // The stamp speaks for the index as a whole, and says only what made its vectors. The record and
+    // each collection of this index are managed apart from each other: one that is restored from a copy
+    // or cleared while the others are not is out of step with them, and no stamp says so. Whether the
+    // index holds what the record holds now is the reconcile's to find.
     let stamp = written(stamp);
     let stated = index.index_stamp().await?;
     if stated.as_ref() == Some(&stamp) {

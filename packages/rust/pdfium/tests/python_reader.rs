@@ -1,5 +1,5 @@
-//! The Rust reader reads every document of Protocol's extraction table as the
-//! Python reader read it, number for number: tests/python-reader.json is what
+//! The Rust reader reads every document the Python reader read of Protocol's
+//! extraction table as it read it, number for number: tests/python-reader.json is what
 //! the Python reader read (see its `$comment`), and every float is compared as
 //! its bits.
 //!
@@ -12,20 +12,23 @@
 //! for tests, as `rust-reader.json`.
 //!
 //! A document is found by its SHA-256 among the fixtures and the bytes of the
-//! table's cases that are text; and every one of those is in the record, so a
-//! document added to the table is not passed over.
+//! table's cases that are text; and every one of those is in the record or
+//! among `SINCE`, so a document added to the table is not passed over.
 
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::Semaphore;
 use xynolog_pdf_text::anchoring::anchor_runs;
+use xynolog_pdf_text::pdf_file::PdfFile;
 use xynolog_pdf_text::pdf_reader::{PdfDocument, PdfReader, Run, Unopened, Unread};
+use xynolog_pdf_text::program::DocumentTime;
 use xynolog_pdfium_reader::{PdfiumDocument, PdfiumReader};
 use xynolog_protocol_data::{
-    SmelterExtractionCasesBytes, SmelterExtractionCasesCasesItem, smelter_extraction_cases,
+    WorkerExtractionCasesBytes, WorkerExtractionCasesCasesItem, worker_extraction_cases,
 };
 
 fn hex(bytes: &[u8]) -> String {
@@ -43,6 +46,11 @@ fn bits(value: f64) -> Value {
 
 const UNREADABLE: &str = "PdfUnreadable";
 
+/// The fixtures the table has gained since the Python reader went, which no
+/// record can have. tests/extraction_cases.rs holds the reader to the case of
+/// each.
+const SINCE: [&str; 1] = ["long-text.pdf"];
+
 fn failed(name: &str) -> Value {
     json!({ "error": name })
 }
@@ -55,12 +63,12 @@ fn unreadable(name: &str, why: Unread) {
     }
 }
 
-/// Every document the table reads with PDFium, by its SHA-256: each fixture,
-/// and the bytes of each case that gives them as text.
+/// Every document the table reads with PDFium, by its SHA-256: each fixture
+/// but those of `SINCE`, and the bytes of each case that gives them as text.
 fn documents() -> BTreeMap<String, Vec<u8>> {
     let protocol = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../protocol");
     let table =
-        smelter_extraction_cases(&protocol).expect("the extraction table is read as its type");
+        worker_extraction_cases(&protocol).expect("the extraction table is read as its type");
     let fixtures = protocol.join(&table.fixtures);
     let mut documents = BTreeMap::new();
     for entry in std::fs::read_dir(&fixtures)
@@ -72,9 +80,13 @@ fn documents() -> BTreeMap<String, Vec<u8>> {
             documents.insert(sha256(&content), content);
         }
     }
+    for name in SINCE {
+        let content = std::fs::read(fixtures.join(name)).expect("the table has the fixture");
+        documents.remove(&sha256(&content));
+    }
     for case in &table.cases {
-        if let SmelterExtractionCasesCasesItem::BytesDeclined(case) = case
-            && let SmelterExtractionCasesBytes::Utf8(made) = &case.bytes
+        if let WorkerExtractionCasesCasesItem::BytesDeclined(case) = case
+            && let WorkerExtractionCasesBytes::Utf8(made) = &case.bytes
         {
             let content = made.utf8.as_bytes().to_vec();
             documents.insert(sha256(&content), content);
@@ -99,7 +111,9 @@ async fn dump(reader: &PdfiumReader, name: &str, content: &[u8]) -> Value {
     let mut entry = Map::new();
     entry.insert("name".to_owned(), json!(name));
     entry.insert("sha256".to_owned(), json!(sha256(content)));
-    let document: PdfiumDocument = match reader.open(content.to_vec()).await {
+    let time = Arc::new(DocumentTime::of(Duration::from_secs(600)));
+    let pdf = PdfFile::of(content).await.expect("the document is written");
+    let document: PdfiumDocument = match reader.open(&pdf, time).await {
         Ok(document) => document,
         Err(Unopened::Encrypted(_)) => {
             entry.insert("open".to_owned(), failed("PdfEncrypted"));
@@ -228,9 +242,7 @@ async fn every_document_is_read_as_the_python_reader_read_it() {
     let reader = PdfiumReader::running(
         PathBuf::from(env!("CARGO_BIN_EXE_xynolog-pdfium")),
         Arc::new(Semaphore::new(1)),
-    )
-    .await
-    .expect("the PDFium reader is made");
+    );
     let (mut dumped, mut differing) = (Vec::new(), Vec::new());
     for entry in recorded {
         let name = entry["name"].as_str().expect("a document has a name");

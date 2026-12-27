@@ -10,14 +10,14 @@ the gateway's [bus](https://github.com/xynolog/protocol/blob/main/contract/EVENT
 | Image | `ghcr.io/xynolog/xynolog-dispatcher` |
 | Port | 24105 (`/health`, and nothing else: everything it answers is on the bus) |
 | Command | `/usr/local/bin/xynolog-dispatcher --config /etc/xynolog/dispatcher.json` |
-| Code | Rust: [src](src) in this directory, and its crates [dispatcher-handlers](../packages/rust/dispatcher-handlers/README.md) and [dispatcher-jetstream](../packages/rust/dispatcher-jetstream/README.md) |
-| Specification | [protocol/contract/JOBS.md](https://github.com/xynolog/protocol/blob/main/contract/JOBS.md) |
-| Judged by | [protocol/conformance/ocaml/dispatcher](https://github.com/xynolog/protocol/blob/main/conformance/ocaml/dispatcher/README.md) |
+| Code | Rust: [src](src) in this directory, and its crates [dispatcher-handlers](../packages/rust/dispatcher-handlers/README.md), [dispatcher-jetstream](../packages/rust/dispatcher-jetstream/README.md) and [steward](../packages/rust/steward/README.md) |
+| Specification | [protocol/contract/JOBS.md](https://github.com/xynolog/protocol/blob/main/contract/JOBS.md), and [STEWARD.md](https://github.com/xynolog/protocol/blob/main/contract/STEWARD.md) of the Steward |
+| Judged by | [protocol/conformance/ocaml/dispatcher](https://github.com/xynolog/protocol/blob/main/conformance/ocaml/dispatcher/README.md) and [steward](https://github.com/xynolog/protocol/blob/main/conformance/ocaml/steward/README.md) |
 | Published | to no package index: the image only |
 
 ## What it does
 
-It answers the `job:*` lifecycle commands — create, claim, progress, checkpoint, complete,
+It answers the `job:*` lifecycle commands — create, ask, claim, progress, checkpoint, complete,
 fail, cancel, status — and lists the jobs the queue has, a page at a time: every open one, and
 each that ended within the retention window (`timing.retentionMs`). It dispatches and records; it
 does not perform (that is the worker).
@@ -29,6 +29,11 @@ they are, and asks for none again. An announcement the gateway does not take is 
 job as it stands by then, when the queue next extends its leases (`timing.ackWaitMs / 4`): the lease
 on a job that has ended is kept until its end is announced, so a dispatcher that starts in the
 place of one that stopped announces it.
+
+**It hands out what people asked for first, oldest first,** and then what a rule asked for, newest
+first. A `mark` job waits in the queue while a job that makes its resource's text is open, and
+nobody asks again: it is handed out once that job is over
+([JOBS.md](https://github.com/xynolog/protocol/blob/main/contract/JOBS.md)).
 
 **A control plane, not a conduit.** The dispatcher answers *what work is available* and *what a
 worker has been assigned*. Content bytes and the resulting annotations never flow through it. A
@@ -43,19 +48,29 @@ credential, no knowledge-base mount.
 
 ### What it is made of
 
-Three crates of the repository's Rust workspace, split so the broker stays behind an interface:
+Four crates of the repository's Rust workspace. The first three are split so the broker stays behind an interface, and the fourth is the [Steward](#the-steward-runs-beside-it):
 
 | Crate | Path | What |
 | --- | --- | --- |
-| `xynolog-dispatcher-handlers` | [`packages/rust/dispatcher-handlers`](../packages/rust/dispatcher-handlers/README.md) | The `JobQueue` trait and the ten handlers, generic over the queue, and what each change makes of a job's record, whatever queue holds it, and whether everyone is told. It sends the announcements, the notices and the replies, and reads the vocabulary, over whatever transport it is given. No NATS in its dependencies: `scripts/check-broker-boundary.mjs` checks it. |
+| `xynolog-dispatcher-handlers` | [`packages/rust/dispatcher-handlers`](../packages/rust/dispatcher-handlers/README.md) | The `JobQueue` trait and the eleven handlers, generic over the queue, and what each change makes of a job's record, whatever queue holds it, and whether everyone is told. It sends the announcements, the notices and the replies, and reads the vocabulary, over whatever transport it is given. No NATS in its dependencies: `scripts/check-broker-boundary.mjs` checks it. |
 | `xynolog-dispatcher-jetstream` | [`packages/rust/dispatcher-jetstream`](../packages/rust/dispatcher-jetstream/README.md) | The queue on JetStream: the one implementation of the trait, and the only code here that names the broker (`lint:broker-boundary`). It has the queue's clocks: the leases, the sweep, retention, and what is yet to be announced. |
+| `xynolog-steward` | [`packages/rust/steward`](../packages/rust/steward/README.md) | The Steward. It links neither of the two above, nor a broker's client (`scripts/check-dependency-boundaries.sh`). |
 | `xynolog-dispatcher` | [`src/`](src) | The binary: reads its document, signs in, opens the queue, and has the handlers' crate answer the bus through the SDK's bus client (`xynolog`) over its HTTP transport (`xynolog-http-transport`), with `xynolog-observability`'s telemetry and `xynolog-logging`'s log lines, and answers `GET /health` through `xynolog-service`'s health endpoint. |
+
+## The Steward runs beside it
+
+The dispatcher answers what it is asked, and starts no job of its own accord. What a knowledge base
+must have, and has not, is the Steward's to notice: it goes by Protocol's rules, such as that every
+resource has its text, and asks for the job that makes it so. It runs in this process, on a stream
+of its own, with the same service account. Neither calls the other: the Steward asks over the bus,
+with `job:ask`, and hears of its jobs there, as anyone does. What ends one of them ends the process,
+and the supervisor starts both again.
 
 ## What it talks to
 
 Three things, and nothing else:
 
-- **The gateway's bus**, in and out. SSE (server-sent events) in for the ten `job:*` command
+- **The gateway's bus**, in and out. SSE (server-sent events) in for the eleven `job:*` command
   channels and the four that answer the two reads below; `POST /bus/emit` out for every reply, for the
   `job:assign` that follows a claim (the Stower records it as `job:assigned` on the
   resource's stream), for `job:announce`, for `job:queued`, the queue's own broadcast that wakes
@@ -65,7 +80,8 @@ Three things, and nothing else:
 - **The messaging broker (NATS JetStream), directly**, for the queue itself. Job state lives
   in JetStream, in the layout [protocol/specs/src/jobs/storage.json](https://github.com/xynolog/protocol/blob/main/definitions/tables/jobs/storage.ml)
   states, so the dispatcher holds no state tree and mounts nothing.
-- **The Archivist, over the bus**, for the two validations `job:create` makes: the knowledge
+- **The Archivist, over the bus**, for the resources the Steward looks at and the events of their
+  logs, and for the two validations `job:create` and `job:ask` make: the knowledge
   base's registered entity types (`browse:entity-types-requested`) and tag schemas
   (`browse:tag-schemas-requested`). It asks the service that owns those projections rather than
   mounting them. The one piece of knowledge-base vocabulary that travels the control plane is

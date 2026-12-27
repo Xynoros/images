@@ -142,3 +142,19 @@ async fn a_job_is_done_with_its_engine_s_model_at_the_temperature_and_the_length
     let each = ["", "maxTokens", "maxTokens temperature", "temperature"];
     assert_eq!(said_of, BTreeSet::from(each.map(str::to_owned)));
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_job_for_a_text_handed_to_a_model_s_engine_is_said_to_be_done_with_the_model_alone() {
+    // N6: it is not done. A model is asked nothing for a text, so there is no setting to state.
+    let rig = Rig::for_a_job();
+    let params = json!({ "yields": "anchored-text", "mediaType": "application/pdf" });
+    let (_claims, job) = rig.handed_over("yield", params, json!({})).await;
+    let model = Unasked {
+        provider: InferenceProvider::Ollama,
+        sends_temperature: true,
+    };
+    let [said] = &instrument(&model, &job)[..] else {
+        panic!("one thing")
+    };
+    assert_eq!((said.name.as_str(), &said.settings), (MODEL, &None));
+}

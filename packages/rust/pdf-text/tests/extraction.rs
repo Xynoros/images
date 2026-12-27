@@ -1,38 +1,42 @@
-//! A PDF's text by its class, or the name it is declined by: the Smelter's
-//! own rules, on a reader and an engine that read nothing.
+//! A PDF's text by its class, or the name it is declined by: this crate's own
+//! rules, on a reader and an engine that read nothing.
 //!
 //! A document is stated here as what a reader hands over of it (the words
 //! drawn on each page, one run for each word; its form's widgets; the images
 //! each page paints) and an image as what an engine reads of it. So what is
-//! held is what the Smelter makes of those: a document's class and method, its
+//! held is what is made of those: a document's class and method, its
 //! text, where each item is and which stretch of the text it selects, the
 //! pages nothing was read from, and what is never asked of a reader or an
 //! engine. What the real reader and the real engine make of a real file is
 //! held by their own tests.
 
-use std::future::Future;
+use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Waker};
+use std::time::Duration;
+use tokio::time::Instant;
 use xynolog::text_offsets::Offsets;
 use xynolog::types::{
     ExtractedText, ExtractionDeclined, ExtractionDeclinedReason, ExtractionMethod,
     ExtractionOutcome, OcrConfidence, PdfClass, PdfTextItem,
 };
 use xynolog_pdf_text::anchoring::anchor_runs;
-use xynolog_pdf_text::extraction::{ExtractionFailed, LARGEST_PDF_BYTES, PdfExtractor};
-use xynolog_pdf_text::ocr_engine::{
-    OcrEngine, OcrFailed, OcrLine, OcrParagraph, OcrRead, OcrWord, Rect,
+use xynolog_pdf_text::extraction::{
+    Extraction, ExtractionFailed, LARGEST_PDF_BYTES, LARGEST_TEXT_CHARACTERS, LARGEST_TEXT_WORDS,
+    PdfExtractor, ReadsPdfs, Unready,
 };
+use xynolog_pdf_text::ocr_engine::{OcrEngine, OcrLine, OcrParagraph, OcrRead, OcrWord, Rect};
+use xynolog_pdf_text::pdf_file::PdfFile;
 use xynolog_pdf_text::pdf_reader::{
-    FormField, Matrix, PdfEncrypted, PdfReader, PdfUnreadable, Pixels, ReaderFailed, Run, Unopened,
-    Unread,
+    FormField, Matrix, PdfEncrypted, PdfReader, PdfUnreadable, Pixels, Run, Unopened, Unread,
 };
+use xynolog_pdf_text::program::{DocumentTime, Installed, ProgramFailed};
 use xynolog_pdf_text::scripted::{
-    ScriptedDocument, ScriptedImage, ScriptedOcrEngine, ScriptedOpened, ScriptedPage,
-    ScriptedPdfReader,
+    ENGINE, LONGEST_RUN, READER, ScriptedDocument, ScriptedImage, ScriptedOcrEngine,
+    ScriptedOpened, ScriptedPage, ScriptedPdfReader, Waiter, installed, pdf_of,
 };
-use xynolog_protocol_data::smelter_extraction_cases;
+use xynolog_protocol_data::worker_extraction_cases;
 
 const CONTENT: &[u8] = b"%PDF the bytes of the document a test states";
 
@@ -320,6 +324,29 @@ fn sure(confidences: &[f64]) -> OcrRead {
 
 // ── Deriving, and reading what came of it ──────────────────────────────
 
+/// The document a reader was told `CONTENT` is.
+async fn content() -> PdfFile {
+    PdfFile::of(CONTENT).await.expect("the PDF is written")
+}
+
+/// What the document a reader was told `CONTENT` is comes to, for somebody
+/// who waits until it is read.
+async fn read<R: PdfReader, E: OcrEngine>(
+    extractor: &PdfExtractor<R, E>,
+) -> Result<ExtractionOutcome, ExtractionFailed> {
+    read_for(extractor, &Waiter::default()).await
+}
+
+async fn read_for<R: PdfReader, E: OcrEngine>(
+    extractor: &PdfExtractor<R, E>,
+    waiter: &Waiter,
+) -> Result<ExtractionOutcome, ExtractionFailed> {
+    match extractor.extract(content().await, waiter).await? {
+        Extraction::Read { outcome, .. } => Ok(outcome),
+        Extraction::LeftOff => panic!("somebody waited for the document"),
+    }
+}
+
 /// What came of deriving one document, with the reader and the engine it was
 /// derived with.
 struct Derived {
@@ -346,13 +373,12 @@ impl Derived {
 }
 
 fn reader_of(stated: Result<ScriptedDocument, Unopened>) -> ScriptedPdfReader {
-    ScriptedPdfReader::new("scripted-reader-1", [(CONTENT.to_vec(), stated)])
+    ScriptedPdfReader::new([(CONTENT.to_vec(), stated)])
 }
 
 /// An engine that reads, of the image of each mark, what is stated for it.
 fn engine_reading(reads: &[(u8, OcrRead)]) -> ScriptedOcrEngine {
     ScriptedOcrEngine::new(
-        "scripted-engine-1",
         reads
             .iter()
             .map(|(mark, read)| (pixels(*mark).rgb().to_vec(), read.clone())),
@@ -363,8 +389,7 @@ fn engine_reading(reads: &[(u8, OcrRead)]) -> ScriptedOcrEngine {
 /// reads `reads` of the images of those marks.
 async fn derive(stated: Result<ScriptedDocument, Unopened>, reads: &[(u8, OcrRead)]) -> Derived {
     let extractor = PdfExtractor::new(reader_of(stated), engine_reading(reads));
-    let outcome = extractor
-        .extract(CONTENT.to_vec())
+    let outcome = read(&extractor)
         .await
         .expect("the scripted engine does not fail");
     Derived { outcome, extractor }
@@ -615,11 +640,19 @@ struct Watching {
 }
 
 impl OcrEngine for Watching {
-    fn stamp(&self) -> &str {
-        "watching-1"
+    fn name(&self) -> &'static str {
+        "watching"
     }
 
-    async fn read(&self, _image: Pixels) -> Result<OcrRead, OcrFailed> {
+    async fn installed(&self) -> Result<Installed, ProgramFailed> {
+        Ok(installed(self.name()))
+    }
+
+    fn longest_run(&self) -> Duration {
+        LONGEST_RUN
+    }
+
+    async fn read(&self, _: Pixels, _: &DocumentTime) -> Result<OcrRead, ProgramFailed> {
         let decoded = self.reader.decoded().len();
         self.decoded.lock().expect("no test panicked").push(decoded);
         Ok(OcrRead::default())
@@ -634,8 +667,7 @@ async fn an_image_is_read_before_the_next_is_decoded_however_often_its_page_plac
         decoded: Mutex::default(),
     };
     let extractor = PdfExtractor::new(reader, engine);
-    let outcome = extractor.extract(CONTENT.to_vec()).await;
-    assert_eq!(outcome, Ok(no_text_layer()));
+    assert_eq!(read(&extractor).await, Ok(no_text_layer()));
     let decoded = extractor.engine().decoded.lock().expect("no test panicked");
     assert_eq!(*decoded, (1..=40).collect::<Vec<_>>());
 }
@@ -1181,15 +1213,27 @@ impl Unopening {
 impl PdfReader for Unopening {
     type Document = ScriptedOpened;
 
-    fn stamp(&self) -> &str {
-        "unopening-1"
+    fn name(&self) -> &'static str {
+        "unopening"
     }
 
-    async fn open(&self, content: Vec<u8>) -> Result<ScriptedOpened, Unopened> {
+    async fn installed(&self) -> Result<Installed, ProgramFailed> {
+        Ok(installed(self.name()))
+    }
+
+    fn longest_run(&self) -> Duration {
+        LONGEST_RUN
+    }
+
+    async fn open(
+        &self,
+        content: &PdfFile,
+        _: Arc<DocumentTime>,
+    ) -> Result<ScriptedOpened, Unopened> {
         self.lengths
             .lock()
             .expect("no test panicked while it held the lengths")
-            .push(content.len());
+            .push(content.length());
         Err(Unopened::Unreadable(PdfUnreadable(
             "this reader opens nothing".to_owned(),
         )))
@@ -1202,26 +1246,47 @@ async fn a_document_at_the_bound_is_handed_to_the_reader_and_one_a_byte_over_is_
     // Neither document's bytes are read: the reader here takes a document's length and nothing
     // else.
     let extractor = PdfExtractor::new(Unopening::default(), engine_reading(&[]));
+    let of = async |length| {
+        let content = pdf_of(length).expect("a file is made");
+        extractor.extract(content, &Waiter::default()).await
+    };
+    let read = |reason, read_with| {
+        Ok(Extraction::Read {
+            outcome: declined(reason),
+            read_with,
+        })
+    };
     assert_eq!(
-        extractor.extract(vec![0; LARGEST_PDF_BYTES]).await,
-        Ok(declined(ExtractionDeclinedReason::Corrupt))
+        of(LARGEST_PDF_BYTES).await,
+        read(
+            ExtractionDeclinedReason::Corrupt,
+            vec![installed("unopening")]
+        )
     );
     assert_eq!(extractor.reader().lengths(), [LARGEST_PDF_BYTES]);
     assert_eq!(
-        extractor.extract(vec![0; LARGEST_PDF_BYTES + 1]).await,
-        Ok(declined(ExtractionDeclinedReason::TooLarge))
+        of(LARGEST_PDF_BYTES + 1).await,
+        read(ExtractionDeclinedReason::TooLarge, Vec::new())
     );
     assert_eq!(extractor.reader().lengths(), [LARGEST_PDF_BYTES]);
 }
 
 #[test]
-fn the_largest_pdf_that_is_opened_is_the_tables() {
+fn the_largest_pdf_that_is_opened_and_the_longest_text_are_the_tables() {
     let protocol = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../protocol");
     let table =
-        smelter_extraction_cases(&protocol).expect("the extraction table is read as its type");
+        worker_extraction_cases(&protocol).expect("the extraction table is read as its type");
     assert_eq!(
         usize::try_from(table.largest_pdf_bytes).ok(),
         Some(LARGEST_PDF_BYTES)
+    );
+    assert_eq!(
+        usize::try_from(table.largest_text_words).ok(),
+        Some(LARGEST_TEXT_WORDS)
+    );
+    assert_eq!(
+        usize::try_from(table.largest_text_characters).ok(),
+        Some(LARGEST_TEXT_CHARACTERS)
     );
 }
 
@@ -1270,28 +1335,23 @@ async fn a_document_that_opens_and_has_a_page_its_reader_cannot_read_is_declined
 
 // ── Letting go of a document ───────────────────────────────────────────
 
-/// An engine that fails whatever it is handed.
-struct Failing;
-
-impl OcrEngine for Failing {
-    fn stamp(&self) -> &str {
-        "failing-1"
-    }
-
-    async fn read(&self, _image: Pixels) -> Result<OcrRead, OcrFailed> {
-        Err(OcrFailed("the engine failed".to_owned()))
-    }
-}
-
 /// An engine that never answers.
 struct Unanswering;
 
 impl OcrEngine for Unanswering {
-    fn stamp(&self) -> &str {
-        "unanswering-1"
+    fn name(&self) -> &'static str {
+        "unanswering"
     }
 
-    async fn read(&self, _image: Pixels) -> Result<OcrRead, OcrFailed> {
+    async fn installed(&self) -> Result<Installed, ProgramFailed> {
+        Ok(installed(self.name()))
+    }
+
+    fn longest_run(&self) -> Duration {
+        LONGEST_RUN
+    }
+
+    async fn read(&self, _: Pixels, _: &DocumentTime) -> Result<OcrRead, ProgramFailed> {
         std::future::pending().await
     }
 }
@@ -1306,47 +1366,441 @@ async fn a_document_is_let_go_of_once_it_is_read_and_once_it_is_declined() {
 }
 
 #[tokio::test]
-async fn a_failure_of_the_engine_is_raised_as_it_is_and_the_document_is_let_go_of() {
-    let extractor = PdfExtractor::new(reader_of(Ok(scanned(vec![scan(1)]))), Failing);
-    assert_eq!(
-        extractor.extract(CONTENT.to_vec()).await,
-        Err(ExtractionFailed::Engine(OcrFailed(
-            "the engine failed".to_owned()
-        )))
-    );
-    assert_eq!(extractor.reader().closed(), [scanned(vec![scan(1)])]);
-}
-
-#[tokio::test]
-async fn a_failure_of_the_reader_is_raised_as_it_is_and_declines_nothing() {
-    let failed = ReaderFailed("the reader was ended".to_owned());
-    let derived = PdfExtractor::new(
-        reader_of(Err(Unopened::Failed(failed.clone()))),
-        engine_reading(&[]),
-    );
-    assert_eq!(
-        derived.extract(CONTENT.to_vec()).await,
-        Err(ExtractionFailed::Reader(failed.clone()))
-    );
-    let page = unread(Unread::Failed(failed.clone()));
-    let opened = document(vec![page_of(&["a line of text"]), page]);
-    let extractor = PdfExtractor::new(reader_of(Ok(opened.clone())), engine_reading(&[]));
-    assert_eq!(
-        extractor.extract(CONTENT.to_vec()).await,
-        Err(ExtractionFailed::Reader(failed))
-    );
-    assert_eq!(extractor.reader().closed(), [opened]);
-}
-
-#[test]
-fn a_derivation_given_up_while_the_engine_reads_lets_the_document_go() {
-    // What takes the place of Python's `finally`, which runs when a task is cancelled: a future
-    // that is dropped before it is done drops the document it opened.
+async fn a_derivation_given_up_while_the_engine_reads_lets_the_document_go() {
     let extractor = PdfExtractor::new(reader_of(Ok(scanned(vec![scan(1)]))), Unanswering);
-    let mut derivation = Box::pin(extractor.extract(CONTENT.to_vec()));
+    let waiter = Waiter::default();
+    let mut derivation = Box::pin(extractor.extract(content().await, &waiter));
     let mut context = Context::from_waker(Waker::noop());
     assert!(derivation.as_mut().poll(&mut context).is_pending());
     assert!(extractor.reader().closed().is_empty());
     drop(derivation);
     assert_eq!(extractor.reader().closed(), [scanned(vec![scan(1)])]);
+}
+
+// ── A program that fails ───────────────────────────────────────────────
+
+fn ended() -> ProgramFailed {
+    ProgramFailed::Ended("ended by signal 9".to_owned())
+}
+
+fn unstarted() -> ProgramFailed {
+    ProgramFailed::Unstarted("no such file".to_owned())
+}
+
+fn early(program: &str) -> (String, String) {
+    (program.to_owned(), "ended by signal 9".to_owned())
+}
+
+fn ended_again(program: &'static str) -> ExtractionFailed {
+    ExtractionFailed::EndedAgain {
+        program,
+        why: "ended by signal 9".to_owned(),
+    }
+}
+
+/// A page with text, a scan, and a form.
+fn of_each() -> ScriptedDocument {
+    ScriptedDocument {
+        pages: vec![page_of(&["a line of text"]), painting(vec![scan(1)])],
+        fields: vec![field("city", "Paris")],
+    }
+}
+
+#[tokio::test]
+async fn a_reader_that_ends_early_is_asked_the_same_once_more_whatever_it_was_asked() {
+    let reads = [(1, read_of(&["read"]))];
+    let whole = derive(Ok(of_each()), &reads).await.outcome;
+    // It is asked for the document, two pages' words, the form, a page's images and an image. Each
+    // is what it ends at first, in turn.
+    for answered in 0..6 {
+        let extractor = PdfExtractor::new(reader_of(Ok(of_each())), engine_reading(&reads));
+        extractor.reader().fails_after(answered, ended());
+        let waiter = Waiter::default();
+        assert_eq!(
+            read_for(&extractor, &waiter).await.as_ref(),
+            Ok(&whole),
+            "after {answered} answers"
+        );
+        assert_eq!(
+            waiter.ended_early(),
+            [early(READER)],
+            "after {answered} answers"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_reader_that_ends_early_twice_at_one_thing_leaves_the_document_without_an_outcome() {
+    let reads = [(1, read_of(&["read"]))];
+    for answered in 0..6 {
+        let extractor = PdfExtractor::new(reader_of(Ok(of_each())), engine_reading(&reads));
+        extractor.reader().fails_after(answered, ended());
+        extractor.reader().fails_after(0, ended());
+        let waiter = Waiter::default();
+        assert_eq!(
+            read_for(&extractor, &waiter).await,
+            Err(ended_again(READER)),
+            "after {answered} answers"
+        );
+        assert_eq!(
+            waiter.ended_early(),
+            [early(READER)],
+            "after {answered} answers"
+        );
+        assert_eq!(extractor.reader().closed().len(), usize::from(answered > 0));
+    }
+}
+
+#[tokio::test]
+async fn a_program_that_cannot_be_started_is_not_asked_again() {
+    let failed = |program| {
+        Err(ExtractionFailed::Unstarted {
+            program,
+            why: "no such file".to_owned(),
+        })
+    };
+    let extractor = PdfExtractor::new(reader_of(Ok(of_each())), engine_reading(&[]));
+    extractor.reader().fails_after(0, unstarted());
+    let waiter = Waiter::default();
+    assert_eq!(read_for(&extractor, &waiter).await, failed(READER));
+    assert_eq!(extractor.reader().opened().len(), 1);
+
+    let extractor = PdfExtractor::new(reader_of(Ok(of_each())), engine_reading(&[]));
+    extractor.engine().fails(unstarted());
+    assert_eq!(read_for(&extractor, &waiter).await, failed(ENGINE));
+    assert_eq!(extractor.engine().asked().len(), 1);
+    assert!(waiter.ended_early().is_empty());
+}
+
+#[tokio::test]
+async fn an_engine_that_ends_early_is_handed_the_image_once_more() {
+    let extractor = PdfExtractor::new(
+        reader_of(Ok(scanned(vec![scan(1), scan(2)]))),
+        engine_reading(&[(1, read_of(&["one"])), (2, read_of(&["two"]))]),
+    );
+    extractor.engine().fails(ended());
+    let waiter = Waiter::default();
+    let Ok(ExtractionOutcome::ExtractedText(out)) = read_for(&extractor, &waiter).await else {
+        panic!("the scan is read");
+    };
+    assert_eq!(out.text, "one\ntwo");
+    assert_eq!(waiter.ended_early(), [early(ENGINE)]);
+    assert_eq!(
+        extractor.engine().asked(),
+        [pixels(1), pixels(1), pixels(2)]
+    );
+}
+
+#[tokio::test]
+async fn an_image_the_engine_ends_early_on_twice_is_one_nothing_was_read_from() {
+    let extractor = PdfExtractor::new(
+        reader_of(Ok(document(vec![
+            painting(vec![scan(1)]),
+            painting(vec![scan(2)]),
+        ]))),
+        engine_reading(&[(1, read_of(&["one"])), (2, read_of(&["two"]))]),
+    );
+    extractor.engine().fails(ended());
+    extractor.engine().fails(ended());
+    let waiter = Waiter::default();
+    let Ok(ExtractionOutcome::ExtractedText(out)) = read_for(&extractor, &waiter).await else {
+        panic!("the rest of the scan is read");
+    };
+    assert_eq!(out.text, "two");
+    assert_eq!(waiter.ended_early(), [early(ENGINE)]);
+    assert_eq!(waiter.pages_read(), [(1, 2), (2, 2)]);
+}
+
+#[tokio::test]
+async fn a_page_the_engine_ends_early_on_twice_is_named_unread_beside_the_documents_own_text() {
+    let extractor = PdfExtractor::new(
+        reader_of(Ok(document(vec![
+            page_of(&["a line of text"]),
+            painting(vec![scan(1)]),
+        ]))),
+        engine_reading(&[(1, read_of(&["one"]))]),
+    );
+    extractor.engine().fails(ended());
+    extractor.engine().fails(ended());
+    let Ok(ExtractionOutcome::ExtractedText(out)) = read(&extractor).await else {
+        panic!("the document has text of its own");
+    };
+    assert_eq!(out.unread_pages, Some(vec![2]));
+}
+
+#[tokio::test]
+async fn a_scan_nothing_is_read_from_for_an_engine_that_ended_early_is_not_declined() {
+    let extractor = PdfExtractor::new(
+        reader_of(Ok(scanned(vec![scan(1), scan(2)]))),
+        engine_reading(&[(1, read_of(&["one"]))]),
+    );
+    extractor.engine().fails(ended());
+    extractor.engine().fails(ended());
+    assert_eq!(read(&extractor).await, Err(ended_again(ENGINE)));
+}
+
+// ── Whom a document is read for ────────────────────────────────────────
+
+#[tokio::test]
+async fn each_page_is_told_of_once_it_is_read_one_with_text_before_those_an_engine_reads() {
+    let extractor = PdfExtractor::new(
+        reader_of(Ok(document(vec![
+            painting(vec![scan(1)]),
+            page_of(&["a line of text"]),
+            ScriptedPage::default(),
+        ]))),
+        engine_reading(&[]),
+    );
+    let waiter = Waiter::default();
+    read_for(&extractor, &waiter)
+        .await
+        .expect("the document is read");
+    assert_eq!(waiter.pages_read(), [(1, 3), (2, 3), (3, 3)]);
+}
+
+#[tokio::test]
+async fn a_document_nobody_waits_for_any_longer_is_left_off_at_the_next_page() {
+    let stated = document(vec![
+        page_of(&["the first page"]),
+        painting(vec![scan(1)]),
+        painting(vec![scan(2)]),
+    ]);
+    // The pages with text are read first, then the images of those without.
+    for (until, asked) in [(0, vec![]), (1, vec![]), (2, vec![pixels(1)])] {
+        let extractor = PdfExtractor::new(reader_of(Ok(stated.clone())), engine_reading(&[]));
+        let waiter = Waiter::until(until);
+        assert_eq!(
+            extractor.extract(content().await, &waiter).await,
+            Ok(Extraction::LeftOff),
+            "after {until} pages"
+        );
+        assert_eq!(extractor.engine().asked(), asked, "after {until} pages");
+        assert_eq!(extractor.reader().opened().len(), usize::from(until > 0));
+    }
+}
+
+#[tokio::test]
+async fn the_programs_a_document_was_read_with_are_said_beside_the_outcome() {
+    // The engine is one of them where it read an image, whatever it read of it.
+    for (stated, expected) in [
+        (
+            document(vec![page_of(&["a line of text"])]),
+            vec![installed(READER)],
+        ),
+        (
+            scanned(vec![scan(1)]),
+            vec![installed(READER), installed(ENGINE)],
+        ),
+    ] {
+        let extractor = PdfExtractor::new(reader_of(Ok(stated)), engine_reading(&[]));
+        let read = extractor.extract(content().await, &Waiter::default()).await;
+        let Ok(Extraction::Read { read_with, .. }) = read else {
+            panic!("the document is read: {read:?}");
+        };
+        assert_eq!(read_with, expected);
+    }
+}
+
+/// A reader that opens nothing, and is asked what it is.
+#[derive(Default)]
+struct Asked(Mutex<VecDeque<ProgramFailed>>);
+
+impl PdfReader for Asked {
+    type Document = ScriptedOpened;
+
+    fn name(&self) -> &'static str {
+        "asked"
+    }
+
+    async fn installed(&self) -> Result<Installed, ProgramFailed> {
+        let failed = self.0.lock().expect("no test panicked").pop_front();
+        failed.map_or_else(|| Ok(installed(self.name())), Err)
+    }
+
+    fn longest_run(&self) -> Duration {
+        LONGEST_RUN
+    }
+
+    async fn open(&self, _: &PdfFile, _: Arc<DocumentTime>) -> Result<ScriptedOpened, Unopened> {
+        Err(Unopened::Encrypted(PdfEncrypted("no password".to_owned())))
+    }
+}
+
+#[tokio::test]
+async fn a_program_that_ends_before_it_says_what_it_is_is_asked_once_more() {
+    let ended = |why: &str| ProgramFailed::Ended(why.to_owned());
+    let unstarted = ProgramFailed::Unstarted("no such file".to_owned());
+    let program = "asked";
+    for (failing, expected, ended_early) in [
+        (
+            vec![ended("once")],
+            Ok(Extraction::Read {
+                outcome: declined(ExtractionDeclinedReason::Encrypted),
+                read_with: vec![installed(program)],
+            }),
+            1,
+        ),
+        (
+            vec![ended("once"), ended("twice")],
+            Err(ExtractionFailed::EndedAgain {
+                program,
+                why: "twice".to_owned(),
+            }),
+            1,
+        ),
+        (
+            vec![unstarted.clone()],
+            Err(ExtractionFailed::Unstarted {
+                program,
+                why: "no such file".to_owned(),
+            }),
+            0,
+        ),
+    ] {
+        let reader = Asked(Mutex::new(failing.into()));
+        let extractor = PdfExtractor::new(reader, engine_reading(&[]));
+        let waiter = Waiter::default();
+        let read = extractor.extract(content().await, &waiter);
+        assert_eq!(read.await, expected);
+        assert_eq!(waiter.ended_early().len(), ended_early);
+    }
+    // Whoever asks for the programs alone asks each once.
+    let reader = Asked(Mutex::new([ended("once")].into()));
+    let extractor = PdfExtractor::new(reader, engine_reading(&[]));
+    let why = ended("once");
+    assert_eq!(extractor.programs().await, Err(Unready { program, why }));
+    let both = vec![installed(program), installed(ENGINE)];
+    assert_eq!(extractor.programs().await, Ok(both));
+}
+
+// ── How much is held, how much is read, and for how long ───────────────
+
+#[tokio::test(start_paused = true)]
+async fn one_image_is_held_at_a_time_whichever_document_it_is_of() {
+    // W7. The second is not so much as decoded until the first has been read.
+    let page = painting(vec![scan(1)]);
+    let engine = engine_reading(&[(1, read_of(&["one"]))]).taking(Duration::from_secs(10));
+    let extractor = PdfExtractor::new(reader_of(Ok(document(vec![page]))), engine);
+    let reads = async { tokio::join!(read(&extractor), read(&extractor)) };
+    tokio::pin!(reads);
+    for (images, later) in [(1, 5), (2, 10)] {
+        tokio::select! {
+            _ = &mut reads => panic!("both documents were read at once"),
+            () = tokio::time::sleep(Duration::from_secs(later)) => {}
+        }
+        assert_eq!(extractor.reader().decoded().len(), images);
+        assert_eq!(extractor.engine().asked().len(), images);
+    }
+    let (first, second) = reads.await;
+    assert!(first.is_ok() && second.is_ok());
+}
+
+/// A page of `words` words.
+fn of_words(words: usize) -> ScriptedPage {
+    drawing((0..words).map(|_| last_word("a", 72.0, 700.0)).collect())
+}
+
+#[tokio::test]
+async fn a_text_of_more_words_than_one_may_have_is_declined() {
+    let whole = vec![of_words(LARGEST_TEXT_WORDS)];
+    let outcome = derive(Ok(document(whole.clone())), &[]).await.outcome;
+    assert!(matches!(outcome, ExtractionOutcome::ExtractedText(_)));
+
+    let too_large = declined(ExtractionDeclinedReason::TooLarge);
+    let mut over = whole.clone();
+    over.push(of_words(1));
+    assert_eq!(derive(Ok(document(over)), &[]).await.outcome, too_large);
+
+    // A word an engine reads counts as one that is drawn does.
+    let mut over = whole;
+    over.push(painting(vec![scan(1)]));
+    let derived = derive(Ok(document(over)), &[(1, read_of(&["one"]))]).await;
+    assert_eq!(derived.outcome, too_large);
+}
+
+#[tokio::test]
+async fn a_text_of_more_characters_than_one_may_have_is_declined_however_few_its_words() {
+    // A character is a code point, and this one is three bytes.
+    let of = |characters| drawing(vec![last_word(&"字".repeat(characters), 72.0, 700.0)]);
+    // A line feed ends each line, and one more each page.
+    let first = LARGEST_TEXT_CHARACTERS - 1_000_000;
+    let whole = vec![of(first), of(1_000_000 - 4)];
+    let outcome = derive(Ok(document(whole)), &[]).await.outcome;
+    let ExtractionOutcome::ExtractedText(read) = outcome else {
+        panic!("a text of the most characters was declined");
+    };
+    assert_eq!(read.text.chars().count(), LARGEST_TEXT_CHARACTERS);
+    assert_eq!(read.items.len(), 2);
+
+    let too_large = declined(ExtractionDeclinedReason::TooLarge);
+    let over = vec![of(first), of(1_000_000 - 3)];
+    assert_eq!(derive(Ok(document(over)), &[]).await.outcome, too_large);
+
+    // A character an engine reads counts as one that is drawn does, and so do the line feeds around it: the one that ends the
+    // line, the two that end the pages, and the one that ends what was read.
+    for (drawn, fits) in [
+        (LARGEST_TEXT_CHARACTERS - 7, true),
+        (LARGEST_TEXT_CHARACTERS - 6, false),
+    ] {
+        let pages = vec![of(drawn), painting(vec![scan(1)])];
+        let derived = derive(Ok(document(pages)), &[(1, read_of(&["one"]))]).await;
+        match derived.outcome {
+            ExtractionOutcome::ExtractedText(read) => {
+                assert_eq!(read.text.chars().count(), LARGEST_TEXT_CHARACTERS);
+                assert!(fits, "a text a character too long was read");
+            }
+            outcome => assert!(!fits && outcome == too_large, "{drawn}: {outcome:?}"),
+        }
+    }
+}
+
+/// What comes of `pages` pages, each a scan of `megapixels` million pixels
+/// that the engine takes `takes` over.
+async fn read_taking(
+    pages: u64,
+    megapixels: u32,
+    takes: Duration,
+) -> Result<ExtractionOutcome, ExtractionFailed> {
+    let page = painting(vec![stating(1000, megapixels * 1000)]);
+    let stated = document((0..pages).map(|_| page.clone()).collect());
+    let engine = engine_reading(&[(1, read_of(&["one"]))]).taking(takes);
+    read(&PdfExtractor::new(reader_of(Ok(stated)), engine)).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_document_has_two_runs_time_and_more_for_each_page_and_each_million_pixels() {
+    let of = |pages: u32, megapixels: u32| {
+        LONGEST_RUN * 2 + Duration::from_secs(10) * pages + Duration::from_secs(3) * megapixels
+    };
+    for (pages, megapixels) in [(1, 1), (1, 40), (30, 8)] {
+        let time = of(pages, megapixels * pages);
+        // The engine takes the same over each page, and the last page ends as the time does.
+        let each = time / pages;
+        let within = read_taking(
+            u64::from(pages),
+            megapixels,
+            each - Duration::from_millis(1),
+        );
+        assert!(within.await.is_ok(), "{pages} pages of {megapixels}");
+        let began = Instant::now();
+        assert_eq!(
+            read_taking(u64::from(pages), megapixels, each + Duration::from_secs(1)).await,
+            Err(ExtractionFailed::Overdue {
+                pages: u64::from(pages)
+            }),
+            "{pages} pages of {megapixels}"
+        );
+        // A run is ended when the document's time is over, and not when the run is done.
+        assert!(began.elapsed() <= time + Duration::from_millis(50));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_documents_time_stands_still_while_nothing_is_run_for_it() {
+    let time = DocumentTime::of(Duration::from_secs(10));
+    let spend = |seconds| time.spent_on(tokio::time::sleep(Duration::from_secs(seconds)));
+    assert_eq!(spend(6).await, Ok(()));
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(spend(3).await, Ok(()));
+    assert_eq!(spend(2).await, Err(ProgramFailed::Overdue));
 }

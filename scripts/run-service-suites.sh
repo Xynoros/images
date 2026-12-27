@@ -14,8 +14,9 @@
 # the harness build-service-suites-harness.sh made. `make test-service-suites`
 # makes both first (test-service-suites.sh), and CI's jobs hand them over.
 #
-# A suite is named here as its service and its image are, and the harness
-# names each so too, but for the Worker's (harness_suite). With none named,
+# A suite is named here as its service and its image are, but for the
+# Steward's, whose image is the Dispatcher's (image_of). The harness names each
+# so too, but for the Worker's (harness_suite). With none named,
 # every suite SUITES lists runs, in that order. Each suite runs whether or
 # not one before it failed, and the run fails when any did, naming which.
 #
@@ -43,17 +44,26 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT"
 
 # The suites, in the order they run.
-SUITES=(smelter gateway dispatcher archivist weaver worker librarian)
+SUITES=(smelter gateway dispatcher steward archivist weaver worker librarian)
 # The Rust services the suites start beside the one each holds. Each binary is
 # static, so every test image carries all three.
 STARTED=(gateway archivist dispatcher)
+
+# image_of <suite>: the service whose image the suite holds. The Dispatcher's
+# runs the Steward too.
+image_of() {
+  case "$1" in
+    steward) echo dispatcher ;;
+    *) echo "$1" ;;
+  esac
+}
 
 # started <suite>: the services the suite starts beside the one it holds and
 # those of STARTED, which its test image alone carries.
 started() {
   case "$1" in
     librarian) printf '%s\n' weaver smelter ;;
-    gateway | dispatcher | archivist | smelter | weaver | worker) ;;
+    gateway | dispatcher | steward | archivist | smelter | weaver | worker) ;;
   esac
 }
 
@@ -81,7 +91,8 @@ for suite in "$@"; do
 done
 if [[ "$asked" == images ]]; then
   {
-    printf '%s\n' "${STARTED[@]}" "${suites[@]}"
+    printf '%s\n' "${STARTED[@]}"
+    for suite in "${suites[@]}"; do image_of "$suite"; done
     for suite in "${suites[@]}"; do started "$suite"; done
   } | awk '!seen[$0]++'
   exit
@@ -101,7 +112,7 @@ stores() {
     smelter) echo qdrant ;;
     weaver) echo neo4j ;;
     librarian) printf '%s\n' neo4j qdrant ;;
-    gateway | dispatcher | archivist | worker) ;;
+    gateway | dispatcher | steward | archivist | worker) ;;
   esac
 }
 
@@ -136,8 +147,9 @@ cat "$work/implementations.json"
 # the one its harness was built on.
 releases=()
 for suite in "${suites[@]}"; do
-  release="$(scripts/alpine-release.sh "$(scripts/local-image.sh "$suite")")"
-  echo "The $suite image is on Alpine $release"
+  image="$(image_of "$suite")"
+  release="$(scripts/alpine-release.sh "$(scripts/local-image.sh "$image")")"
+  echo "The $image image is on Alpine $release"
   [[ -f "$work/harness-$release/xynolog-conformance" ]] || {
     echo "No harness is built on Alpine $release: scripts/build-service-suites-harness.sh" >&2
     exit 1
@@ -178,7 +190,7 @@ test_stage() {
 for index in "${!suites[@]}"; do
   suite="${suites[$index]}"
   docker build --target "$(test_stage "$suite")" \
-    --build-arg "SERVICE_IMAGE=$(scripts/local-image.sh "$suite")" \
+    --build-arg "SERVICE_IMAGE=$(scripts/local-image.sh "$(image_of "$suite")")" \
     --build-arg "GATEWAY_IMAGE=$(scripts/local-image.sh gateway)" \
     --build-arg "ARCHIVIST_IMAGE=$(scripts/local-image.sh archivist)" \
     --build-arg "DISPATCHER_IMAGE=$(scripts/local-image.sh dispatcher)" \
@@ -293,7 +305,7 @@ run() {
 
 failed=()
 for suite in "${suites[@]}"; do
-  echo "==> Protocol's $suite suite, against the $suite image"
+  echo "==> Protocol's $suite suite, against the $(image_of "$suite") image"
   run "$suite" || failed+=("$suite")
 done
 if ((${#failed[@]})); then

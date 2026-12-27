@@ -38,15 +38,16 @@ use xynolog::types::{
     Annotation, AnnotationContext, AnnotationId, AnnotationTargetValue, AnnotationType,
     BindBodyUpdated, CloneResourceWithTokenResponse, CreateAnnotationRequest, FrameAddOk,
     FrameAddOkResponse, GetResourceByTokenResponse, Instrument, JobCancelledPayload, JobConclusion,
-    JobFailedPayload, JobId, MarkCommitOk, MarkCommitOkResponse, MarkCreateOk,
+    JobFailedPayload, JobId, JobYield, MarkCommitOk, MarkCommitOkResponse, MarkCreateOk,
     MarkCreateOkResponse, MarkDeleteOk, MarkDeleteOkResponse, OneOrMoreAgents,
     ResourceClonedPayload, ResourceCreatedPayload, ResourceCreatedPayloadGeneratedFrom, ResourceId,
     ResourceUpdatedPayload, UserId, YieldCloneCreated, YieldClonePersistOk, YieldCreateOk,
-    YieldUpdateOk, YieldedResource,
+    YieldJobResult, YieldUpdateOk, YieldedResource,
 };
 use xynolog_archivist_record::agents::{Attribution, attribution};
 use xynolog_archivist_record::log::{self, Events};
 use xynolog_archivist_record::{Object, RecordError, ids};
+use xynolog_core::jobs::yielded;
 
 /// Who sent a command: the DID the gateway stamped it with.
 pub fn sender<'a>(channel: &str, command: &'a Object) -> Result<&'a str, Refusal> {
@@ -112,15 +113,42 @@ fn assigns(event: &Object, job_id: &str) -> bool {
 /// What the record of a resource says of a job that writes on it: the job's
 /// first assignment, or else the resource's first event, for a job that made it.
 #[derive(Default)]
-struct Cited {
+pub struct Cited {
     assigned: Option<Object>,
     first: Option<Object>,
+}
+
+/// Why somebody does not write for the job they cite.
+pub enum Uncited {
+    /// The record holds no assignment of it, and it did not make the resource.
+    Unassigned,
+    /// It is another's: the one it was assigned to, or who made the resource.
+    HeldBy(String),
+    /// The event that would say whose it is, or whom it is for, does not.
+    Unsaid(String),
+}
+
+impl Uncited {
+    /// The refusal of a command sent on `channel` by `writer`, which cites the job
+    /// `job_id` and writes on `resource_id`.
+    fn refusal(self, channel: &str, resource_id: &str, job_id: &str, writer: &str) -> Refusal {
+        let message = match self {
+            Uncited::Unassigned => {
+                archivist_messages_refusals_unassigned_job(channel, job_id, resource_id)
+            }
+            Uncited::HeldBy(holder) => {
+                archivist_messages_refusals_not_the_holder(channel, job_id, &holder, writer)
+            }
+            Uncited::Unsaid(why) => why,
+        };
+        message.into()
+    }
 }
 
 impl Cited {
     /// Take in the next `event` of the resource, and say whether it is the job's
     /// first assignment.
-    fn is_assigned_by(&mut self, event: Object, job_id: &str) -> bool {
+    pub fn is_assigned_by(&mut self, event: Object, job_id: &str) -> bool {
         if self.assigned.is_none() && assigns(&event, job_id) {
             self.assigned = Some(event);
             return true;
@@ -140,64 +168,60 @@ impl Cited {
         }
         Ok(cited)
     }
-}
 
-/// Who a job was done for, by what is `cited` of it from the record of the
-/// resource written on: either it holds the job's assignment, whose holder must be
-/// the writer, or the job made it, and the writer is the one who made it.
-fn requester_of(
-    cited: &Cited,
-    channel: &str,
-    resource_id: &str,
-    job_id: &str,
-    writer: &str,
-) -> Result<String, Refusal> {
-    if let Some(assigned) = &cited.assigned {
-        // These two alone are read: a job of an earlier release has a type that none has now.
-        let named = |member: &str| {
-            assigned["payload"][member]
-                .as_str()
-                .and_then(|did| UserId::new(did).ok())
-                .ok_or_else(|| {
-                    format!(
-                        "refused: the job:assigned of {job_id} on {resource_id} names no {member}"
-                    )
-                })
-        };
-        let holder = named("holder")?;
-        if holder.as_str() != writer {
-            return Err(archivist_messages_refusals_not_the_holder(
-                channel,
-                job_id,
-                holder.as_str(),
-                writer,
-            )
-            .into());
+    /// Who the job was done for, where `writer` may write for it: either the
+    /// record of the resource holds its assignment, whose holder must be the
+    /// writer, or the job made the resource, and the writer is the one who made it.
+    pub fn requester(
+        &self,
+        resource_id: &str,
+        job_id: &str,
+        writer: &str,
+    ) -> Result<String, Uncited> {
+        if let Some(assigned) = &self.assigned {
+            // These two alone are read: a job of an earlier release has a type that none has now.
+            let named = |member: &str| {
+                assigned["payload"][member]
+                    .as_str()
+                    .and_then(|did| UserId::new(did).ok())
+                    .ok_or_else(|| {
+                        Uncited::Unsaid(format!(
+                            "refused: the job:assigned of {job_id} on {resource_id} names no {member}"
+                        ))
+                    })
+            };
+            let holder = named("holder")?;
+            if holder.as_str() != writer {
+                return Err(Uncited::HeldBy(holder.to_string()));
+            }
+            return Ok(named("requester")?.to_string());
         }
-        return Ok(named("requester")?.to_string());
+        let made = self.first.as_ref().filter(|e| {
+            e.get("type") == Some(&json!(YieldCreated::NAME)) && e["payload"]["jobId"] == job_id
+        });
+        let made = made.ok_or(Uncited::Unassigned)?;
+        let unsaid = |what: &str| {
+            Uncited::Unsaid(format!(
+                "refused: the yield:created of {resource_id} names no {what}"
+            ))
+        };
+        let maker = made["userId"].as_str().ok_or_else(|| unsaid("sender"))?;
+        if maker != writer {
+            return Err(Uncited::HeldBy(maker.to_owned()));
+        }
+        made["payload"]["creator"]["@id"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| unsaid("creator"))
     }
-    let made = cited.first.as_ref().filter(|e| {
-        e.get("type") == Some(&json!(YieldCreated::NAME)) && e["payload"]["jobId"] == job_id
-    });
-    let Some(made) = made else {
-        return Err(
-            archivist_messages_refusals_unassigned_job(channel, job_id, resource_id).into(),
-        );
-    };
-    let Some(maker) = made["userId"].as_str() else {
-        return Err(format!("refused: the yield:created of {resource_id} names no sender").into());
-    };
-    if maker != writer {
-        return Err(
-            archivist_messages_refusals_not_the_holder(channel, job_id, maker, writer).into(),
-        );
+
+    /// Whether the job is one that gives the resource its anchored text: its
+    /// assignment says so, or it made the resource, whose record then holds none.
+    pub fn may_give_a_text(&self) -> bool {
+        self.assigned
+            .as_ref()
+            .is_none_or(|assigned| assigned["payload"]["yields"] == json!(JobYield::AnchoredText))
     }
-    made["payload"]["creator"]["@id"]
-        .as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| {
-            format!("refused: the yield:created of {resource_id} names no creator").into()
-        })
 }
 
 /// What `events`, those of the resource the job `job_id` writes on, say of it, and
@@ -261,7 +285,9 @@ fn creating<'a>(archivist: &Archivist, command: &'a Object) -> Result<Creating<'
                 return Err(archivist_messages_refusals_sourceless_create().into());
             };
             let cited = archivist.events(source_resource, |events| Cited::read(events, job_id))?;
-            requester_of(&cited, CHANNEL, source_resource, job_id, user)?
+            cited
+                .requester(source_resource, job_id, user)
+                .map_err(|why| why.refusal(CHANNEL, source_resource, job_id, user))?
         }
         None => user.to_owned(),
     };
@@ -659,7 +685,9 @@ pub async fn mark_commit(archivist: &Archivist, command: &Object) -> Result<Mark
             // Read together: between two reads, somebody could remove an annotation unseen.
             let (view, (cited, removed)) = archivist
                 .held_to_append(resource_id, |events| cited_and_removed(events, job_id))?;
-            let requester = requester_of(&cited, CHANNEL, resource_id, job_id, user)?;
+            let requester = cited
+                .requester(resource_id, job_id, user)
+                .map_err(|why| why.refusal(CHANNEL, resource_id, job_id, user))?;
             (view, requester, removed)
         }
         None => (
@@ -910,10 +938,10 @@ pub async fn principal_profile(archivist: &Archivist, command: &Object) -> Resul
     Ok(())
 }
 
-/// The verb a resource's stream records for a job: the `jobType` of the
-/// first `job:assigned` or `job:started` that names it. None for a job the
-/// stream records neither of.
-fn recorded_verb(
+/// What a resource's stream says a job is: the payload of the first
+/// `job:assigned` or `job:started` that names it. None for a job the stream
+/// records neither of.
+fn recorded_as(
     archivist: &Archivist,
     resource_id: &str,
     job_id: &Value,
@@ -927,45 +955,79 @@ fn recorded_verb(
         });
         of_the_job.next().transpose()
     })?;
-    Ok(first.and_then(|event| event["payload"].get("jobType").cloned()))
+    Ok(first.map(|mut event| event["payload"].take()))
 }
 
-/// `job:start`, `job:assign`, `job:complete`, `job:fail`: the lifecycle of a
-/// job, recorded in the stream of the resource it runs on. A completion is
-/// its verb's: one that states another verb than the stream records for the
-/// job is not that job's completion, and is not recorded. A completion of a
-/// job the stream records nothing of is recorded, since nothing here says
-/// which verb's it is. What a worker did its part with is recorded as it says;
-/// the dispatcher, whose `job:assign` is, does none of the work.
-pub async fn job(archivist: &Archivist, channel: &str, command: &Object) -> Result<(), Refusal> {
-    let user = sender(channel, command)?;
-    let resource_id = required(channel, command, "resourceId")?;
-    if channel == JobComplete::NAME
-        && let Some(job_id) = command.get("jobId")
-        && let Some(recorded) = recorded_verb(archivist, resource_id, job_id)?
-        && command.get("jobType") != Some(&recorded)
-    {
+/// Whether `command`, a `job:complete`, is the completion of the job that the
+/// stream of `resource_id` records under its id: of the job's verb, and of what
+/// the job yields. One of a job the stream says nothing of is taken for its own.
+/// Why another is not is logged, in the words the dispatcher logs of it.
+fn completes_its_job(
+    archivist: &Archivist,
+    resource_id: &str,
+    command: &Object,
+) -> Result<bool, Refusal> {
+    let Some(job_id) = command.get("jobId") else {
+        return Ok(true);
+    };
+    let Some(job) = recorded_as(archivist, resource_id, job_id)? else {
+        return Ok(true);
+    };
+    if command.get("jobType") != job.get("jobType") {
         xynolog_logging::warn(
             "job:complete of another verb than the job's",
             json!({
                 "component": "stower",
                 "jobId": job_id,
-                "jobType": recorded,
+                "jobType": job["jobType"],
                 "completedAs": command.get("jobType"),
             }),
         );
+        return Ok(false);
+    }
+    let Some(yields) = job.get("yields") else {
+        return Ok(true);
+    };
+    let result: Option<YieldJobResult> = member(JobComplete::NAME, command, "result")?;
+    let made = result.as_ref().and_then(yielded);
+    if made.is_some_and(|made| *yields != json!(made)) {
+        xynolog_logging::warn(
+            "job:complete of another thing than the job yields",
+            json!({ "component": "stower", "jobId": job_id, "yields": yields, "made": made }),
+        );
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+/// `job:start`, `job:assign`, `job:complete`, `job:fail`: the lifecycle of a
+/// job, recorded in the stream of the resource it runs on. A completion that is
+/// another job's is not recorded. What a worker did its part with is recorded as
+/// it says; the dispatcher, whose `job:assign` is, does none of the work.
+pub async fn job(archivist: &Archivist, channel: &str, command: &Object) -> Result<(), Refusal> {
+    let user = sender(channel, command)?;
+    let resource_id = required(channel, command, "resourceId")?;
+    if channel == JobComplete::NAME && !completes_its_job(archivist, resource_id, command)? {
         return Ok(());
     }
     let (kind, takes_instrument, fields): (&str, bool, &[&str]) = match channel {
         JobStart::NAME => (
             JobStarted::NAME,
             true,
-            &["jobId", "jobType", "annotationId"],
+            &["jobId", "jobType", "yields", "annotationId"],
         ),
         JobAssign::NAME => (
             JobAssigned::NAME,
             false,
-            &["jobId", "jobType", "resourceId", "holder", "requester"],
+            &[
+                "jobId",
+                "jobType",
+                "yields",
+                "resourceId",
+                "holder",
+                "requester",
+                "rule",
+            ],
         ),
         JobComplete::NAME => (
             JobCompleted::NAME,
@@ -1016,6 +1078,7 @@ fn concluded(user: &str, conclusion: JobConclusion) -> Object {
             user,
             None,
             &JobCancelledPayload {
+                rule: job.rule,
                 cancelled_by: job.cancelled_by,
                 ..JobCancelledPayload::new(job.job_id, job.job_type, job.requester)
             },
@@ -1532,7 +1595,6 @@ mod tests {
             "identity": { "issuer": "http://issuer.test" },
             "root": root,
             "stateHome": state,
-            "anchoredTextDir": base.join("anchored-text"),
             "engines": { "jobs": {}, "actors": {} },
             "port": 1,
             "skipRebuild": false,

@@ -13,7 +13,7 @@
 //! folds are the real ones: a wait in a gather is ended by a signal a test
 //! delivers.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
@@ -26,9 +26,9 @@ use xynolog::service_tables::librarian_places;
 use xynolog::service_texts::{
     archivist_messages_unsent_not_sent, librarian_messages_failures_busy,
 };
+use xynolog::testing::InMemoryContent;
 use xynolog::testing::faulty_transport::FaultyTransport;
 use xynolog::testing::kit::FaultAction;
-use xynolog::timing::ClientTiming;
 use xynolog::transport::{
     BoxFuture, FailureListener, Failures, Frame, Frames, PendingReply, ResourceHold,
     STREAM_BACKLOG, Transport,
@@ -48,10 +48,11 @@ use xynolog_protocol_data::librarian_followed;
 use xynolog_service::content::Content;
 
 use crate::doubles::{
-    Anchored, Embedding, Graph, HeldProfiles, Index, Model, Served, described, hit, id, reference,
+    Embedding, Graph, HeldProfiles, Index, Model, Served, client_over, described, hit, hold_text,
+    id, reference,
 };
-use crate::gathering::SETTLE;
-use crate::table::{protocol, wire};
+use crate::gathering::{SETTLE, checksum, stored_pdf};
+use crate::table::{protocol, read, wire};
 
 const QUAY: &str = "res-quay";
 const FERRY: &str = "res-ferry";
@@ -123,16 +124,21 @@ impl<G: GraphReader + 'static> Given<G> {
             gatherer,
             refused,
         } = self;
+        let held = Arc::new(Mutex::new(held));
+        let texts = InMemoryContent::new();
         let answered = {
             let held = held.clone();
             move |operation: &str, asked: &Map<String, Value>| {
+                let held = held.lock().expect("no holder of the lock panicked");
                 answer_of(operation, asked, &held, &annotations)
             }
         };
         let transport = FaultyTransport::answering(&channels(), archivist, answered);
+        let recorded = held.clone();
         transport.refuse_when(move |operation, asked| {
+            let recorded = recorded.lock().expect("no holder of the lock panicked");
             let of_none = operation == "browse:resource-requested"
-                && !held
+                && !recorded
                     .iter()
                     .any(|(resource, _)| asked["resourceId"] == resource.id.as_str());
             of_none.then(not_found)
@@ -149,20 +155,23 @@ impl<G: GraphReader + 'static> Given<G> {
             matcher,
             gatherer,
             content,
-            anchored: Anchored::default(),
             weave: weave.clone(),
             smelt: smelt.clone(),
-            transport: Arc::new(Refusing {
-                faulty: transport.clone(),
-                refused,
-            }),
-            timing: ClientTiming::default(),
+            client: Arc::new(client_over(
+                Arc::new(Refusing {
+                    faulty: transport.clone(),
+                    refused,
+                }),
+                &texts,
+            )),
             settle_within: SETTLE,
             semantic_floor: 0.6,
         })
         .await;
         World {
             transport,
+            held,
+            texts,
             graph,
             weave,
             smelt,
@@ -214,6 +223,9 @@ fn answer_of(
 /// A Librarian that is taking frames, and what it was handed.
 struct World<G> {
     transport: FaultyTransport,
+    /// What the Archivist answers with, and the files of its texts.
+    held: Arc<Mutex<Vec<(ResourceDescriptor, u64)>>>,
+    texts: InMemoryContent,
     graph: Arc<G>,
     weave: Arc<WeaveProgress>,
     smelt: Arc<SmeltProgress>,
@@ -287,6 +299,28 @@ impl<G> World<G> {
             .map(|frame| frame.bus_frame.payload["resourceId"].to_string())
             .map(|quoted| quoted.trim_matches('"').to_owned())
             .collect()
+    }
+
+    /// Somebody adds a text to the PDF, and the Smelter signals that it has
+    /// decided of the PDF's bytes.
+    fn is_read(&self, pdf: &str, words: &str) {
+        let text = json!({"method": "ocr", "text": words, "lines": []});
+        let said = hold_text(&self.texts, &id(pdf), &checksum(pdf), &text);
+        let mut held = self.held.lock().expect("no holder of the lock panicked");
+        let (resource, _) = held
+            .iter_mut()
+            .find(|(resource, _)| resource.id == id(pdf))
+            .expect("the test states the PDF");
+        let mut described = wire(resource);
+        described["representations"]
+            .as_array_mut()
+            .expect("a PDF has its file")
+            .push(said);
+        *resource = read(&described);
+        drop(held);
+        let decided =
+            json!({"resourceId": pdf, "contentChecksum": checksum(pdf), "outcome": "indexed"});
+        self.tell("smelt:settled", decided);
     }
 
     /// Answer each description of `resource` that is still awaited: the
@@ -864,6 +898,77 @@ async fn a_gather_that_waits_for_the_index_is_let_go_by_the_smelters_decision() 
     assert_eq!(world.answered_for("gather:resource-complete"), ["c-1"]);
 }
 
+/// The record and the graph hold the quay, a PDF that has no text yet, with
+/// the crossing on it, which quotes the text it is to have.
+async fn quay_of_a_pdf() -> Given<MemoryGraphDatabase> {
+    let quote = json!({"type": "TextQuoteSelector", "exact": "ferry"});
+    let on = json!({"target": {"source": QUAY, "selector": quote}});
+    let mut given = quay().await;
+    given.held = vec![(stored_pdf(QUAY, "The quay"), 1)];
+    given.annotations = vec![(id(QUAY), reference(CROSSING, QUAY, on))];
+    given.gatherer.texts = vec![Some("The only way over."); 2];
+    given
+}
+
+/// A request that reads the quay's text, which was just added, is answered
+/// with it once the Smelter has decided, and not before.
+async fn is_let_go(requested: &str, asked: Value, answered: &str, text: &str) {
+    let world = quay_of_a_pdf().await.start().await;
+    world.ask(requested, asked, "c-1");
+    turns().await;
+    assert_eq!(world.answered_for(answered), [""; 0]);
+
+    world.is_read(QUAY, "ferry");
+
+    let [reply] = world.answered(answered).await;
+    assert_eq!(said(&reply).1.pointer(text), Some(&json!("ferry")));
+}
+
+#[tokio::test]
+async fn a_gather_around_an_annotation_that_waits_for_a_text_is_let_go_by_the_smelters_decision() {
+    let mut gather = around(CROSSING, QUAY);
+    gather["options"]["includeSourceContext"] = json!(true);
+    let text = "/response/focus/selected/text";
+    is_let_go("gather:requested", gather, "gather:complete", text).await;
+}
+
+#[tokio::test]
+async fn a_gather_around_a_resource_that_waits_for_a_text_is_let_go_by_the_smelters_decision() {
+    let (requested, answered) = ("gather:resource-requested", "gather:resource-complete");
+    let mut gather = whole(QUAY);
+    gather["options"]["includeContent"] = json!(true);
+    is_let_go(requested, gather, answered, "/response/focus/content/main").await;
+}
+
+#[tokio::test]
+async fn a_summary_that_waits_for_a_text_is_let_go_by_the_smelters_decision() {
+    let (requested, answered) = ("gather:summary-requested", "gather:summary-result");
+    let asked = summarizing(CROSSING, QUAY);
+    is_let_go(requested, asked, answered, "/response/context/selected").await;
+}
+
+#[tokio::test]
+async fn what_one_request_has_waited_is_not_taken_from_the_next() {
+    let world = quay_of_a_pdf().await.start().await;
+    let ask = |correlation_id| {
+        world.ask(
+            "gather:summary-requested",
+            summarizing(CROSSING, QUAY),
+            correlation_id,
+        );
+    };
+    ask("c-1");
+    tokio::time::sleep(SETTLE).await;
+    let [failed] = world.answered("gather:summary-failed").await;
+    assert_eq!(correlation_id(&failed), "c-1");
+
+    ask("c-2");
+    tokio::time::sleep(SETTLE / 2).await;
+    world.is_read(QUAY, "ferry");
+    let [result] = world.answered("gather:summary-result").await;
+    assert_eq!(correlation_id(&result), "c-2");
+}
+
 // The order it works in.
 
 /// The Archivist answers a read only when the test has it answer.
@@ -1144,6 +1249,7 @@ async fn a_stopped_librarian_gives_up_what_is_in_hand_takes_nothing_more_and_let
         weave,
         smelt,
         librarian,
+        ..
     } = unanswering(listing(Vec::new())).start().await;
     let deliver = |channel: &str, payload: Value| {
         transport.deliver(frame(channel, payload, Some("c-1")));

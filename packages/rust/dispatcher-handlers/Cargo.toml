@@ -9,6 +9,7 @@ description = "The dispatcher's handlers and the job queue they drive, as a cont
 futures.workspace = true
 jiff = { workspace = true, features = ["std"] }
 xynolog.workspace = true
+xynolog-core.workspace = true
 xynolog-logging.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
@@ -19,4 +20,5 @@ uuid = { workspace = true, features = ["v4"] }
 # `as_id`, for a fixture's ids.
 xynolog = { workspace = true, features = ["testing"] }
 xynolog-logging = { workspace = true, features = ["testing"] }
+xynolog-protocol-data.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "test-util"] }

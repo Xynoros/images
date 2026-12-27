@@ -7,7 +7,7 @@
 use serde_json::{Value, json};
 use xynolog::types::{EmbeddingConfig, KbDid, ResourceId, VectorsConfig};
 use xynolog_vectors::store::{
-    Dimensions, EmbeddingChunk, SearchOptions, VectorReader, VectorStore,
+    Dimensions, EmbeddingChunk, ResourcePayload, SearchOptions, VectorReader, VectorStore,
 };
 use xynolog_vectors_drivers::factory::{
     FactoryError, VectorStoreDriver, create_embedding_provider, create_vector_reader,
@@ -66,7 +66,17 @@ async fn the_kind_memory_makes_a_reader_of_an_index_of_its_own_that_nothing_writ
         embedding: vec![1.0, 0.0],
     };
     store
-        .upsert_resource_vectors(&resource, &[chunk], "checksum", "text/plain", &[], false)
+        .upsert_resource_vectors(
+            &resource,
+            &[chunk],
+            &ResourcePayload {
+                content_checksum: "checksum".into(),
+                anchored_text_checksum: None,
+                media_type: "text/plain".into(),
+                entity_types: Vec::new(),
+                machine_read: false,
+            },
+        )
         .await
         .expect("written");
     let reader = create_vector_reader(&memory, &kb(), None)

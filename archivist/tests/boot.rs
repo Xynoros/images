@@ -64,7 +64,6 @@ impl Kept {
             "identity": {"issuer": issuer},
             "root": self.root,
             "stateHome": self.state,
-            "anchoredTextDir": self.state.join("anchored-text"),
             "engines": {"jobs": {}, "actors": {}},
             "port": port,
             "skipRebuild": false,
