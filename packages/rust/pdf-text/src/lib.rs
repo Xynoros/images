@@ -26,3 +26,11 @@ pub mod png;
 pub mod scripted;
 pub mod tables;
 mod wire;
+
+use std::time::Duration;
+
+/// How long a program that reads somebody else's file has for each page of
+/// it, and for each image a page has.
+///
+/// The SDK states no such time yet. Once it does, this one goes.
+pub const PAGE_READ_TIMEOUT: Duration = Duration::from_secs(120);

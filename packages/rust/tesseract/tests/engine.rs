@@ -1,12 +1,13 @@
-//! The Tesseract engine, with the `tesseract` program installed on the path.
+//! The Tesseract engine, with the `tesseract` program that is installed.
 //!
 //! What is held is what any build of the program reads: which words, in
 //! which lines, and that each is inside its image. How sure the program was
 //! and where exactly a box lies differ from one build to the next, and are
 //! not held.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use xynolog::protocol_data::smelter_extraction_cases;
+use xynolog_pdf_text::extraction::LARGEST_IMAGE_PIXELS;
 use xynolog_pdf_text::ocr_engine::{OcrEngine, OcrRead};
 use xynolog_pdf_text::pdf_reader::{PdfDocument, PdfReader, Pixels};
 use xynolog_pdfium::PdfiumReader;
@@ -71,7 +72,7 @@ fn lines(read: &OcrRead) -> Vec<Vec<&str>> {
 }
 
 async fn engine() -> TesseractEngine {
-    TesseractEngine::new()
+    TesseractEngine::running(PathBuf::from("/usr/bin/tesseract"))
         .await
         .expect("the Tesseract engine is made")
 }
@@ -130,6 +131,34 @@ async fn each_image_has_an_answer_of_its_own_in_the_order_of_the_images() {
             vec![]
         ]
     );
+}
+
+#[tokio::test]
+async fn the_largest_image_that_is_decoded_is_read_in_the_memory_a_run_may_use() {
+    // The legible image ten times, one under another, on a page of as many pixels as any that is decoded.
+    let (width, height) = (8000_usize, 6000_usize);
+    assert_eq!((width * height) as u64, LARGEST_IMAGE_PIXELS);
+    let words = legible().await;
+    let (across, down) = (words.width() as usize, words.height() as usize);
+    let mut rgb = vec![0xFF; width * height * 3];
+    for (nth, row) in words
+        .rgb()
+        .chunks_exact(across * 3)
+        .cycle()
+        .take(10 * down)
+        .enumerate()
+    {
+        let y = 100 + nth + nth / down * 100;
+        rgb[(y * width + 100) * 3..][..row.len()].copy_from_slice(row);
+    }
+    let page = Pixels::new(width as u32, height as u32, rgb).expect("the page is an image");
+    let reads = engine().await.read(&[page]).await;
+    let [read] = reads
+        .expect("the image is read")
+        .try_into()
+        .expect("one answer");
+    let one: [&[&str]; 2] = [&["RECOVERED", "FROM"], &["THE", "PIXELS"]];
+    assert_eq!(lines(&read), one.repeat(10));
 }
 
 #[tokio::test]

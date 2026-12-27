@@ -7,6 +7,7 @@ members = [
     "archivist-record",
     "archivist-staging",
     "bolt",
+    "bounded-program",
     "core",
     "dispatcher-handlers",
     "dispatcher-jetstream",
@@ -47,6 +48,7 @@ xynolog = "=0.8.5-dev.20261226184410.g5b13daa"
 xynolog-archivist-record = { path = "archivist-record" }
 xynolog-archivist-staging = { path = "archivist-staging" }
 xynolog-bolt = { path = "bolt" }
+xynolog-bounded-program = { path = "bounded-program" }
 xynolog-dispatcher-handlers = { path = "dispatcher-handlers" }
 xynolog-dispatcher-jetstream = { path = "dispatcher-jetstream" }
 xynolog-core = { path = "core" }

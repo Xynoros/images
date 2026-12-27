@@ -62,6 +62,9 @@ use xynolog_vectors_drivers::factory::{
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
+/// Where the image has the OCR engine's program.
+const TESSERACT: &str = "/usr/bin/tesseract";
+
 const DOCUMENT: Document = Document {
     service: "smelter",
     schema: "SmelterConfig",
@@ -190,7 +193,8 @@ async fn serve(started: Started) -> Result<(), String> {
     // The anchored text's stamp is read from what is installed: a Smelter with no PDFium or no OCR engine to ask
     // says so here, before it follows anything.
     let reader = PdfiumReader::new().map_err(|e| e.to_string())?;
-    let engine = TesseractEngine::new().await.map_err(|e| e.to_string())?;
+    let engine = TesseractEngine::running(PathBuf::from(TESSERACT));
+    let engine = engine.await.map_err(|e| e.to_string())?;
     let extractor = PdfExtractor::new(reader, engine);
     let anchored_stamp = anchored::stamp_of(&extractor);
 

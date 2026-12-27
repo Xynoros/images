@@ -187,7 +187,9 @@ takes out the images its pages paint: the build
 [`packages/rust/pdfium/pdfium.json`](../packages/rust/pdfium/pdfium.json) pins, for each
 architecture, unpacked whole at `/opt/pdfium`, and loaded by the binary, which names it as a
 library it needs. The `tesseract` program, with its English data, reads those images: a page with
-no text of its own is read from its pixels. Neither reaches the network.
+no text of its own is read from its pixels. Neither reaches the network. The program is run
+once for each image, and has 120 seconds and 1.5 GB of memory for it: an image that has it
+crash, or use more than that, ends that run and nothing of the Smelter.
 The stamp every anchored-text entry is written under names both engines' versions and not the
 Smelter's, so an entry derived by other engines is derived again, and a release of the Smelter
 alone derives nothing again.
@@ -202,8 +204,8 @@ Its five crates are members of the Rust workspace in
 | `xynolog-smelter`, [src](src) | The process: what it is started with, what it refuses to start on, the drivers it makes, its health |
 | `xynolog-smelter-follow`, [packages/rust/smelter-follow](../packages/rust/smelter-follow/README.md) | What it does as it follows the record: the events it applies and what each does to the index and the anchored-text store, the work a start plans ([`reconcile-cases.json`](https://github.com/xynolog/protocol/blob/main/definitions/tables/smelter/reconcile_cases.ml)), what made the index, the rebuild of anchored text, and the lines it logs |
 | `xynolog-pdf-text`, [packages/rust/pdf-text](../packages/rust/pdf-text/README.md) | A PDF's text by its class, as [`extraction-cases.json`](https://github.com/xynolog/protocol/blob/main/definitions/tables/smelter/extraction_cases.ml) states it, from what a reader and an engine hand over, each behind a trait whose second implementation answers what a test states |
-| `xynolog-pdfium`, [packages/rust/pdfium](../packages/rust/pdfium/README.md) | The reader: PDFium, on the one thread every call into it is made on. The Smelter's only `unsafe` code |
-| `xynolog-tesseract`, [packages/rust/tesseract](../packages/rust/tesseract/README.md) | The engine: the `tesseract` program, run once for each image. The only crate that starts a process |
+| `xynolog-pdfium`, [packages/rust/pdfium](../packages/rust/pdfium/README.md) | The reader: PDFium, on the one thread every call into it is made on, which takes `unsafe` code |
+| `xynolog-tesseract`, [packages/rust/tesseract](../packages/rust/tesseract/README.md) | The engine: the `tesseract` program, run once for each image, within the bounds of [`xynolog-bounded-program`](../packages/rust/bounded-program/README.md) |
 
 How it follows the record, what reads a resource's bytes and its annotations, how a text is
 cut ([`chunk-cases.json`](https://github.com/xynolog/protocol/blob/main/definitions/tables/text/chunk_cases.ml)),

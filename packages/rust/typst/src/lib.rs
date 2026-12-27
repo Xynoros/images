@@ -2,11 +2,11 @@
 //! model writes Typst source, and not Markdown converted to it, and this
 //! crate turns the source into the PDF's bytes.
 //!
-//! **How it is asked.** `typst compile --creation-timestamp <time> doc.typ
-//! doc.pdf`, the time always [`PINNED_CREATION_TIMESTAMP`], on the source
-//! written as it was given to a directory made for the one compile, and
-//! removed however the compile ends. The compiler runs in that directory, so
-//! it names the source `doc.typ` in what it says, and no path of the Worker's.
+//! **How it is asked.** `typst compile --creation-timestamp <time> doc.typ -`,
+//! the time always [`PINNED_CREATION_TIMESTAMP`], in a run of its own
+//! (`xynolog-bounded-program`) whose directory holds the source as it was
+//! given. The compiler prints the PDF. It names the source `doc.typ` in what
+//! it says, and no path of the Worker's.
 //!
 //! **A source the compiler refuses** is an answer and no failure:
 //! [`Refused`], with what the compiler said. Typst's diagnostics name the
@@ -18,22 +18,24 @@
 //! compiler has [`PDF_COMPILE_TIMEOUT`], after which it is ended and the
 //! source is as one refused: a source of 64000 tokens of prose compiles in
 //! under a fifth of a second, so one that reaches it is at fault, and is not
-//! only long. And a source reaches nothing but itself: the compiler
-//! reads no file outside the source's directory, is told nothing of the
-//! Worker's environment, and is given a proxy that refuses every fetch of a
-//! package.
+//! only long. One that has the compiler ask for more than [`LARGEST_MEMORY`]
+//! is refused too, in what the compiler said as it ended. And a source
+//! reaches nothing but itself: the compiler reads no file outside the
+//! source's directory, is told nothing of the Worker's environment, and is
+//! given a proxy that refuses every fetch of a package.
 //!
 //! **What fails.** A compiler that can't be run, and one that exits well and
-//! leaves no PDF or prints anything other than what it was asked, is
-//! [`CompilerFailed`]: the source is not at fault, and no repair of it would
-//! help. A caller who stops waiting for a compile ends the program making it.
+//! prints no PDF, more than [`LARGEST_PDF`], or anything other than what it
+//! was asked, is [`CompilerFailed`]: the source is not at fault, and no
+//! repair of it would help. A caller who stops waiting for a compile ends the
+//! program making it.
 //!
 //! **Where a cited claim ended.** A PDF that cites is compiled with the end
 //! of each claim marked, and the compiler is then asked where each mark
 //! landed: `typst eval 'query(<xynolog-citation>).map(it => it.value)' --in
 //! doc.typ --format json --creation-timestamp <time>`. The Worker wrote the
 //! claim, so the compiler can say where it is, and nothing need search the
-//! PDF's text for it. The asking is of the file that was compiled, with the
+//! PDF's text for it. The asking is of the source that was compiled, with the
 //! same time, so the PDF and the points are of one layout: a mark nudges the
 //! letters beside it by a fraction of a point, and a point from any other
 //! compile would be off.
@@ -41,19 +43,15 @@
 #![forbid(unsafe_code)]
 
 use serde::Deserialize;
-use std::ffi::OsStr;
 use std::fmt;
-use std::fs::DirBuilder;
 use std::io::ErrorKind;
-use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
-use std::process::{ExitStatus, Stdio};
-use tokio::process::Command;
-use uuid::Uuid;
+use std::process::ExitStatus;
 use xynolog::service_texts::worker_messages_said_compile_timed_out;
 use xynolog::text_offsets::Offsets;
 use xynolog::timing::PDF_COMPILE_TIMEOUT;
+use xynolog_bounded_program::{Asked, Limits, Program, Unanswered};
 
 /// The program, as it is named in what fails.
 const PROGRAM: &str = "typst";
@@ -71,6 +69,19 @@ pub const PINNED_CREATION_TIMESTAMP: i64 = 1_700_000_000;
 /// listen there, so every fetch is refused at once. The compiler fetches a
 /// package a source names from packages.typst.org, and has no option not to.
 const CLOSED_PROXY: &str = "http://127.0.0.1:0";
+
+/// The memory one run of the compiler may name, in bytes. A source of 256
+/// kilobytes, some 64000 tokens of prose, compiles in an eighth of it.
+pub const LARGEST_MEMORY: u64 = 1024 * 1024 * 1024;
+
+/// The largest PDF the compiler may print, in bytes. It is over what the
+/// Worker lets a generation weigh, which is the Worker's to refuse, in its
+/// own words.
+pub const LARGEST_PDF: u64 = 256 * 1024 * 1024;
+
+/// The source, as it is named in the directory it is compiled in and in what
+/// the compiler says of it.
+const SOURCE: &str = "doc.typ";
 
 /// The label every mark carries, and the one the compiler is asked about.
 const LABEL: &str = "xynolog-citation";
@@ -120,25 +131,46 @@ pub struct LandedCompile {
 
 /// Compiles with the `typst` program. See the crate's documentation.
 pub struct TypstCompiler {
-    program: PathBuf,
+    program: Program,
 }
 
 impl TypstCompiler {
-    /// A compiler that runs the `typst` program at `program`, its whole
-    /// path: it is told nothing of the environment, and so of no path that a
-    /// name would be looked for on.
-    pub fn running(program: PathBuf) -> TypstCompiler {
-        TypstCompiler { program }
+    /// A compiler that runs the `typst` program at `path`, its whole path.
+    pub fn running(path: PathBuf) -> TypstCompiler {
+        TypstCompiler {
+            program: Program {
+                path,
+                variables: vec![("HTTPS_PROXY", CLOSED_PROXY)],
+                limits: Limits {
+                    time: PDF_COMPILE_TIMEOUT,
+                    memory: LARGEST_MEMORY,
+                    output: LARGEST_PDF,
+                },
+            },
+        }
     }
 
     /// The PDF `source` compiles to, or what the compiler said of a source
     /// it refused.
     pub async fn compile(&self, source: &str) -> Result<Result<Vec<u8>, Refused>, CompilerFailed> {
-        let directory = Directory::holding(source.to_owned()).await?;
-        if let Err(refused) = self.compile_in(&directory).await? {
-            return Ok(Err(refused));
+        let ran = self
+            .run(
+                source,
+                &[
+                    "compile",
+                    "--creation-timestamp",
+                    &PINNED_CREATION_TIMESTAMP.to_string(),
+                    SOURCE,
+                    "-",
+                ],
+            )
+            .await?;
+        match ran {
+            Ok(pdf) if pdf.is_empty() => Err(CompilerFailed(format!(
+                "`{PROGRAM} compile` exited well and printed no PDF"
+            ))),
+            answered => Ok(answered),
         }
-        Ok(Ok(directory.compiled().await?))
     }
 
     /// The PDF `source` compiles to with each of `ends` marked, and where
@@ -150,22 +182,23 @@ impl TypstCompiler {
         source: &str,
         ends: &[usize],
     ) -> Result<Result<LandedCompile, Refused>, CompilerFailed> {
-        let directory = Directory::holding(mark_ends(source, ends)).await?;
-        if let Err(refused) = self.compile_in(&directory).await? {
-            return Ok(Err(refused));
-        }
+        let marked = mark_ends(source, ends);
+        let pdf = match self.compile(&marked).await? {
+            Ok(pdf) => pdf,
+            Err(refused) => return Ok(Err(refused)),
+        };
         let asked = self
             .run(
-                &directory,
+                &marked,
                 &[
-                    "eval".as_ref(),
-                    format!("query(<{LABEL}>).map(it => it.value)").as_ref(),
-                    "--in".as_ref(),
-                    directory.source().as_ref(),
-                    "--format".as_ref(),
-                    "json".as_ref(),
-                    "--creation-timestamp".as_ref(),
-                    PINNED_CREATION_TIMESTAMP.to_string().as_ref(),
+                    "eval",
+                    &format!("query(<{LABEL}>).map(it => it.value)"),
+                    "--in",
+                    SOURCE,
+                    "--format",
+                    "json",
+                    "--creation-timestamp",
+                    &PINNED_CREATION_TIMESTAMP.to_string(),
                 ],
             )
             .await?;
@@ -182,74 +215,64 @@ impl TypstCompiler {
                     .and_then(Point::turned_over)
             })
             .collect();
-        Ok(Ok(LandedCompile {
-            pdf: directory.compiled().await?,
-            landed,
-        }))
+        Ok(Ok(LandedCompile { pdf, landed }))
     }
 
-    /// Compiles the source in `directory`, where the compiler leaves its PDF.
-    async fn compile_in(
-        &self,
-        directory: &Directory,
-    ) -> Result<Result<(), Refused>, CompilerFailed> {
-        let ran = self
-            .run(
-                directory,
-                &[
-                    "compile".as_ref(),
-                    "--creation-timestamp".as_ref(),
-                    PINNED_CREATION_TIMESTAMP.to_string().as_ref(),
-                    directory.source().as_ref(),
-                    directory.pdf().as_ref(),
-                ],
-            )
-            .await?;
-        Ok(ran.map(drop))
-    }
-
-    /// What the program prints on its standard output, run in `directory` with
-    /// `asked`, or what it said where it exited with a failure. The program is
-    /// ended if the caller stops waiting for it, and after
-    /// [`PDF_COMPILE_TIMEOUT`].
+    /// What the program prints on its standard output, asked `arguments`
+    /// where `source` is, or what it said where it exited with a failure.
     async fn run(
         &self,
-        directory: &Directory,
-        asked: &[&OsStr],
+        source: &str,
+        arguments: &[&str],
     ) -> Result<Result<Vec<u8>, Refused>, CompilerFailed> {
-        let ran = Command::new(&self.program)
-            .args(asked)
-            .current_dir(&directory.0)
-            // A variable of the Worker's could widen what a source reaches: `TYPST_ROOT` is where the compiler may read files
-            // from, which is otherwise the source's own directory, and `TYPST_FONT_PATHS` changes the PDF.
-            .env_clear()
-            .env("HTTPS_PROXY", CLOSED_PROXY)
-            .stdin(Stdio::null())
-            .kill_on_drop(true)
-            .output();
-        let Ok(ran) = tokio::time::timeout(PDF_COMPILE_TIMEOUT, ran).await else {
-            return Ok(Err(Refused(worker_messages_said_compile_timed_out(
-                &PDF_COMPILE_TIMEOUT.as_secs().to_string(),
-            ))));
-        };
-        let output = ran.map_err(|error| match error.kind() {
-            ErrorKind::NotFound => CompilerFailed(format!(
-                "the `{PROGRAM}` program is not installed: {} was not found",
-                self.program.display()
-            )),
-            _ => CompilerFailed(format!("the `{PROGRAM}` program was not run: {error}")),
-        })?;
-        if output.status.success() {
-            return Ok(Ok(output.stdout));
-        }
-        Ok(Err(Refused(if output.stderr.is_empty() {
-            format!(
+        let ran = self
+            .program
+            .answer(Asked {
+                arguments,
+                files: vec![(SOURCE, source.as_bytes().to_vec())],
+                ..Asked::default()
+            })
+            .await;
+        let refused = match ran {
+            Ok(printed) => return Ok(Ok(printed)),
+            Err(Unanswered::Failed { status, said }) if said.is_empty() => format!(
                 "{PROGRAM} exited with status {} and said nothing",
-                number_of(output.status)
-            )
-        } else {
-            String::from_utf8_lossy(&output.stderr).into_owned()
-        })))
+                number_of(status)
+            ),
+            Err(Unanswered::Failed { said, .. }) => String::from_utf8_lossy(&said).into_owned(),
+            Err(Unanswered::OutOfTime) => {
+                worker_messages_said_compile_timed_out(&PDF_COMPILE_TIMEOUT.as_secs().to_string())
+            }
+            Err(Unanswered::TooMuchOutput) => {
+                return Err(CompilerFailed(format!(
+                    "`{PROGRAM} {}` printed more than {LARGEST_PDF} bytes",
+                    arguments[0]
+                )));
+            }
+            Err(Unanswered::NoDirectory(error)) => {
+                return Err(CompilerFailed(format!(
+                    "the source was not written to a directory of its own in {}: {error}",
+                    std::env::temp_dir().display()
+                )));
+            }
+            Err(Unanswered::NotStarted(error)) if error.kind() == ErrorKind::NotFound => {
+                return Err(CompilerFailed(format!(
+                    "the `{PROGRAM}` program is not installed: {} was not found",
+                    self.program.path.display()
+                )));
+            }
+            Err(Unanswered::NotStarted(error)) => {
+                return Err(CompilerFailed(format!(
+                    "the `{PROGRAM}` program was not run: {error}"
+                )));
+            }
+            Err(Unanswered::Lost(error)) => {
+                return Err(CompilerFailed(format!(
+                    "the `{PROGRAM}` program was not followed to its end: {error}"
+                )));
+            }
+        };
+        Ok(Err(Refused(refused)))
     }
 }
 
@@ -261,61 +284,6 @@ fn number_of(status: ExitStatus) -> i32 {
             .signal()
             .expect("a program that exited with no status was ended by a signal")
     })
-}
-
-/// A directory made for one compile, with its source in it. It is removed
-/// when this is dropped, and so however the compile ends.
-struct Directory(PathBuf);
-
-impl Directory {
-    /// A new directory that holds `source`, its bytes as they are given.
-    async fn holding(source: String) -> Result<Directory, CompilerFailed> {
-        let within = std::env::temp_dir();
-        let path = within.join(format!("{PROGRAM}-{}", Uuid::new_v4()));
-        // Made and written in one piece of work off the task's thread. A caller who stops waiting for it leaves the directory
-        // to be dropped with the work's answer.
-        tokio::task::spawn_blocking(move || {
-            DirBuilder::new().mode(0o700).create(&path)?;
-            let directory = Directory(path);
-            std::fs::write(directory.source(), source)?;
-            Ok(directory)
-        })
-        .await
-        .expect("writing a source does not panic")
-        .map_err(|error: std::io::Error| {
-            CompilerFailed(format!(
-                "the source was not written to a directory of its own in {}: {error}",
-                within.display()
-            ))
-        })
-    }
-
-    /// Where the source is.
-    fn source(&self) -> PathBuf {
-        self.0.join("doc.typ")
-    }
-
-    /// Where the compiler is to leave the PDF.
-    fn pdf(&self) -> PathBuf {
-        self.0.join("doc.pdf")
-    }
-
-    /// The PDF a compile that exited well left here.
-    async fn compiled(&self) -> Result<Vec<u8>, CompilerFailed> {
-        let path = self.pdf();
-        tokio::fs::read(&path).await.map_err(|error| {
-            CompilerFailed(format!(
-                "`{PROGRAM} compile` exited well, and the PDF it was to leave at {} does not read: {error}",
-                path.display()
-            ))
-        })
-    }
-}
-
-impl Drop for Directory {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }
 
 /// The mark of the end numbered `citation`: a point the compiler records

@@ -214,7 +214,7 @@ Its three crates are members of the Rust workspace in
 | --- | --- |
 | `xynolog-worker`, [src](src) | The process: what it is started with, what it refuses to start on, the clients it makes, its agent at each knowledge base, its health |
 | `xynolog-worker-jobs`, [packages/rust/worker-jobs](../packages/rust/worker-jobs/README.md) | What it does of a job: what it asks a model for, the pieces it asks about a text in, what it reads a reply as, and the citations of what it generates |
-| `xynolog-typst`, [packages/rust/typst](../packages/rust/typst/README.md) | Its PDFs: the `typst` program, run to compile a source, and to say where each cited claim of it ended |
+| `xynolog-typst`, [packages/rust/typst](../packages/rust/typst/README.md) | Its PDFs: the `typst` program, run within the bounds of [`xynolog-bounded-program`](../packages/rust/bounded-program/README.md) to compile a source, and to say where each cited claim of it ended |
 
 [`make test-rust`](../Makefile) runs every crate's tests. They ask no model: a job's work, and
 what the binary's parts do around it, run over the SDK's doubles, with the dispatcher, the
