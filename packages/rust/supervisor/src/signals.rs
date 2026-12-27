@@ -1,6 +1,6 @@
 //! The signals between the supervisor and the service: TERM to stop it, and
-//! every signal at its default in it. This crate's only unsafe code: the
-//! standard library and tokio send a child KILL alone, and leave a signal the
+//! every signal at its default in it. Its code is unsafe because the standard
+//! library and tokio send a child KILL alone, and leave a signal the
 //! supervisor was started with ignored ignored in every child.
 #![allow(unsafe_code)]
 

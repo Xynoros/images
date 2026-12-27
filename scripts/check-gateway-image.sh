@@ -20,6 +20,7 @@ set -eu
 
 IMAGE="${1:?usage: check-gateway-image.sh <image> [runtime]}"
 RT="${2:-docker}"
+LAUNCHED_WITH=$("$(dirname "$0")/launched-with.sh" "$RT")
 DOCKERFILE="$(cd "$(dirname "$0")/.." && pwd)/gateway/Dockerfile"
 HEALTHCHECK=$(sed -n '/^HEALTHCHECK/,/CMD /s/^.*CMD //p' "$DOCKERFILE")
 if [ -z "$HEALTHCHECK" ]; then
@@ -64,9 +65,9 @@ chmod 0755 "$STAGE"
 chmod 0644 "$STAGE/gateway.json"
 
 # The script runs, and expands, inside the container.
-# shellcheck disable=SC2016
+# shellcheck disable=SC2016,SC2086
 set +e
-ms=$("$RT" run --rm --entrypoint /bin/sh \
+ms=$("$RT" run --rm $LAUNCHED_WITH --entrypoint /bin/sh \
   -v "$STAGE/gateway.json:$DOCUMENT:ro" \
   -e JWT_SECRET=image-check-image-check-image-check-image-check \
   -e XYNOLOG_OIDC_CLIENT_ID=xynolog-gateway \

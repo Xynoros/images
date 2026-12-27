@@ -188,6 +188,7 @@ components:
     rustls-platform-verifier - MIT OR Apache-2.0
     rustls-webpki - ISC
     scopeguard - MIT OR Apache-2.0
+    seccompiler - Apache-2.0 OR BSD-3-Clause
     serde - MIT OR Apache-2.0
     serde_core - MIT OR Apache-2.0
     serde_json - MIT OR Apache-2.0

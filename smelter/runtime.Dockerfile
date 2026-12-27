@@ -10,6 +10,10 @@
 #   tesseract-ocr-data-eng  the English data the program is run with. The
 #                           program finds it where Alpine installs it, and
 #                           reading a page reaches no network.
+#
+# tini and busybox may be run by the image's user and not read, as
+# shared/runtime/Dockerfile says.
 ARG ALPINE_IMAGE
 FROM ${ALPINE_IMAGE}
-RUN apk upgrade --no-cache && apk add --no-cache tini libgcc tesseract-ocr tesseract-ocr-data-eng
+RUN apk upgrade --no-cache && apk add --no-cache tini libgcc tesseract-ocr tesseract-ocr-data-eng && \
+    chmod 0711 /sbin/tini "$(readlink -f /bin/busybox)"

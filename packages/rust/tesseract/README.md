@@ -2,7 +2,9 @@
 
 [`xynolog-pdf-text`](../pdf-text/README.md)'s `OcrEngine`: an image read by
 the `tesseract` program, run once for each image and held to a time, a memory
-and an output ([`xynolog-bounded-program`](../bounded-program/README.md)).
+and an output. It is locked down: an image that takes the program over gets at
+none of the service's keys and at no network
+([`xynolog-bounded-program`](../bounded-program/README.md)).
 
 **Not published.** It is a crate of this workspace, built into the
 [Smelter](../../../smelter/README.md), whose binary alone links it.
@@ -11,6 +13,9 @@ no library of Tesseract's, no PDF reader and no network crate.
 
 - **What it asks for** is the English data, the neural engine alone, and a
   table of the words found, each with its box and how sure the program was.
+- **It works on one thread** (`OMP_THREAD_LIMIT`), which its runs are told and
+  nothing else is. With the four it would start, it takes longer wherever it has
+  fewer processors than that to itself, and reads the same words.
 - **An image with nothing legible** is read as nothing. A program that is not
   installed, exits with a failure or prints anything else is `OcrFailed`.
 - **A run has** `PAGE_READ_TIMEOUT` and `LARGEST_MEMORY`. One that uses more,

@@ -122,6 +122,15 @@ async fn a_program_that_exits_with_a_failure_fails_with_what_it_said() {
 }
 
 #[tokio::test]
+async fn the_program_is_told_to_work_on_one_thread() {
+    let stand_in = StandIn::new("one-thread").await;
+    let says = "echo \"its threads: $OMP_THREAD_LIMIT\" >&2\nexit 3";
+    let engine = stand_in.engine(&format!("{TAKES_ALL}\n{says}"));
+    let why = failure(engine.read(image()).await);
+    assert!(why.ends_with("exited with 3: its threads: 1"), "{why}");
+}
+
+#[tokio::test]
 async fn a_program_that_prints_what_is_no_table_fails_by_its_name() {
     let stand_in = StandIn::new("no-table").await;
     for (what, script) in [
@@ -304,7 +313,8 @@ async fn a_run_that_ends_badly_ends_itself_alone() {
     let doubled = "x=0123456789abcdef; x=$x$x$x$x; x=$x$x$x$x; x=$x$x$x$x; x=$x$x$x$x";
     let prints = format!("{doubled}; while :; do echo $x; done");
     let (crashed, endless, hungry, loud, behind) = tokio::join!(
-        does("kill -SEGV $$"),
+        // The system ends it with a signal: a file it writes is larger than it may be. It could send itself none.
+        does("ulimit -f 0; echo more > large"),
         printed(&hurried, &["while :; do :; done"], b"an image".to_vec()),
         does("x=0123456789abcdef; while :; do x=$x$x; done"),
         does(&prints),
@@ -313,7 +323,7 @@ async fn a_run_that_ends_badly_ends_itself_alone() {
     assert_eq!(behind, Ok("behind\n".to_owned()));
     let crashed = failure(crashed);
     assert!(
-        crashed.starts_with("`tesseract kill -SEGV $$` exited with signal: 11"),
+        crashed.starts_with("`tesseract ulimit -f 0; echo more > large` exited with signal: 25"),
         "{crashed}"
     );
     let endless = failure(endless);

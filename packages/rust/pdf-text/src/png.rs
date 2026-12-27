@@ -16,8 +16,10 @@ use crate::pdf_reader::Pixels;
 
 const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
 
-/// How hard the rows are deflated: zlib's best.
-const DEFLATE_LEVEL: u8 = 9;
+/// How hard the rows are deflated: zlib's least. The engine reads the PNG once
+/// and nobody keeps it, and zlib's best takes some thirty times as long, which
+/// is longer than an ordinary page takes to be read.
+const DEFLATE_LEVEL: u8 = 1;
 
 /// The CRC-32 a PNG's chunks carry: ISO 3309's, the reflected polynomial
 /// 0xEDB88320, begun and ended with every bit inverted.

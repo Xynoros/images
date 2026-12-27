@@ -29,6 +29,9 @@ this program takes the place of, until its port
 - Each life reads nothing (its stdin is `/dev/null`), and takes every signal
   at its default.
 
+It is started with every variable the service is, keys among them, so before
+anything else it hides from every other process of its own user's.
+
 ## What follows a death
 
 | How long the life lived | What follows |
