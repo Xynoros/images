@@ -13,6 +13,7 @@ use xynolog::claims::HeldJob;
 use xynolog::types::{JobId, KbDid, ResourceId};
 use xynolog_worker_jobs::mark::motivation_of;
 use xynolog_worker_jobs::telemetry::{of_kb, spanning};
+use xynolog_worker_jobs::work::yields_of;
 
 const OUTCOME: &str = "xynolog.job.outcome";
 const DURATION: &str = "xynolog.job.duration";
@@ -49,12 +50,10 @@ impl NamedJob {
         let record = job.record();
         let job_type = record.job_type.as_str();
         let mut filed = vec![of_kb(kb), KeyValue::new("job.type", job_type)];
-        if let HeldJob::Mark(job) = job {
-            filed.push(KeyValue::new(
-                "job.motivation",
-                motivation_of(job.description()),
-            ));
-        }
+        filed.push(match job {
+            HeldJob::Mark(job) => KeyValue::new("job.motivation", motivation_of(job.description())),
+            HeldJob::Yield(job) => KeyValue::new("job.yields", yields_of(job.description())),
+        });
         NamedJob {
             job_type,
             job_id: record.job_id.clone(),

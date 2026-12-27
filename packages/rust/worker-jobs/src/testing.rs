@@ -2,8 +2,10 @@
 //! client over the SDK's doubles, and jobs handed over by real claims.
 //!
 //! The test plays the dispatcher and the record by what it gives the rig,
-//! and the gateway by what it seeds: a resource's bytes, and the Smelter's
-//! text of a PDF. It reads back everything that was sent. The transport's
+//! and the gateway by what it seeds: a resource's bytes, and the text of a
+//! PDF. The record says of a resource what the gateway holds of it, unless
+//! the test has it say otherwise. The test reads back everything that was
+//! sent. The transport's
 //! stream names the channels the rig is made with and no others, so a request
 //! whose reply they could not carry is refused where it is made.
 //!
@@ -15,9 +17,10 @@
 pub mod recorded;
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use futures::FutureExt;
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 use xynolog::bus::reply_channels_for;
@@ -28,23 +31,28 @@ use xynolog::event_bus::EventBus;
 use xynolog::job_filter::job_matches_filter;
 use xynolog::prelude::JobNamespace;
 use xynolog::service_texts::archivist_messages_refusals_annotation_not_found;
-use xynolog::testing::{FaultAction, FaultyTransport, InMemoryContent, as_id};
+use xynolog::testing::{ContentCall, FaultAction, FaultyTransport, InMemoryContent, as_id};
 use xynolog::transport::{
     BoxFuture, ContentTransport, FailureListener, Failures, Frame, Frames, PendingReply,
     ResourceHold, Transport, Upload,
 };
 use xynolog::types::{
-    AddRepresentationResponse, AnchoredTextAnswer, Annotation, Binary, BrowseAnnotationRequest,
-    BusFrame, ClaimOptions, ConnectionState, Conversation, ConversationId, ConversationRunDetail,
-    CreateResourceResponse, Envelope, GetAnnotationResponse, GetAnnotationsResponse,
-    GetResourceResponse, InferenceLimits, Instrument, JobClaimCommand, KbDid, PutBinaryRequest,
-    PutGivenTextRequest, PutMessageRequest, PutRepresentationRequest, ResourceId,
-    ResourceRepresentation, ResourceRepresentationStream, RunId, TurnId,
+    AddRepresentationResponse, Annotation, Binary, BrowseAnnotationRequest, BusFrame, ClaimOptions,
+    ConnectionState, Conversation, ConversationId, ConversationRunDetail, CreateResourceResponse,
+    Envelope, ExtractionOutcome, GetAnnotationResponse, GetAnnotationsResponse,
+    GetResourceResponse, InferenceLimits, Instrument, JobClaimCommand, KbDid,
+    PutAnchoredTextRequest, PutBinaryRequest, PutGivenTextRequest, PutMessageRequest,
+    PutRepresentationRequest, ResourceId, ResourceRepresentation, ResourceRepresentationStream,
+    RunId, TurnId, byte_source_of,
 };
 use xynolog_inference::client::Limits;
+use xynolog_pdf_text::packed::packed;
 
 /// The resource the jobs here are about.
 pub const SOURCE: &str = "res-source";
+
+/// The bytes of a PDF here, which nothing opens.
+pub const PDF: &[u8] = b"%PDF-1.7 a document";
 
 /// The job a test that has one hands over.
 pub const JOB: &str = "job-1";
@@ -99,7 +107,12 @@ struct Parties {
     queue: Mutex<VecDeque<Queued>>,
     /// What every claim is refused with, where it is.
     claims_refused: Mutex<Option<Value>>,
-    descriptors: Mutex<BTreeMap<String, Value>>,
+    /// The representations the record says each resource has, where those are
+    /// not what the gateway holds of it.
+    described: Mutex<BTreeMap<String, Value>>,
+    /// The representations the record says a resource has the next times it is
+    /// asked about one: none, for what it says otherwise.
+    described_next: Mutex<VecDeque<Option<Value>>>,
     /// The annotations the record holds, by the resource and by their id.
     annotations: Mutex<BTreeMap<(String, String), Annotation>>,
     /// Every batch the record took: the resource, and its annotations.
@@ -125,6 +138,30 @@ impl Parties {
         queued.map(|queued| queued.job)
     }
 
+    /// What the record says of the resource `asked` about, whose files are in
+    /// `content`; or none, where it has no such resource.
+    fn resource(&self, asked: &Map<String, Value>, content: &InMemoryContent) -> Option<Value> {
+        let id = asked["resourceId"].as_str().expect("a resource");
+        let next = self.described_next.lock().expect("the next descriptions");
+        let stated = self.described.lock().expect("the descriptions");
+        let representations = match next.front() {
+            Some(Some(next)) => next.clone(),
+            Some(None) | None => match stated.get(id) {
+                Some(stated) => stated.clone(),
+                None => {
+                    let held = content.representations(&as_id(id));
+                    (!held.is_empty()).then(|| json!(held))?
+                }
+            },
+        };
+        Some(json!({
+            "@context": "https://schema.org",
+            "@id": id,
+            "name": "A resource",
+            "representations": representations,
+        }))
+    }
+
     /// The annotation `asked` for, where the record holds it.
     fn annotation(&self, asked: &Map<String, Value>) -> Option<Annotation> {
         let asked: BrowseAnnotationRequest =
@@ -135,15 +172,33 @@ impl Parties {
     }
 }
 
-/// What the gateway answers an ask for a PDF's text with.
-type Answered = Result<AnchoredTextAnswer, TransportError>;
+/// What a test has happen as a text is sent, to what the gateway holds.
+type Meanwhile = Box<dyn FnOnce(&InMemoryContent) + Send>;
 
-/// What the gateway holds of resources: the SDK's double of it, except that
-/// the asks for a PDF's text may be answered one by one, as a test scripts
-/// them.
+/// What the gateway does with what is read of a resource, and with the texts
+/// it is sent, where that is not what the SDK's double of it does.
+#[derive(Default)]
+struct Scripted {
+    /// What it refuses the next reads of a resource's bytes with.
+    reads_refused: VecDeque<TransportError>,
+    /// The pieces the next display that is read as a stream arrives in.
+    streamed: Option<Vec<bytes::Bytes>>,
+    /// What it refuses the next texts with.
+    texts_refused: VecDeque<TransportError>,
+    meanwhile: Option<Meanwhile>,
+}
+
+/// What the gateway holds of resources: the SDK's double of it, except for
+/// what a test scripts.
 struct Content {
     held: InMemoryContent,
-    texts: Arc<Mutex<VecDeque<Answered>>>,
+    scripted: Arc<Mutex<Scripted>>,
+}
+
+impl Content {
+    fn scripted(&self) -> MutexGuard<'_, Scripted> {
+        self.scripted.lock().expect("the script")
+    }
 }
 
 impl ContentTransport for Content {
@@ -157,6 +212,24 @@ impl ContentTransport for Content {
         request: PutRepresentationRequest,
     ) -> Upload<AddRepresentationResponse> {
         self.held.put_representation(resource_id, request)
+    }
+
+    fn put_anchored_text(
+        &self,
+        resource_id: &ResourceId,
+        request: PutAnchoredTextRequest,
+    ) -> Upload<AddRepresentationResponse> {
+        let meanwhile = self.scripted().meanwhile.take();
+        if let Some(meanwhile) = meanwhile {
+            meanwhile(&self.held);
+        }
+        match self.scripted().texts_refused.pop_front() {
+            None => self.held.put_anchored_text(resource_id, request),
+            Some(refusal) => Upload::new(
+                tokio::sync::mpsc::unbounded_channel().1,
+                Box::pin(async { Err(refusal) }),
+            ),
+        }
     }
 
     fn put_message(
@@ -177,7 +250,14 @@ impl ContentTransport for Content {
         resource_id: &'a ResourceId,
         checksum: Option<&'a str>,
     ) -> BoxFuture<'a, Result<ResourceRepresentation, TransportError>> {
-        self.held.get_binary(resource_id, checksum)
+        Box::pin(async move {
+            // The double keeps the read, whatever comes of it.
+            let read = self.held.get_binary(resource_id, checksum).await;
+            match self.scripted().reads_refused.pop_front() {
+                None => read,
+                Some(refusal) => Err(refusal),
+            }
+        })
     }
 
     fn get_binary_stream<'a>(
@@ -185,7 +265,20 @@ impl ContentTransport for Content {
         resource_id: &'a ResourceId,
         checksum: Option<&'a str>,
     ) -> BoxFuture<'a, Result<ResourceRepresentationStream, TransportError>> {
-        self.held.get_binary_stream(resource_id, checksum)
+        Box::pin(async move {
+            let read = self.held.get_binary_stream(resource_id, checksum).await?;
+            let refused = self.scripted().reads_refused.pop_front();
+            if let Some(refusal) = refused {
+                return Err(refusal);
+            }
+            Ok(match self.scripted().streamed.take() {
+                None => read,
+                Some(pieces) => ResourceRepresentationStream {
+                    stream: Box::pin(futures::stream::iter(pieces.into_iter().map(Ok))),
+                    ..read
+                },
+            })
+        })
     }
 
     fn get_resource_graph<'a>(
@@ -200,15 +293,6 @@ impl ContentTransport for Content {
         resource_id: &'a ResourceId,
     ) -> BoxFuture<'a, Result<GetAnnotationsResponse, TransportError>> {
         self.held.get_annotations(resource_id)
-    }
-
-    fn get_anchored_text<'a>(&'a self, resource_id: &'a ResourceId) -> BoxFuture<'a, Answered> {
-        Box::pin(async move {
-            // The double keeps the ask, whoever answers it.
-            let held = self.held.get_anchored_text(resource_id).await;
-            let scripted = self.texts.lock().expect("the answers").pop_front();
-            scripted.unwrap_or(held)
-        })
     }
 
     fn get_conversation<'a>(
@@ -305,6 +389,13 @@ impl Transport for Gateway {
     }
 }
 
+/// A text a job sent: whose it is, what was said of it, and its file.
+pub struct Sent {
+    pub resource_id: ResourceId,
+    pub request: PutAnchoredTextRequest,
+    pub file: Value,
+}
+
 /// A knowledge base jobs are done for, and all that was sent it.
 pub struct Rig {
     pub kb: KbDid,
@@ -312,7 +403,7 @@ pub struct Rig {
     pub client: Arc<XynologClient>,
     pub transport: FaultyTransport,
     pub content: InMemoryContent,
-    texts: Arc<Mutex<VecDeque<Answered>>>,
+    scripted: Arc<Mutex<Scripted>>,
     taking: Arc<Mutex<BTreeMap<String, Taking>>>,
     parties: Arc<Parties>,
 }
@@ -367,6 +458,49 @@ pub fn job(id: &str, job_type: &str, params: Value, metadata: Value) -> Value {
     job
 }
 
+/// `content` holds `bytes` as the display of `resource_id`, and nothing else
+/// of it.
+pub fn hold_file(
+    content: &InMemoryContent,
+    resource_id: &ResourceId,
+    media_type: &str,
+    bytes: &[u8],
+) {
+    let bytes = bytes::Bytes::copy_from_slice(bytes);
+    content.seed(
+        resource_id,
+        ResourceRepresentation {
+            data: Binary(bytes),
+            content_type: media_type.to_owned(),
+        },
+    );
+}
+
+/// Somebody gives `resource_id`, whose display is in `content`, the text
+/// `outcome`, in place of the one `replaces` names. Answers its checksum.
+pub fn given_by_another(
+    content: &InMemoryContent,
+    resource_id: &ResourceId,
+    outcome: &ExtractionOutcome,
+    replaces: Option<String>,
+) -> String {
+    let [display, ..] = &content.representations(resource_id)[..] else {
+        panic!("{resource_id} is held")
+    };
+    let read_from = display.checksum.clone().expect("a display's checksum");
+    let file = serde_json::to_vec(&packed(outcome)).expect("a text is written");
+    let request = PutAnchoredTextRequest {
+        replaces,
+        ..PutAnchoredTextRequest::new(byte_source_of(file), read_from)
+    };
+    let adding = content
+        .put_anchored_text(resource_id, request)
+        .into_future();
+    let added = adding.now_or_never().expect("nothing is waited for");
+    let text = added.expect("the text is taken").representation;
+    text.checksum.expect("a text's checksum")
+}
+
 impl Rig {
     /// One whose stream names what a job awaits.
     pub fn for_a_job() -> Rig {
@@ -384,7 +518,8 @@ impl Rig {
     /// One whose stream names `channels`.
     pub fn naming(channels: &[&str]) -> Rig {
         let parties = Arc::new(Parties::default());
-        let playing = parties.clone();
+        let content = InMemoryContent::default();
+        let (playing, held) = (parties.clone(), content.clone());
         let transport = FaultyTransport::answering(
             channels,
             vec![FaultAction::Delay(A_MOMENT)],
@@ -392,10 +527,12 @@ impl Rig {
                 let resource_id = payload.get("resourceId").and_then(Value::as_str);
                 match (operation, resource_id) {
                     ("job:claim", _) => Ok(playing.handed(payload)),
-                    ("browse:resource-requested", Some(id)) => Ok(Some(json!({
-                        "resource": playing.descriptors.lock().expect("the resources")[id],
-                        "lastSequence": 1,
-                    }))),
+                    ("browse:resource-requested", _) => {
+                        let resource = playing.resource(payload, &held).expect("it is held");
+                        let mut next = playing.described_next.lock().expect("the next ones");
+                        next.pop_front();
+                        Ok(Some(json!({ "resource": resource, "lastSequence": 1 })))
+                    }
                     ("browse:annotation-requested", _) => {
                         let held = GetAnnotationResponse {
                             annotation: playing.annotation(payload).expect("it is held"),
@@ -423,7 +560,8 @@ impl Rig {
                 }
             },
         );
-        let (playing, wire) = (parties.clone(), transport.clone());
+        let (playing, held) = (parties.clone(), content.clone());
+        let wire = transport.clone();
         transport.refuse_when(move |operation, payload| match operation {
             "job:claim" => {
                 let refused = playing.claims_refused.lock().expect("the refusal").clone();
@@ -434,17 +572,10 @@ impl Rig {
                     )
                 })
             }
-            "browse:resource-requested" => {
+            "browse:resource-requested" => playing.resource(payload, &held).is_none().then(|| {
                 let id = payload["resourceId"].as_str().expect("a resource");
-                let described = playing
-                    .descriptors
-                    .lock()
-                    .expect("the resources")
-                    .contains_key(id);
-                (!described).then(|| {
-                    json!({ "code": "not-found", "message": format!("Resource not found: {id}") })
-                })
-            }
+                json!({ "code": "not-found", "message": format!("Resource not found: {id}") })
+            }),
             "browse:annotation-requested" => playing.annotation(payload).is_none().then(|| {
                 json!({
                     "code": "not-found",
@@ -464,8 +595,7 @@ impl Rig {
             }
             _ => None,
         });
-        let content = InMemoryContent::default();
-        let texts = Arc::default();
+        let scripted = Arc::default();
         let taking = Arc::default();
         let client = Arc::new(XynologClient::new(
             Arc::new(Gateway {
@@ -474,7 +604,7 @@ impl Rig {
             }),
             Arc::new(Content {
                 held: content.clone(),
-                texts: Arc::clone(&texts),
+                scripted: Arc::clone(&scripted),
             }),
             None,
             ClientOptions {
@@ -487,7 +617,7 @@ impl Rig {
             client,
             transport,
             content,
-            texts,
+            scripted,
             taking,
             parties,
         }
@@ -500,48 +630,84 @@ impl Rig {
         rig
     }
 
-    /// One with a PDF the Smelter answers `answer` of.
-    pub fn of_pdf(answer: Value) -> Rig {
+    /// One with a PDF, whose text nobody has made. What its bytes are is
+    /// nobody's here to say.
+    pub fn of_pdf() -> Rig {
         let rig = Rig::for_a_job();
-        rig.describe(&[json!({ "rel": "display", "mediaType": "application/pdf" })]);
-        let answer: AnchoredTextAnswer = serde_json::from_value(answer).expect("an answer");
-        rig.content.seed_anchored_text(&source(), answer);
+        rig.hold_file(&source(), "application/pdf", PDF);
         rig
     }
 
-    /// The gateway answers the next asks for a PDF's text with `answers`, in
-    /// order, and those after them as it is seeded.
-    pub fn answer_texts(&self, answers: Vec<Answered>) {
-        self.texts.lock().expect("the answers").extend(answers);
+    /// The same, whose display has the text `outcome`, or none for the reason
+    /// it gives.
+    pub fn with_text(self, outcome: Value) -> Rig {
+        let outcome = serde_json::from_value(outcome).expect("an outcome");
+        self.give_text(&source(), &outcome, None);
+        self
     }
 
-    /// Give the record and the gateway the resource, of `text`.
+    /// Somebody gives `resource_id`, whose display the gateway holds, the text
+    /// `outcome`, in place of the one `replaces` names. Answers its checksum.
+    pub fn give_text(
+        &self,
+        resource_id: &ResourceId,
+        outcome: &ExtractionOutcome,
+        replaces: Option<String>,
+    ) -> String {
+        given_by_another(&self.content, resource_id, outcome, replaces)
+    }
+
+    /// Give the gateway the resource, of `text`.
     pub fn text(&self, media_type: &str, text: &str) {
-        self.describe(&[json!({ "rel": "display", "mediaType": media_type })]);
-        self.content.seed(
-            &source(),
-            ResourceRepresentation {
-                data: Binary(text.as_bytes().to_vec().into()),
-                content_type: media_type.to_owned(),
-            },
-        );
+        self.hold_file(&source(), media_type, text.as_bytes());
     }
 
-    /// Give the record the resource, in these `representations`.
+    /// The gateway holds `bytes` as the display of `resource_id`, and nothing
+    /// else of it.
+    pub fn hold_file(&self, resource_id: &ResourceId, media_type: &str, bytes: &[u8]) {
+        hold_file(&self.content, resource_id, media_type, bytes);
+    }
+
+    /// The record says that the resource has these `representations`, whatever
+    /// the gateway holds.
     pub fn describe(&self, representations: &[Value]) {
-        self.parties
-            .descriptors
-            .lock()
-            .expect("the resources")
-            .insert(
-                SOURCE.to_owned(),
-                json!({
-                    "@context": "https://schema.org",
-                    "@id": SOURCE,
-                    "name": "A resource",
-                    "representations": representations,
-                }),
-            );
+        let mut described = self.parties.described.lock().expect("the descriptions");
+        described.insert(SOURCE.to_owned(), json!(representations));
+    }
+
+    /// The record says that of whichever resource it is asked about once the
+    /// next `asks` are answered, and of none after it.
+    pub fn describe_after(&self, asks: usize, representations: &[Value]) {
+        let next = &self.parties.described_next;
+        let mut next = next.lock().expect("the next descriptions");
+        next.extend((0..asks).map(|_| None));
+        next.push_back(Some(json!(representations)));
+    }
+
+    /// The gateway refuses the next read of a resource's bytes.
+    pub fn refuse_a_read(&self, refusal: TransportError) {
+        self.scripted().reads_refused.push_back(refusal);
+    }
+
+    /// The gateway refuses the next text it is sent.
+    pub fn refuse_a_text(&self, refusal: TransportError) {
+        self.scripted().texts_refused.push_back(refusal);
+    }
+
+    /// The next display that is read as a stream arrives as `pieces`, whatever
+    /// the gateway holds.
+    pub fn stream(&self, pieces: Vec<bytes::Bytes>) {
+        self.scripted().streamed = Some(pieces);
+    }
+
+    /// `happening` happens to what the gateway holds as the next text arrives
+    /// there.
+    pub fn as_a_text_is_sent(&self, happening: impl FnOnce(&InMemoryContent) + Send + 'static) {
+        self.scripted().meanwhile = Some(Box::new(happening));
+    }
+
+    fn scripted(&self) -> MutexGuard<'_, Scripted> {
+        self.scripted.lock().expect("the script")
     }
 
     /// Give the record the annotation `id` of the resource `resource_id`,
@@ -649,7 +815,11 @@ impl Rig {
     ) -> (Claims, HeldJob) {
         self.queue(job(JOB, job_type, params, metadata));
         let everything = serde_json::from_value(json!([
-            { "jobType": "yield" },
+            { "jobType": "yield", "params": { "yields": "resource" } },
+            {
+                "jobType": "yield",
+                "params": { "yields": "anchored-text", "mediaType": "application/pdf" },
+            },
             { "jobType": "mark", "params": { "motivation": "highlighting" } },
             { "jobType": "mark", "params": { "motivation": "commenting" } },
             { "jobType": "mark", "params": { "motivation": "assessing" } },
@@ -706,6 +876,25 @@ impl Rig {
             .iter()
             .map(|said| said["message"]["code"].as_str().expect("a code").to_owned())
             .collect()
+    }
+
+    /// Each text the job sent, and the file it sent it as. One that a test
+    /// gave a resource names no job.
+    pub fn texts(&self) -> Vec<Sent> {
+        let calls = self.content.calls().into_iter();
+        let texts = calls.filter_map(|call| match call {
+            ContentCall::PutAnchoredText {
+                resource_id,
+                request,
+                bytes,
+            } => Some(Sent {
+                resource_id,
+                request: *request,
+                file: serde_json::from_slice(&bytes).expect("a text is JSON"),
+            }),
+            _ => None,
+        });
+        texts.filter(|sent| sent.request.job_id.is_some()).collect()
     }
 
     /// Each batch the record took, with the resource it was committed on.

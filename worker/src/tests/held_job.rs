@@ -3,35 +3,54 @@
 use std::future::pending;
 use std::ops::ControlFlow;
 use std::pin::pin;
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 use tokio::sync::watch;
 use xynolog::errors::{TransportError, TransportErrorCode};
 use xynolog::prelude::JobNamespace;
-use xynolog::service_texts::{worker_messages_errors_not_served, worker_messages_job_mark};
+use xynolog::service_texts::{
+    worker_messages_errors_not_served, worker_messages_job_mark, worker_messages_job_yield,
+};
 use xynolog::types::ClaimOptions;
 use xynolog_logging::testing::logging;
-use xynolog_worker_jobs::testing::{JOB, Rig, SOURCE, instrument};
-use xynolog_worker_jobs::work::AtWork;
+use xynolog_worker_jobs::testing::{JOB, Rig, SOURCE};
 
 use crate::agent::channels;
+use crate::engine::DoesWith;
 use crate::held_job::hold;
 use crate::tests::{
-    Model, TEXT, a_little_passes, before_long, generating, jobs_of, knowledge_base, marking, marks,
-    no_compiler, said, saying, sequence,
+    Model, TEXT, a_little_passes, asking, at, before_long, generating, generations, giving_text,
+    jobs_of, knowledge_base, marking, marks, reading, said, saying, sequence, texts,
 };
 
 const PASSAGE: &str = "the first program";
 
-/// Hold the job the dispatcher has, until it is settled or `interrupted`
-/// answers.
+/// What a job to mark a resource is said to be done with here.
+fn instrument() -> Value {
+    json!([{ "name": "a-model", "provider": "ollama", "settings": { "temperature": 0 } }])
+}
+
+/// Hold the job the dispatcher has with an engine that has `model`, until it
+/// is settled or `interrupted` answers.
 async fn held<Why>(
     rig: &Rig,
-    model: &Model,
+    model: &Arc<Model>,
+    interrupted: impl Future<Output = Why>,
+) -> ControlFlow<Why> {
+    held_with(rig, &asking(model), interrupted).await
+}
+
+/// The same with an engine that does its jobs `with` that. It claims jobs of
+/// each kind: what it is handed is the test's to say.
+async fn held_with<Why>(
+    rig: &Rig,
+    with: &DoesWith<Model>,
     interrupted: impl Future<Output = Why>,
 ) -> ControlFlow<Why> {
     let every_job = serde_json::from_value(json!([
-        { "jobType": "yield" },
+        generations(),
+        texts(),
         marks("highlighting"),
         marks("commenting"),
     ]))
@@ -41,18 +60,11 @@ async fn held<Why>(
     let Some(Ok(job)) = handed else {
         panic!("no job was handed over")
     };
-    let instrument = instrument();
-    let at = AtWork {
-        client: &rig.client,
-        kb: &rig.kb,
-        model,
-        instrument: &instrument,
-    };
-    hold(&at, &no_compiler(), &claims, job, pin!(interrupted)).await
+    hold(&at(rig), with, &claims, job, pin!(interrupted)).await
 }
 
 /// The same, where nothing interrupts it.
-async fn held_to_its_end(rig: &Rig, model: &Model) {
+async fn held_to_its_end(rig: &Rig, model: &Arc<Model>) {
     let left = before_long(held(rig, model, pending::<()>())).await;
     assert_eq!(left, ControlFlow::Continue(()));
 }
@@ -68,7 +80,7 @@ fn with_a_job() -> Rig {
 /// it was done with.
 fn says_what_it_was_done_with(rig: &Rig, channels: &[&str]) {
     for channel in channels {
-        assert_eq!(rig.instruments(channel), [json!(instrument())], "{channel}");
+        assert_eq!(rig.instruments(channel), [instrument()], "{channel}");
     }
 }
 
@@ -132,7 +144,12 @@ async fn a_yield_job_is_started_and_completes_with_the_resource_it_made() {
     };
     assert_eq!(completion["jobType"], "yield");
     assert_eq!(completion["result"]["resourceName"], "Generated");
-    says_what_it_was_done_with(&rig, &["job:start", "mark:commit", "job:complete"]);
+    // Each says the settings it was made with, which are the job's own.
+    let started = &rig.instruments("job:start")[0];
+    assert!(started[0]["settings"]["maxTokens"].is_number(), "{started}");
+    for channel in ["mark:commit", "job:complete"] {
+        assert_eq!(rig.instruments(channel)[0], *started, "{channel}");
+    }
 }
 
 /// What the gateway refuses is the settle: the job is released all the same,
@@ -289,6 +306,41 @@ async fn a_job_its_claim_does_not_accept_is_started_and_fails_for_good_unread() 
             &json!(false)
         )
     );
+}
+
+/// Each is claimed for all the same: the engine has no way to do it (G4, W8).
+#[tokio::test(start_paused = true)]
+async fn a_job_the_engine_has_nothing_to_do_it_with_fails_for_good_unread() {
+    let asked = Model::finding(&[]);
+    for (job, with, called) in [
+        (
+            giving_text(JOB),
+            asking(&asked),
+            worker_messages_job_yield("anchored-text"),
+        ),
+        (
+            generating(JOB),
+            reading(),
+            worker_messages_job_yield("resource"),
+        ),
+        (
+            marking(JOB, "highlighting"),
+            reading(),
+            worker_messages_job_mark("highlighting"),
+        ),
+    ] {
+        let rig = knowledge_base();
+        rig.queue_for_whoever_claims(job);
+        let left = before_long(held_with(&rig, &with, pending::<()>())).await;
+        assert_eq!(left, ControlFlow::Continue(()));
+        assert_eq!(sequence(&rig), ["job:claim", "job:start", "job:fail"]);
+        let [failure] = &rig.sent("job:fail")[..] else {
+            panic!("it fails once")
+        };
+        assert_eq!(failure["error"], worker_messages_errors_not_served(&called));
+        assert_eq!(failure["failureClass"], "deterministic");
+        assert_eq!(rig.instruments("job:start"), rig.instruments("job:fail"));
+    }
 }
 
 #[tokio::test(start_paused = true)]

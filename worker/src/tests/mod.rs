@@ -19,15 +19,18 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 use tokio::sync::{Semaphore, watch};
 use xynolog::service_tables::worker_messages;
-use xynolog::types::{InferenceProvider, WorkerEngineConfig};
+use xynolog::types::{Engine, InferenceProvider, WorkerEngineConfig};
 use xynolog_inference::client::{InferenceClient, InferenceResponse, Limits, StructuredResponse};
 use xynolog_inference::error::InferenceError;
 use xynolog_logging::testing::logged_by;
+use xynolog_pdf_text::extraction::ReadsPdfs;
+use xynolog_pdf_text::scripted::{ENGINE, READER, ScriptedTexts, installed};
 use xynolog_typst::TypstCompiler;
+use xynolog_worker_jobs::instrument::of_programs;
 use xynolog_worker_jobs::testing::{Rig, SOURCE, job, window};
 
 use crate::agent::channels;
-use crate::engine::{EngineAtWork, There};
+use crate::engine::{DoesWith, EngineAtWork, There};
 
 /// How long what must happen is waited for, where the clock is the test's.
 pub(super) const BEFORE_LONG: Duration = Duration::from_secs(5);
@@ -227,6 +230,7 @@ pub(super) fn generating(id: &str) -> Value {
         "representations": [],
     });
     let params = json!({
+        "yields": "resource",
         "title": "Generated",
         "storageUri": format!("file://generated/{id}.md"),
         "context": {
@@ -238,6 +242,12 @@ pub(super) fn generating(id: &str) -> Value {
     job(id, "yield", params, json!({}))
 }
 
+/// A job `id` to give the resource, a PDF, its text.
+pub(super) fn giving_text(id: &str) -> Value {
+    let params = json!({ "yields": "anchored-text", "mediaType": "application/pdf" });
+    job(id, "yield", params, json!({}))
+}
+
 /// The compiler of a job that makes no PDF.
 pub(super) fn no_compiler() -> TypstCompiler {
     TypstCompiler::running(
@@ -246,13 +256,20 @@ pub(super) fn no_compiler() -> TypstCompiler {
     )
 }
 
-/// Where the engines of the agent work, at the knowledge base of `rig`.
+/// Where the engines of the agent work, at the knowledge base of `rig`, which
+/// has no PDF.
 pub(super) fn at(rig: &Rig) -> Arc<There> {
+    with_readers(rig, Arc::new(ScriptedTexts::default()))
+}
+
+/// The same, where `readers` read a PDF.
+pub(super) fn with_readers(rig: &Rig, readers: Arc<dyn ReadsPdfs>) -> Arc<There> {
     Arc::new(There {
         client: rig.client.clone(),
         kb: rig.kb.clone(),
         domain: "test.local".to_owned(),
         compiler: Arc::new(no_compiler()),
+        readers,
     })
 }
 
@@ -260,6 +277,44 @@ pub(super) fn at(rig: &Rig) -> Arc<There> {
 /// offers an engine them.
 pub(super) fn marks(motivation: &str) -> Value {
     json!({ "jobType": "mark", "params": { "motivation": motivation } })
+}
+
+/// The jobs that write a resource, as such an entry offers them.
+pub(super) fn generations() -> Value {
+    json!({ "jobType": "yield", "params": { "yields": "resource" } })
+}
+
+/// The jobs that give a PDF its text, as an engine that reads PDFs claims them.
+pub(super) fn texts() -> Value {
+    json!({
+        "jobType": "yield",
+        "params": { "yields": "anchored-text", "mediaType": "application/pdf" },
+    })
+}
+
+/// What an engine does its jobs with whose model is `model`.
+pub(super) fn asking(model: &Arc<Model>) -> Arc<DoesWith<Model>> {
+    Arc::new(DoesWith::Model {
+        engine: Engine {
+            provider: model.provider(),
+            model: model.named.to_owned(),
+        },
+        model: model.clone(),
+    })
+}
+
+/// What an engine does its jobs with that reads files.
+pub(super) fn reading() -> Arc<DoesWith<Model>> {
+    let programs = vec![installed(READER), installed(ENGINE)];
+    Arc::new(DoesWith::Programs(of_programs(programs)))
+}
+
+/// What a job is said to be done with by an engine that reads files.
+pub(super) fn both_programs() -> Value {
+    json!([
+        { "name": READER, "version": "1.0" },
+        { "name": ENGINE, "version": "1.0" },
+    ])
 }
 
 /// The engine `model` is, offered `jobs` at `rig`'s knowledge base.
@@ -270,7 +325,14 @@ pub(super) fn engine(rig: &Rig, model: &Arc<Model>, jobs: Value) -> Arc<EngineAt
         "baseUrl": "http://127.0.0.1:1",
     }))
     .expect("an engine's entry");
-    Arc::new(EngineAtWork::new(&stated, model.clone(), &rig.client))
+    Arc::new(EngineAtWork::new(&stated, asking(model), &rig.client))
+}
+
+/// The engine that reads PDFs at `rig`'s knowledge base.
+pub(super) fn reader(rig: &Rig) -> Arc<EngineAtWork<Model>> {
+    let stated: WorkerEngineConfig =
+        serde_json::from_value(json!({ "reads": ["application/pdf"] })).expect("an engine's entry");
+    Arc::new(EngineAtWork::new(&stated, reading(), &rig.client))
 }
 
 /// The ids of the jobs `channel` was sent of, in order.

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use opentelemetry::trace::{SpanKind, Status};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use xynolog::errors::TransportError;
 use xynolog::types::KbDid;
@@ -14,7 +14,8 @@ use xynolog_worker_jobs::testing::recorded::{Attributes, counted, recorded_kb, s
 use xynolog_worker_jobs::testing::{JOB, Rig, SOURCE};
 
 use crate::tests::{
-    Model, a_little_passes, at, before_long, engine, generating, knowledge_base, marking, marks,
+    Model, a_little_passes, at, before_long, engine, generating, generations, giving_text,
+    knowledge_base, marking, marks, reader,
 };
 
 /// A knowledge base named `name`, whose dispatcher has `job`, and whose
@@ -180,10 +181,9 @@ async fn a_job_held_when_the_worker_is_told_to_stop_is_counted_as_failed() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_yield_job_states_no_motivation() {
+async fn a_yield_job_states_what_it_yields_and_no_motivation() {
     let rig = at_a_kb("job-yield", generating(JOB));
-    let jobs = json!({ "jobType": "yield" });
-    worked(&rig, &Model::finding(&[]), jobs, async {}).await;
+    worked(&rig, &Model::finding(&[]), generations(), async {}).await;
 
     let spans = spans_of(&rig.kb);
     let (_, attributes) = spans
@@ -191,6 +191,32 @@ async fn a_yield_job_states_no_motivation() {
         .find(|(span, _)| span.name == "job:yield")
         .expect("the job's span");
     assert!(!attributes.contains_key("job.motivation"));
-    let filed = of(&[("job.type", "yield"), ("job.outcome", "completed")]);
+    assert_eq!(attributes["job.yields"], "resource");
+    let filed = of(&[
+        ("job.type", "yield"),
+        ("job.yields", "resource"),
+        ("job.outcome", "completed"),
+    ]);
+    assert_eq!(job_counts(&rig.kb), [(filed, 1)]);
+}
+
+/// What the resource displays here is no PDF, so there is nothing to give it.
+#[tokio::test(start_paused = true)]
+async fn a_job_for_a_text_is_counted_as_one() {
+    let rig = at_a_kb("job-text", giving_text(JOB));
+    let (engine, there, stopping) = (reader(&rig), at(&rig), CancellationToken::new());
+    let stop = async {
+        a_little_passes().await;
+        stopping.cancel();
+    };
+    before_long(async { tokio::join!(engine.work(&there, &stopping), stop) })
+        .await
+        .0
+        .expect("it was told to stop");
+    let filed = of(&[
+        ("job.type", "yield"),
+        ("job.yields", "anchored-text"),
+        ("job.outcome", "completed"),
+    ]);
     assert_eq!(job_counts(&rig.kb), [(filed, 1)]);
 }

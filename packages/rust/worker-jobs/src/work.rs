@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 
 use xynolog::client::XynologClient;
-use xynolog::types::{HeldJobRecord, Instrument, JobCheckpoint, JobReached, KbDid, UnitCursor};
+use xynolog::types::{
+    HeldJobRecord, Instrument, JobCheckpoint, JobReached, KbDid, UnitCursor, YieldJobParams,
+};
 
 /// Whom a job is done for, and with what.
 pub struct AtWork<'a, Model> {
@@ -19,6 +21,14 @@ pub struct AtWork<'a, Model> {
     /// What the job is done with, as its start, what it makes, and its
     /// completion or its work's failure state it.
     pub instrument: &'a [Instrument],
+}
+
+/// What a `yield` job yields, as its description states it.
+pub fn yields_of(description: &YieldJobParams) -> &'static str {
+    match description {
+        YieldJobParams::GenerationJobParams(params) => params.yields.as_str(),
+        YieldJobParams::AnchoredTextJobParams(params) => params.yields.as_str(),
+    }
 }
 
 /// How a job's work ended, where nothing failed.

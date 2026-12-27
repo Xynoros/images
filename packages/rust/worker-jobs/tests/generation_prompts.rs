@@ -30,7 +30,7 @@ fn said(asked: Value, focus: Value, shared: Value, written_as: SupportedMediaTyp
         &[shared],
     );
     let job = with(
-        json!({ "storageUri": "file://generated/out" }),
+        json!({ "yields": "resource", "storageUri": "file://generated/out" }),
         &[asked, json!({ "context": context })],
     );
     let params: GenerationJobParams = serde_json::from_value(job).expect("a yield job's params");
@@ -248,7 +248,7 @@ Requirements:
 fn logging_a_task_and_a_structure_of_a_job_s_own() {
     logging();
     let job = json!({
-        "title": "Engines", "storageUri": "file://generated/out", "prompt": "Keep it light.",
+        "yields": "resource", "title": "Engines", "storageUri": "file://generated/out", "prompt": "Keep it light.",
         "task": "Write a limerick.", "structure": "three stanzas",
         "context": {
             "focus": on_a_resource(json!({})), "graph": { "nodes": [], "edges": [] }, "metadata": {},

@@ -14,7 +14,7 @@ use crate::agent::{channels, unsigned, work};
 use crate::engine::EngineAtWork;
 use crate::tests::{
     Model, a_little_passes, at, before_long, engine, jobs_of, knowledge_base, marking, marks,
-    sequence,
+    reader, sequence,
 };
 use crate::unserved::Unserved;
 
@@ -69,12 +69,14 @@ async fn all_that_is_sent_before_a_job_is_handed_over_is_each_engine_s_claim() {
     assert_eq!(before_long(working).await.0, Ok(()));
 }
 
-/// A client may ask as soon as the agent is confirmed.
+/// A client may ask as soon as the agent is confirmed. An engine that reads
+/// files has no model, and so no limits (M1).
 #[tokio::test(start_paused = true)]
 async fn the_engines_limits_are_answered_from_before_any_claim_is_taken() {
     let rig = knowledge_base();
     let models = [Model::called("model-1"), Model::called("model-2")];
-    let engines = two_engines(&rig, [&models[0], &models[1]]);
+    let mut engines = two_engines(&rig, [&models[0], &models[1]]);
+    engines.insert(1, reader(&rig));
     let (there, stopping) = (at(&rig), CancellationToken::new());
     let _never_taken = rig.hold("job:claim");
     let asking = async {
