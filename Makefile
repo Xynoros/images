@@ -55,7 +55,7 @@ check-e2e:
 lock-e2e:
 	@./scripts/lock-e2e.sh
 
-## test-service-suites: Protocol's conformance suites for the smelter, gateway, dispatcher, archivist, weaver, worker and librarian images, each in a test image built FROM its service's, beside the broker and the stores it needs (Docker)
+## test-service-suites: Protocol's conformance suites for the smelter, gateway, dispatcher, Steward, archivist, weaver, worker and librarian, each in a test image built FROM its service's, beside the broker and the stores it needs (Docker)
 test-service-suites:
 	@./scripts/test-service-suites.sh
 
@@ -63,7 +63,7 @@ test-service-suites:
 test-no-hard-links:
 	@./scripts/test-no-hard-links.sh
 
-## test-locked-down: What PDFium and Tesseract get at when a file has taken them over, and that they read as before, in the Smelter's image beside a Smelter; `make smelter` builds the image (Docker)
+## test-locked-down: What PDFium and Tesseract get at when a file has taken them over, and that they read as before, in the Worker's image beside a Worker; `make worker` builds the image (Docker)
 test-locked-down:
 	@./scripts/test-locked-down.sh
 

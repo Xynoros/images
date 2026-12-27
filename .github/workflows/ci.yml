@@ -629,7 +629,7 @@ jobs:
   # service is held to moves with Protocol, the SDK, the cli's broker and
   # stores and every image a suite starts.
   service-suites:
-    name: The ${{ matrix.suite }} image passes Protocol's suite for it
+    name: Protocol's ${{ matrix.suite }} suite passes
     needs: [checks, sdk, images, service-suites-harness]
     runs-on: ubuntu-latest
     permissions:
