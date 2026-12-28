@@ -32,11 +32,13 @@ use xynolog::service_texts::{
     gateway_messages_messages_not_an_id, gateway_messages_messages_not_found,
     gateway_messages_messages_not_json, gateway_messages_messages_refusal_rate,
     gateway_messages_messages_refused_media_token, gateway_messages_messages_refused_token,
+    gateway_messages_messages_representation_not_found,
     gateway_messages_messages_resource_not_found, gateway_messages_messages_run_not_found,
     gateway_messages_messages_too_large,
 };
 use xynolog::types::{
-    ConversationId, ErrorResponse, LimitRefusal, LimitRefusalCode, ResourceId, RunId, TurnId,
+    ConversationId, ErrorResponse, LimitRefusal, LimitRefusalCode, RepresentationNotFoundCode,
+    ResourceId, RunId, TurnId,
 };
 use xynolog_http_service::bearer_token;
 
@@ -260,6 +262,26 @@ impl ApiError {
 
     pub fn not_found() -> ApiError {
         ApiError::new(StatusCode::NOT_FOUND, gateway_messages_messages_not_found())
+    }
+
+    /// The 404 of a resource: the knowledge base does not have it, or it does
+    /// not have the bytes asked for.
+    pub fn not_held(missing: RepresentationNotFoundCode) -> ApiError {
+        let message = match missing {
+            RepresentationNotFoundCode::Resource => gateway_messages_messages_resource_not_found(),
+            RepresentationNotFoundCode::Representation => {
+                gateway_messages_messages_representation_not_found()
+            }
+        };
+        ApiError::stating(
+            StatusCode::NOT_FOUND,
+            ErrorResponse {
+                error: message,
+                code: Some(missing.as_str().to_owned()),
+                hint: None,
+                details: None,
+            },
+        )
     }
 
     /// The 404 for a conversation the knowledge base does not have.
@@ -621,12 +643,7 @@ impl<S: Send + Sync> FromRequestParts<S> for ResourcePath {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        let no_resource = || {
-            ApiError::new(
-                StatusCode::NOT_FOUND,
-                gateway_messages_messages_resource_not_found(),
-            )
-        };
+        let no_resource = || ApiError::not_held(RepresentationNotFoundCode::Resource);
         let Path(id) = Path::<String>::from_request_parts(parts, state)
             .await
             .map_err(|_| no_resource())?;

@@ -7,15 +7,19 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
-use xynolog::bus::reply_channels_for;
-use xynolog::channels::{BrowseResourceRequested, Channel};
+use xynolog::anchored_text::unpack_anchored_text;
 use xynolog::client::{ClientOptions, ClientTiming, XynologClient};
-use xynolog::testing::{FaultyTransport, InMemoryContent};
-use xynolog::transport::Transport;
+use xynolog::errors::TransportError;
+use xynolog::testing::FaultyTransport;
+use xynolog::transport::{BoxFuture, ContentTransport, Transport, Upload};
 use xynolog::types::{
-    Agent, AnchoredTextFieldsFormat, Annotation, AnnotationId, Binary, ConversationId,
-    InferenceLimits, InferenceProvider, Motivation, ResourceDescriptor, ResourceId,
-    ResourceRepresentation, SmeltSettledOutcome, UserId,
+    AddRepresentationResponse, Agent, AnchoredTextAbsent, AnchoredTextAbsentKind,
+    AnchoredTextAnswer, Annotation, AnnotationId, Conversation, ConversationId,
+    ConversationRunDetail, CreateResourceResponse, ExtractionOutcome, GetAnnotationsResponse,
+    GetResourceResponse, InferenceLimits, InferenceProvider, Motivation, PutAnchoredTextRequest,
+    PutBinaryRequest, PutGivenTextRequest, PutMessageRequest, PutRepresentationRequest,
+    ResourceDescriptor, ResourceId, ResourceRepresentation, ResourceRepresentationStream, RunId,
+    SmeltSettledOutcome, TurnId, UserId,
 };
 use xynolog_graph::store::{
     EntityTypeCount, GraphConnection, GraphError, GraphReader, Reference, ResourceListing,
@@ -669,6 +673,25 @@ pub enum Text {
     Held(Value),
 }
 
+impl Text {
+    pub fn answer(&self) -> AnchoredTextAnswer {
+        let absent = |kind| AnchoredTextAnswer::AnchoredTextAbsent(AnchoredTextAbsent { kind });
+        match self {
+            Text::NotYet => absent(AnchoredTextAbsentKind::NotYet),
+            Text::NoMap => absent(AnchoredTextAbsentKind::NoMap),
+            Text::Held(file) => match unpack_anchored_text(file.to_string().as_bytes()) {
+                Ok(ExtractionOutcome::ExtractedText(text)) => {
+                    AnchoredTextAnswer::ExtractedText(text)
+                }
+                Ok(ExtractionOutcome::ExtractionDeclined(declined)) => {
+                    AnchoredTextAnswer::ExtractionDeclined(declined)
+                }
+                Err(unread) => panic!("{file} is no text: {unread}"),
+            },
+        }
+    }
+}
+
 /// An anchored text of these words.
 pub fn extracted(words: &str) -> Text {
     Text::Held(json!({"method": "pdf-text-layer", "text": words, "lines": []}))
@@ -679,108 +702,158 @@ pub fn declined(reason: &str) -> Text {
     Text::Held(json!({"declined": reason}))
 }
 
-/// Have `content` hold an anchored text as a file of a resource, and give
-/// what the resource, whose display has `checksum`, says of the file.
-pub fn hold_text(
-    content: &InMemoryContent,
-    of: &ResourceId,
-    checksum: &str,
-    text: &Value,
-) -> Value {
-    let bytes = serde_json::to_vec(text).expect("a text writes as JSON");
-    let media_type = AnchoredTextFieldsFormat::ApplicationVndXynologAnchoredTextPlusJson.as_str();
-    content.seed(
-        of,
-        ResourceRepresentation {
-            data: Binary(bytes.into()),
-            content_type: media_type.to_owned(),
-        },
-    );
-    let [file] = &content.representations(of)[..] else {
-        panic!("one file is held");
-    };
-    json!({
-        "rel": "anchored-text", "mediaType": media_type,
-        "checksum": file.checksum, "contentChecksum": checksum,
-    })
+/// What answers each read of a resource's text with the next answer stated of
+/// it, and with the last of them from then on. One nothing was stated of is
+/// not there, and nothing else is asked for.
+#[derive(Default)]
+struct InTurn {
+    stated: Mutex<BTreeMap<ResourceId, VecDeque<AnchoredTextAnswer>>>,
+    asked: Asked<ResourceId>,
 }
 
-/// A client of a knowledge base that is asked only for anchored texts. It
-/// describes a resource with each text stated of it, in turn, and with the
-/// last of them from then on. One nothing was stated of is not there.
+impl ContentTransport for InTurn {
+    fn get_anchored_text<'a>(
+        &'a self,
+        resource_id: &'a ResourceId,
+    ) -> BoxFuture<'a, Result<AnchoredTextAnswer, TransportError>> {
+        Box::pin(async move {
+            self.asked.of(resource_id.clone()).await;
+            let mut stated = self.stated.lock().expect("no holder of the lock panicked");
+            let answer = stated.get_mut(resource_id).and_then(|answers| {
+                if answers.len() == 1 {
+                    answers.front().cloned()
+                } else {
+                    answers.pop_front()
+                }
+            });
+            answer.ok_or_else(|| {
+                let said = format!("nothing is stated of the text of {resource_id}");
+                TransportError::of_status(said, 404, None)
+            })
+        })
+    }
+
+    fn put_binary(&self, _: PutBinaryRequest) -> Upload<CreateResourceResponse> {
+        unreachable!("a text is read")
+    }
+
+    fn put_representation(
+        &self,
+        _: &ResourceId,
+        _: PutRepresentationRequest,
+    ) -> Upload<AddRepresentationResponse> {
+        unreachable!("a text is read")
+    }
+
+    fn put_anchored_text(
+        &self,
+        _: &ResourceId,
+        _: PutAnchoredTextRequest,
+    ) -> Upload<AddRepresentationResponse> {
+        unreachable!("a text is read")
+    }
+
+    fn put_message(
+        &self,
+        _: &ConversationId,
+        _: &TurnId,
+        _: PutMessageRequest,
+    ) -> Upload<CreateResourceResponse> {
+        unreachable!("a text is read")
+    }
+
+    fn put_given_text(&self, _: PutGivenTextRequest) -> Upload<CreateResourceResponse> {
+        unreachable!("a text is read")
+    }
+
+    fn get_binary<'a>(
+        &'a self,
+        _: &'a ResourceId,
+        _: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<ResourceRepresentation, TransportError>> {
+        unreachable!("a text is read")
+    }
+
+    fn get_binary_stream<'a>(
+        &'a self,
+        _: &'a ResourceId,
+        _: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<ResourceRepresentationStream, TransportError>> {
+        unreachable!("a text is read")
+    }
+
+    fn get_resource_graph<'a>(
+        &'a self,
+        _: &'a ResourceId,
+    ) -> BoxFuture<'a, Result<GetResourceResponse, TransportError>> {
+        unreachable!("a text is read")
+    }
+
+    fn get_annotations<'a>(
+        &'a self,
+        _: &'a ResourceId,
+    ) -> BoxFuture<'a, Result<GetAnnotationsResponse, TransportError>> {
+        unreachable!("a text is read")
+    }
+
+    fn get_conversation<'a>(
+        &'a self,
+        _: &'a ConversationId,
+    ) -> BoxFuture<'a, Result<Conversation, TransportError>> {
+        unreachable!("a text is read")
+    }
+
+    fn get_conversation_run<'a>(
+        &'a self,
+        _: &'a ConversationId,
+        _: &'a RunId,
+    ) -> BoxFuture<'a, Result<ConversationRunDetail, TransportError>> {
+        unreachable!("a text is read")
+    }
+}
+
+/// A client of a knowledge base that is asked only for anchored texts.
 pub struct Texts {
     pub client: XynologClient,
-    described: Arc<Mutex<BTreeMap<String, VecDeque<Value>>>>,
-    content: InMemoryContent,
-    transport: FaultyTransport,
+    answering: Arc<InTurn>,
 }
 
 impl Texts {
     pub fn none() -> Texts {
-        let described: Arc<Mutex<BTreeMap<String, VecDeque<Value>>>> = Arc::default();
-        let content = InMemoryContent::new();
-        let stated = described.clone();
-        let channels = reply_channels_for(&[BrowseResourceRequested::NAME]);
-        let transport = FaultyTransport::answering(&channels, Vec::new(), move |_, asked| {
-            let mut stated = stated.lock().expect("no holder of the lock panicked");
-            let resource = asked["resourceId"].as_str().unwrap_or_default();
-            let Some(turns) = stated.get_mut(resource) else {
-                return Err(format!("nothing is stated of the text of {resource}"));
-            };
-            let last = turns.len() == 1;
-            let turn = if last {
-                turns.front().cloned()
-            } else {
-                turns.pop_front()
-            };
-            Ok(Some(json!({"resource": turn, "lastSequence": 1})))
-        });
+        let answering = Arc::new(InTurn::default());
+        // No text is asked for over the bus.
+        let bus = FaultyTransport::new(&[], Vec::new());
         Texts {
-            client: client_over(Arc::new(transport.clone()), &content),
-            described,
-            content,
-            transport,
+            client: client_over(Arc::new(bus), answering.clone()),
+            answering,
         }
     }
 
-    /// State what a resource, whose bytes have `checksum`, says of its text
-    /// at each time it is asked.
-    pub fn says(&mut self, resource: &str, checksum: &str, texts: &[Text]) {
-        let describing = |text: &Text| {
-            let media_type = match text {
-                Text::NoMap => "text/plain",
-                Text::NotYet | Text::Held(_) => "application/pdf",
-            };
-            let mut files =
-                vec![json!({"rel": "display", "mediaType": media_type, "checksum": checksum})];
-            if let Text::Held(text) = text {
-                files.push(hold_text(&self.content, &id(resource), checksum, text));
-            }
-            wire(&described(resource, json!({"representations": files})))
-        };
-        let turns = texts.iter().map(describing).collect();
+    /// State what is said of a resource's text at each time it is asked for.
+    pub fn says(&mut self, resource: &str, texts: &[Text]) {
+        let answers = texts.iter().map(Text::answer).collect();
         let mut stated = self
-            .described
+            .answering
+            .stated
             .lock()
             .expect("no holder of the lock panicked");
-        stated.insert(resource.to_owned(), turns);
+        stated.insert(id(resource), answers);
     }
 
     /// The resources whose text was asked for, in order.
     pub fn asked(&self) -> Vec<ResourceId> {
-        let emitted = self.transport.emitted();
-        emitted
-            .iter()
-            .map(|frame| read(&frame.bus_frame.payload["resourceId"]))
-            .collect()
+        self.answering.asked.all()
     }
 }
 
-/// The SDK's client over a stream, reading the files `content` holds.
-pub fn client_over(transport: Arc<dyn Transport>, content: &InMemoryContent) -> XynologClient {
+/// The SDK's client over a stream, reading what `content` answers.
+pub fn client_over(
+    transport: Arc<dyn Transport>,
+    content: Arc<dyn ContentTransport>,
+) -> XynologClient {
     XynologClient::new(
         transport,
-        Arc::new(content.clone()),
+        content,
         None,
         ClientOptions {
             timing: ClientTiming::default(),

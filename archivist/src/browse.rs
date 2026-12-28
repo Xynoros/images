@@ -87,22 +87,18 @@ fn body_items(annotation: &Value) -> Vec<&Value> {
     }
 }
 
-/// What the JSON-LD route answers: the resource and its annotations. None for
-/// a resource with no events.
+/// The description of the resource of `view`: the resource and its
+/// annotations.
 pub fn resource_graph(
     archivist: &Archivist,
-    resource_id: &str,
-) -> Result<Option<GetResourceResponse>, Refusal> {
-    let view = tokio::task::block_in_place(|| archivist.record().view(resource_id))?;
-    let Some(mut view) = view else {
-        return Ok(None);
-    };
+    mut view: Object,
+) -> Result<GetResourceResponse, Refusal> {
     let names = names(archivist);
     let annotations = Value::Array(annotations_of(&mut view));
-    Ok(Some(GetResourceResponse {
+    Ok(GetResourceResponse {
         resource: named(member(&mut view, "resource")?, &names, "a resource")?,
         annotations: named(annotations, &names, "a resource's annotations")?,
-    }))
+    })
 }
 
 /// A resource's descriptor and the sequence number of its last event. Its

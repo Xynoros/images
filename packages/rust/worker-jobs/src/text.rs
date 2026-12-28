@@ -69,7 +69,7 @@ impl Content {
 }
 
 /// A checksum as a representation states it.
-fn hexadecimal(digest: impl AsRef<[u8]>) -> String {
+pub(crate) fn hexadecimal(digest: impl AsRef<[u8]>) -> String {
     let digits = digest.as_ref().iter();
     digits.map(|byte| format!("{byte:02x}")).collect()
 }

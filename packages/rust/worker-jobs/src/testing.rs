@@ -22,7 +22,9 @@ use std::time::Duration;
 
 use futures::FutureExt;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use tokio::sync::watch;
+use xynolog::anchored_text::{anchored_text_checksum, unpack_anchored_text};
 use xynolog::bus::reply_channels_for;
 use xynolog::claims::{Claims, HeldJob, JOB_CLAIM_CHANNELS, JOB_COMMIT_CHANNELS, Worker};
 use xynolog::client::{ClientOptions, ClientTiming, XynologClient};
@@ -37,16 +39,19 @@ use xynolog::transport::{
     ResourceHold, Transport, Upload,
 };
 use xynolog::types::{
-    AddRepresentationResponse, Annotation, Binary, BrowseAnnotationRequest, BusFrame,
-    ConnectionState, Conversation, ConversationId, ConversationRunDetail, CreateResourceResponse,
-    Envelope, ExtractionOutcome, GetAnnotationResponse, GetAnnotationsResponse,
-    GetResourceResponse, InferenceLimits, Instrument, JobFilter, JobRegisterWorkersCommand, KbDid,
-    PutAnchoredTextRequest, PutBinaryRequest, PutGivenTextRequest, PutMessageRequest,
-    PutRepresentationRequest, ResourceId, ResourceRepresentation, ResourceRepresentationStream,
-    RunId, TurnId, byte_source_of,
+    AddRepresentationResponse, AnchoredTextAbsent, AnchoredTextAnswer, Annotation, Binary,
+    BrowseAnnotationRequest, BusFrame, ConnectionState, Conversation, ConversationId,
+    ConversationRunDetail, CreateResourceResponse, Envelope, ExtractionOutcome,
+    GetAnnotationResponse, GetAnnotationsResponse, GetResourceResponse, InferenceLimits,
+    Instrument, JobFilter, JobRegisterWorkersCommand, KbDid, PutAnchoredTextRequest,
+    PutBinaryRequest, PutGivenTextRequest, PutMessageRequest, PutRepresentationRequest,
+    ResourceDescriptor, ResourceId, ResourceRepresentation, ResourceRepresentationStream, RunId,
+    TurnId, byte_source_of,
 };
 use xynolog_inference::client::Limits;
 use xynolog_pdf_text::packed::packed;
+
+use crate::text::hexadecimal;
 
 /// The resource the jobs here are about.
 pub const SOURCE: &str = "res-source";
@@ -259,6 +264,15 @@ impl Parties {
         }))
     }
 
+    /// As `resource`, to one that asks: what the record says the next time it
+    /// is asked is another's.
+    fn told_of(&self, asked: &Map<String, Value>, content: &InMemoryContent) -> Option<Value> {
+        let resource = self.resource(asked, content);
+        let mut next = self.described_next.lock().expect("the next descriptions");
+        next.pop_front();
+        resource
+    }
+
     /// The annotation `asked` for, where the record holds it.
     fn annotation(&self, asked: &Map<String, Value>) -> Option<Annotation> {
         let asked: BrowseAnnotationRequest =
@@ -276,7 +290,8 @@ type Meanwhile = Box<dyn FnOnce(&InMemoryContent) + Send>;
 /// it is sent, where that is not what the SDK's double of it does.
 #[derive(Default)]
 struct Scripted {
-    /// What it refuses the next reads of a resource's bytes with.
+    /// What it refuses the next reads of a resource's bytes, or of its text,
+    /// with.
     reads_refused: VecDeque<TransportError>,
     /// The pieces the next display that is read as a stream arrives in.
     streamed: Option<Vec<bytes::Bytes>>,
@@ -293,10 +308,40 @@ struct Scripted {
 /// what a test scripts.
 struct Content {
     held: InMemoryContent,
+    parties: Arc<Parties>,
     scripted: Arc<Mutex<Scripted>>,
 }
 
 impl Content {
+    /// The text of the content the record says `resource_id` has, or why there
+    /// is none; or none, where the record has no such resource.
+    fn text_of(&self, resource_id: &ResourceId) -> Option<AnchoredTextAnswer> {
+        let asked = Map::from_iter([("resourceId".to_owned(), json!(resource_id))]);
+        let resource = self.parties.told_of(&asked, &self.held)?;
+        let resource: ResourceDescriptor = serde_json::from_value(resource).expect("a resource");
+        let checksum = match anchored_text_checksum(&resource) {
+            Ok(checksum) => checksum,
+            Err(kind) => {
+                let absent = AnchoredTextAbsent { kind };
+                return Some(AnchoredTextAnswer::AnchoredTextAbsent(absent));
+            }
+        };
+        let mut calls = self.held.calls().into_iter();
+        let file = calls.find_map(|call| match call {
+            ContentCall::PutAnchoredText { bytes, .. } => {
+                (hexadecimal(Sha256::digest(&bytes)) == checksum).then_some(bytes)
+            }
+            _ => None,
+        });
+        let outcome = unpack_anchored_text(&file.expect("the text is held"));
+        Some(match outcome.expect("it is a text") {
+            ExtractionOutcome::ExtractedText(text) => AnchoredTextAnswer::ExtractedText(text),
+            ExtractionOutcome::ExtractionDeclined(declined) => {
+                AnchoredTextAnswer::ExtractionDeclined(declined)
+            }
+        })
+    }
+
     fn scripted(&self) -> MutexGuard<'_, Scripted> {
         self.scripted.lock().expect("the script")
     }
@@ -396,6 +441,23 @@ impl ContentTransport for Content {
                     ..read
                 },
             })
+        })
+    }
+
+    fn get_anchored_text<'a>(
+        &'a self,
+        resource_id: &'a ResourceId,
+    ) -> BoxFuture<'a, Result<AnchoredTextAnswer, TransportError>> {
+        Box::pin(async move {
+            if let Some(answer) = self.text_of(resource_id) {
+                self.held.seed_anchored_text(resource_id, answer);
+            }
+            // The double keeps the read, whatever comes of it.
+            let read = self.held.get_anchored_text(resource_id).await;
+            match self.scripted().reads_refused.pop_front() {
+                None => read,
+                Some(refusal) => Err(refusal),
+            }
         })
     }
 
@@ -677,9 +739,7 @@ impl Rig {
                     ("job:settle", _) => Ok(Some(playing.told_of_an_end(payload))),
                     ("job:list-requested", _) => Ok(Some(playing.page(payload.get("after")))),
                     ("browse:resource-requested", _) => {
-                        let resource = playing.resource(payload, &held).expect("it is held");
-                        let mut next = playing.described_next.lock().expect("the next ones");
-                        next.pop_front();
+                        let resource = playing.told_of(payload, &held).expect("it is held");
                         Ok(Some(json!({ "resource": resource, "lastSequence": 1 })))
                     }
                     ("browse:annotation-requested", _) => {
@@ -754,6 +814,7 @@ impl Rig {
             }),
             Arc::new(Content {
                 held: content.clone(),
+                parties: Arc::clone(&parties),
                 scripted: Arc::clone(&scripted),
             }),
             None,
@@ -825,8 +886,9 @@ impl Rig {
         described.insert(SOURCE.to_owned(), json!(representations));
     }
 
-    /// The record says that of whichever resource it is asked about once the
-    /// next `asks` are answered, and of none after it.
+    /// The record says that of whichever resource it is asked about, or whose
+    /// text is asked for, once the next `asks` are answered, and of none after
+    /// it.
     pub fn describe_after(&self, asks: usize, representations: &[Value]) {
         let next = &self.parties.described_next;
         let mut next = next.lock().expect("the next descriptions");
@@ -834,7 +896,7 @@ impl Rig {
         next.push_back(Some(json!(representations)));
     }
 
-    /// The gateway refuses the next read of a resource's bytes.
+    /// The gateway refuses the next read of a resource's bytes, or of its text.
     pub fn refuse_a_read(&self, refusal: TransportError) {
         self.scripted().reads_refused.push_back(refusal);
     }

@@ -24,21 +24,20 @@ use xynolog::service_texts::{
     archivist_messages_http_conversation_read_not_found,
     archivist_messages_http_run_read_no_conversation, archivist_messages_http_run_read_not_found,
     gateway_messages_messages_content_store_unavailable,
-    gateway_messages_messages_representation_not_found,
-    gateway_messages_messages_resource_not_found,
 };
 use xynolog::timing::TransportTiming;
-use xynolog::types::{AddRepresentationResponse, ConversationId, ResourceId, RunId, TurnId};
+use xynolog::types::{
+    AddRepresentationResponse, ConversationId, RepresentationNotFound, ResourceId, RunId, TurnId,
+};
 use xynolog_core::spec::{Spec, spec};
 use xynolog_http_transport::service_account::{Credential, ServiceToken};
 
 /// The Archivist operations the gateway calls. The embedded Archivist
 /// document must declare each, or the gateway does not start.
-const CALLS: [(&str, &str); 10] = [
+const CALLS: [(&str, &str); 9] = [
     ("POST", "/resources"),
     ("POST", "/resources/{id}/representations"),
     ("GET", "/resources/{id}/content"),
-    ("GET", "/resources/{id}/jsonld"),
     ("GET", "/resources/{id}/annotations"),
     ("GET", "/events/resources/{resourceId}"),
     ("PUT", "/conversations/{conversationId}/turns/{turnId}"),
@@ -465,47 +464,6 @@ impl Archivist {
         Err(unavailable())
     }
 
-    /// A resource's linked-data description; `None` when the Archivist holds no such resource.
-    pub async fn describe(&self, resource_id: &ResourceId) -> Result<Option<Value>, ApiError> {
-        let authorization = self.authorized("resources.describe").await?;
-        let request = self
-            .reads
-            .get(format!(
-                "{}/resources/{}/jsonld",
-                self.base,
-                encode_uri_component(resource_id)
-            ))
-            .header("authorization", authorization);
-        let response = in_client_span("resources.describe", self.waits.answer(request))
-            .await
-            .map_err(|error| {
-                xynolog_logging::error(
-                    "Archivist unreachable for a description",
-                    client(json!({ "resourceId": resource_id, "error": error })),
-                );
-                unavailable()
-            })?;
-        match response.status() {
-            StatusCode::NOT_FOUND => Ok(None),
-            status if status.is_success() => {
-                self.waits.json(response).await.map(Some).map_err(|error| {
-                    xynolog_logging::error(
-                        "Archivist description is not JSON",
-                        client(json!({ "resourceId": resource_id, "error": error })),
-                    );
-                    unavailable()
-                })
-            }
-            status => {
-                xynolog_logging::error(
-                    "Archivist description failed",
-                    client(json!({ "resourceId": resource_id, "status": status.as_u16() })),
-                );
-                Err(unavailable())
-            }
-        }
-    }
-
     /// A resource's annotations: the Archivist's answer, streamed as it
     /// arrives and never read; `None` when the Archivist holds no such resource.
     pub async fn annotations(&self, resource_id: &ResourceId) -> Result<Option<Body>, ApiError> {
@@ -593,11 +551,11 @@ impl Archivist {
         Err(unavailable())
     }
 
-    /// The Archivist's answer to a read of a resource's bytes, its display's or
-    /// those of the representation `checksum` names, streamed as it arrives:
-    /// the whole, the range that `asked`, the read's headers, ask for, or the
-    /// 416 that refuses it. The Archivist alone reads the range. The 404's
-    /// `code` says which half of the lookup failed.
+    /// The Archivist's answer to a read of a resource, streamed as it arrives:
+    /// the representation `checksum` names, or what the `Accept` among
+    /// `asked`, the read's headers, prefers, whole or the range they ask for;
+    /// or the 406 or the 416 that refuses it. The Archivist alone reads those
+    /// headers. The 404's `code` says which half of the lookup failed.
     pub async fn content(
         &self,
         resource_id: &ResourceId,
@@ -614,7 +572,7 @@ impl Archivist {
             .reads
             .get(format!("{}{path}", self.base))
             .header("authorization", authorization);
-        for name in [header::RANGE, header::IF_RANGE] {
+        for name in [header::ACCEPT, header::RANGE, header::IF_RANGE] {
             for value in asked.get_all(&name) {
                 request = request.header(&name, value);
             }
@@ -631,17 +589,9 @@ impl Archivist {
         let status = response.status();
         if status == StatusCode::NOT_FOUND {
             if let Ok(answer) = self.waits.json(response).await
-                && spec().validator("RepresentationNotFound").is_valid(&answer)
+                && let Ok(missing) = serde_json::from_value::<RepresentationNotFound>(answer)
             {
-                let message = if answer
-                    .get("code")
-                    .is_some_and(|code| code == "representation")
-                {
-                    gateway_messages_messages_representation_not_found()
-                } else {
-                    gateway_messages_messages_resource_not_found()
-                };
-                return Err(ApiError::new(StatusCode::NOT_FOUND, message));
+                return Err(ApiError::not_held(missing.code));
             }
             xynolog_logging::error(
                 "Archivist answered a 404 that is not a RepresentationNotFound",
@@ -649,7 +599,11 @@ impl Archivist {
             );
             return Err(unavailable());
         }
-        if !status.is_success() && status != StatusCode::RANGE_NOT_SATISFIABLE {
+        let refused = matches!(
+            status,
+            StatusCode::NOT_ACCEPTABLE | StatusCode::RANGE_NOT_SATISFIABLE
+        );
+        if !status.is_success() && !refused {
             xynolog_logging::error(
                 "Archivist content read failed",
                 client(json!({ "resourceId": resource_id, "status": status.as_u16() })),
@@ -659,8 +613,10 @@ impl Archivist {
         let stated = [
             header::CONTENT_TYPE,
             header::CONTENT_LENGTH,
+            header::CONTENT_LOCATION,
             header::ACCEPT_RANGES,
             header::CONTENT_RANGE,
+            header::VARY,
         ]
         .map(|name| (response.headers().get(&name).cloned(), name));
         let mut answer = Response::new(Body::from_stream(self.waits.parts(response)));

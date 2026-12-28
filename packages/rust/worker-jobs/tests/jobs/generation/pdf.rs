@@ -122,7 +122,9 @@ async fn a_pdf_is_given_the_text_read_of_its_own_bytes_in_its_language_whether_o
         let reads = reads.iter().filter(|call| {
             matches!(
                 call,
-                ContentCall::GetBinary { .. } | ContentCall::GetBinaryStream { .. }
+                ContentCall::GetBinary { .. }
+                    | ContentCall::GetBinaryStream { .. }
+                    | ContentCall::GetAnchoredText(_)
             )
         });
         assert_eq!(reads.count(), 0);

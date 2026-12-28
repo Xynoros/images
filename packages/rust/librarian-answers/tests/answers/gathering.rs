@@ -161,7 +161,7 @@ impl World {
 
     /// What a PDF says of its text each time it is asked.
     pub fn has_text(&mut self, resource: &str, texts: &[Text]) {
-        self.texts.says(resource, &checksum(resource), texts);
+        self.texts.says(resource, texts);
     }
 
     pub fn counts(&mut self, entity_types: &[(&str, u64)]) {
