@@ -20,5 +20,6 @@ pub mod progress;
 pub mod queue;
 pub mod record;
 pub mod refusal;
+pub mod room;
 pub mod transitions;
 pub mod turns;

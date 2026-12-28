@@ -10,7 +10,7 @@
 use crate::archivist::{Archivist, Unrecorded};
 use crate::checkpoint::Checkpoint;
 use crate::clock::now;
-use crate::decisions::{self, Step, Stood};
+use crate::decisions::{self, Step, Stood, Unfit};
 use crate::log::Heard;
 use crate::progress::{Report, Reports};
 use crate::queue::{JobQueue, QueueError, Read, Told};
@@ -26,16 +26,16 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 use xynolog::service_texts::{
-    dispatcher_messages_refusals_job_not_found, dispatcher_messages_refusals_no_answer_in_time,
-    dispatcher_messages_refusals_none_pending, dispatcher_messages_refusals_not_registered,
-    dispatcher_messages_refusals_result_of_another,
+    dispatcher_messages_refusals_job_not_found, dispatcher_messages_refusals_job_too_large,
+    dispatcher_messages_refusals_no_answer_in_time, dispatcher_messages_refusals_none_pending,
+    dispatcher_messages_refusals_not_registered, dispatcher_messages_refusals_result_of_another,
 };
 use xynolog::types::{
     CommandErrorCode, Job, JobAppendCommand, JobAppendEvent, JobAttempt, JobCancelRequest,
     JobCheckpointCommand, JobClaimCommand, JobClaimReply, JobError, JobId, JobMade, JobRecord,
     JobRegisterWorkersCommand, JobRegisterWorkersResultResponse, JobReply,
-    JobReportProgressCommand, JobRunning, JobSettleCommand, JobStoredProgress, JobTakeCommand,
-    JobTakeReply, JobWorkersOfAccount, JobWorkersRecord, TraceCarrier, UserId,
+    JobReportProgressCommand, JobRunning, JobSettleCommand, JobTakeCommand, JobTakeReply,
+    JobWorkersOfAccount, JobWorkersRecord, TraceCarrier, UserId,
 };
 use xynolog_core::jobs::{ended_at, metadata_of, params_of};
 
@@ -96,6 +96,9 @@ pub struct Line<Q, A> {
     in_vain: Option<Instant>,
     /// The jobs whose assignment could not be recorded, each with the moment.
     postponed: HashMap<JobId, String>,
+    /// Those of them that are not read since. The queue may have the
+    /// assignment, and have failed to say so.
+    unread: HashSet<JobId>,
     reports: Reports,
 }
 
@@ -134,6 +137,7 @@ impl<Q: JobQueue, A: Archivist> Line<Q, A> {
             waited_for: times.waited_for,
             in_vain: None,
             postponed: HashMap::new(),
+            unread: HashSet::new(),
             reports: Reports::new(times.progress_every),
         }
     }
@@ -249,6 +253,11 @@ impl<Q: JobQueue, A: Archivist> Line<Q, A> {
             ));
         };
 
+        // Whoever has a job is known by what the queue has read.
+        for id in self.unread.clone() {
+            self.queue.read(&id).await.map_err(unstored)?;
+            self.unread.remove(&id);
+        }
         let held = self.queue.turns(|turns| turns.held_by_workers_of(by));
         for held in held.into_iter().filter(|held| held.worker == *worker) {
             let has = |stood: &Stood| decisions::given_again(stood, by, worker);
@@ -281,6 +290,7 @@ impl<Q: JobQueue, A: Archivist> Line<Q, A> {
                     }
                 },
                 Err(refusal) => {
+                    self.unread.insert(id.clone());
                     self.postponed.insert(id, now());
                     return Err(refusal);
                 }
@@ -399,10 +409,9 @@ impl<Q: JobQueue, A: Archivist> Line<Q, A> {
             attempt,
             progress,
         } = report;
-        let progress = JobStoredProgress::JobProgress(progress);
         let recorded = self
             .change_the_open(id, &holder, attempt, Told::Everyone, |job| {
-                becomes::progressed(job, progress.clone())
+                becomes::progressed(job, &progress)
             })
             .await;
         match recorded {
@@ -425,7 +434,7 @@ impl<Q: JobQueue, A: Archivist> Line<Q, A> {
         };
         let recorded = self
             .change_the_open(id, by, command.attempt, Told::Nobody, |job| {
-                becomes::checkpointed(job, &checkpoint)
+                Some(becomes::checkpointed(job, &checkpoint))
             })
             .await;
         if let Err(error) = recorded {
@@ -437,14 +446,14 @@ impl<Q: JobQueue, A: Archivist> Line<Q, A> {
     }
 
     /// Change what the queue alone says of a job, while this attempt at it is
-    /// open.
+    /// open. Where `change` makes nothing of it, it stands as it did.
     async fn change_the_open(
         &mut self,
         id: &JobId,
         holder: &UserId,
         attempt: JobAttempt,
         told: Told,
-        change: impl Fn(&JobRunning) -> JobRunning,
+        change: impl Fn(&JobRunning) -> Option<JobRunning>,
     ) -> Result<(), QueueError> {
         for _ in 0..ROUNDS {
             let Some(read) = self.queue.read(id).await? else {
@@ -454,7 +463,10 @@ impl<Q: JobQueue, A: Archivist> Line<Q, A> {
                 Job::JobRunning(job) if job.holder == *holder && job.attempt == attempt => job,
                 _ => return Ok(()),
             };
-            let (changed, events, made) = (change(job), read.record.events, &read.record.made);
+            let Some(changed) = change(job) else {
+                return Ok(());
+            };
+            let (events, made) = (read.record.events, &read.record.made);
             if self
                 .write(&read, changed.into(), events, made.clone(), told)
                 .await?
@@ -553,10 +565,11 @@ impl<Q: JobQueue, A: Archivist> Line<Q, A> {
             let mut is_so = false;
             let becoming = match decide(&stood) {
                 Step::Answer { accepted } => return standing(accepted, read.record, made),
-                Step::Refuse(_) => {
-                    return Err(Refusal::new(
-                        dispatcher_messages_refusals_result_of_another(),
-                    ));
+                Step::Refuse(unfit) => {
+                    return Err(Refusal::new(match unfit {
+                        Unfit::OfAnother => dispatcher_messages_refusals_result_of_another(),
+                        Unfit::TooLarge => dispatcher_messages_refusals_job_too_large(),
+                    }));
                 }
                 Step::IfItStands => {
                     is_so = true;

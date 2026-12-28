@@ -10,7 +10,7 @@ use tokio::sync::Semaphore;
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 use xynolog::testing::ContentCall;
-use xynolog::timing::MAX_GENERATED_BYTES_COUNT;
+use xynolog::timing::{INFERENCE_HEARTBEAT, MAX_GENERATED_BYTES_COUNT};
 use xynolog::types::{JobId, SupportedMediaType};
 use xynolog_logging::testing::{logged_by, logging};
 use xynolog_pdf_text::scripted::{READER, ScriptedTexts};
@@ -193,6 +193,35 @@ async fn a_source_that_does_not_compile_is_handed_back_to_the_model_with_what_th
         (asked[1].max_tokens, asked[1].temperature)
     );
     assert_eq!(rig.reports(), [generating(), creating(), complete(false)]);
+}
+
+#[tokio::test]
+async fn while_a_source_is_repaired_the_job_says_again_that_it_is_generating() {
+    // F9.
+    let rig = Rig::for_a_job();
+    let awaited = 2 * INFERENCE_HEARTBEAT + Duration::from_millis(500);
+    let writer = Writer::writing(&[BROKEN, "= Fixed\nBody."])
+        .with(|writer| writer.takes = awaited + Duration::from_millis(1));
+    let compiler = Compiler::recording();
+    let working = rig.compiled(pdf_job(json!({})), &writer, &compiler);
+    // The compiler is a program, which the time of a test says nothing to: it is the model's answers that pass at once.
+    let passing = async {
+        for asked in 1..=2 {
+            while writer.asked().len() < asked {
+                sleep(Duration::from_millis(1)).await;
+            }
+            tokio::time::pause();
+            sleep(awaited).await;
+            tokio::time::resume();
+        }
+    };
+
+    let (made, ()) = tokio::join!(working, passing);
+
+    made.result();
+    let mut said = vec![generating(); 5];
+    said.extend([creating(), complete(false)]);
+    assert_eq!(rig.reports(), said);
 }
 
 #[tokio::test]

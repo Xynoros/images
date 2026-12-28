@@ -1,8 +1,8 @@
 //! A checkpoint merged into a job's record (JOBS.md § Checkpoints): finished
 //! units by union, and one cursor for each unit, finished or not, replaced
-//! only by one that got further.
+//! only by one that got further. What is recorded is of the job's own units.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use xynolog::types::{JobMetadata, UnitCursor};
 
 /// A checkpoint: units finished, and the furthest each unit begun got.
@@ -12,20 +12,31 @@ pub struct Checkpoint {
     pub unit_cursors: Option<BTreeMap<String, UnitCursor>>,
 }
 
-/// The units recorded, then the incoming ones not already among them.
-pub fn merged_units(existing: Option<&[String]>, incoming: &[String]) -> Vec<String> {
+/// The units recorded, then the job's `own` incoming ones not already among
+/// them.
+fn merged_units(
+    own: &HashSet<&str>,
+    existing: Option<&[String]>,
+    incoming: &[String],
+) -> Vec<String> {
     let mut units: Vec<String> = existing.unwrap_or_default().to_vec();
-    for unit in incoming {
-        if !units.contains(unit) {
-            units.push(unit.clone());
-        }
-    }
+    let mut has: HashSet<&str> = existing
+        .unwrap_or_default()
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let more = incoming
+        .iter()
+        .filter(|unit| own.contains(unit.as_str()) && has.insert(unit));
+    units.extend(more.cloned());
     units
 }
 
-/// Each unit's furthest cursor: a held one replaced only by one whose `next`
-/// is further, whole. A finished unit's is merged as any other is.
-pub fn merged_cursors(
+/// The furthest cursor of each of the job's `own` units: a held one replaced
+/// only by one whose `next` is further, whole. A finished unit's is merged as
+/// any other is.
+fn merged_cursors(
+    own: &HashSet<&str>,
     existing: Option<&BTreeMap<String, UnitCursor>>,
     incoming: Option<&BTreeMap<String, UnitCursor>>,
 ) -> BTreeMap<String, UnitCursor> {
@@ -34,7 +45,11 @@ pub fn merged_cursors(
         .flatten()
         .map(|(unit, cursor)| (unit.clone(), cursor.clone()))
         .collect();
-    for (unit, cursor) in incoming.into_iter().flatten() {
+    let of_its_own = incoming
+        .into_iter()
+        .flatten()
+        .filter(|(unit, _)| own.contains(unit.as_str()));
+    for (unit, cursor) in of_its_own {
         if merged.get(unit).is_none_or(|held| cursor.next > held.next) {
             merged.insert(unit.clone(), cursor.clone());
         }
@@ -42,15 +57,19 @@ pub fn merged_cursors(
     merged
 }
 
-/// A checkpoint merged into what a job says of itself. The units are written
+/// A checkpoint merged into what a job of these `units` says of itself: what
+/// it states of any other is left out. The units are written
 /// where the checkpoint or the job names one, or the checkpoint is of a unit
 /// begun, and the cursors where either states one.
-pub fn merged(metadata: &JobMetadata, checkpoint: &Checkpoint) -> JobMetadata {
+pub fn merged(metadata: &JobMetadata, units: &[String], checkpoint: &Checkpoint) -> JobMetadata {
+    let own: HashSet<&str> = units.iter().map(String::as_str).collect();
     let units = merged_units(
+        &own,
         metadata.completed_units.as_deref(),
         &checkpoint.completed_units,
     );
     let cursors = merged_cursors(
+        &own,
         metadata.unit_cursors.as_ref(),
         checkpoint.unit_cursors.as_ref(),
     );

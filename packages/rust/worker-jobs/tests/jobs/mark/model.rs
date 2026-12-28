@@ -220,7 +220,9 @@ impl InferenceClient for Model {
                 counted.push(call);
                 counted.len() - 1
             };
-            return counts(nth);
+            let counted = counts(nth);
+            sleep(self.takes).await;
+            return counted;
         }
         let nth = {
             let mut asked = self.asked.lock().expect("the calls");

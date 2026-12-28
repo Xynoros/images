@@ -1,6 +1,7 @@
 //! A checkpoint merged into a job's record (protocol/contract/JOBS.md
 //! § Checkpoints): finished units by union, and one cursor for each unit,
-//! finished or not, replaced whole and only by one that got further.
+//! finished or not, replaced whole and only by one that got further. Only the
+//! job's own units are recorded.
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -15,6 +16,9 @@ fn cursor(next: u64, mark: u64) -> Value {
 fn cursors(stated: Value) -> BTreeMap<String, UnitCursor> {
     serde_json::from_value(stated).expect("cursors")
 }
+
+/// The units of the job each record here is of.
+const UNITS: [&str; 2] = ["Person", "Place"];
 
 fn units(named: &[&str]) -> Vec<String> {
     named.iter().map(|unit| (*unit).to_owned()).collect()
@@ -57,7 +61,11 @@ fn merged(before: Value, named: &[&str], stated: Option<Value>) -> Value {
         completed_units: units(named),
         unit_cursors: stated.map(cursors),
     };
-    held(&checkpoint::merged(&record(before), &checkpoint))
+    held(&checkpoint::merged(
+        &record(before),
+        &units(&UNITS),
+        &checkpoint,
+    ))
 }
 
 #[test]
@@ -161,7 +169,25 @@ fn a_record_no_checkpoint_stated_a_cursor_for_has_no_cursors() {
     assert_eq!(after, json!({ "completedUnits": ["Person", "Place"] }));
 }
 
-const UNITS: [&str; 2] = ["Person", "Place"];
+#[test]
+fn what_is_recorded_is_of_the_jobs_own_units() {
+    let before = json!({ "completedUnits": ["Person"], "unitCursors": { "Place": cursor(3, 1) } });
+    let after = merged(
+        before.clone(),
+        &["Event"],
+        Some(json!({ "Event": cursor(9, 2) })),
+    );
+    assert_eq!(after, before);
+    let after = merged(
+        before,
+        &["Event", "Place", "Place"],
+        Some(json!({ "Event": cursor(9, 2), "Place": cursor(5, 2) })),
+    );
+    assert_eq!(
+        after,
+        json!({ "completedUnits": ["Person", "Place"], "unitCursors": { "Place": cursor(5, 2) } })
+    );
+}
 
 /// Every subset of the two units.
 fn subsets() -> Vec<Vec<&'static str>> {

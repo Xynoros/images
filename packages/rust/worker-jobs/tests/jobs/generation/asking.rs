@@ -11,7 +11,7 @@ use xynolog::service_texts::{
     worker_messages_errors_limits_refused, worker_messages_errors_over_window,
     worker_messages_said_limits_from_anthropic,
 };
-use xynolog::timing::GENERATION_TOKENS_COUNT;
+use xynolog::timing::{GENERATION_TOKENS_COUNT, INFERENCE_HEARTBEAT};
 use xynolog::types::{FailureClass, InferenceLimits, SupportedMediaType};
 use xynolog_inference::client::Limits;
 use xynolog_inference::error::{InferenceError, ProviderStatusError};
@@ -241,8 +241,9 @@ async fn a_generation_is_ended_at_the_ten_minutes_every_call_to_a_model_has() {
         "{took:?}"
     );
     assert_eq!(writer.unanswered(), 1);
-    // It says it began, and that it is alive in no report: there is nothing of it to measure.
-    assert_eq!(rig.reports(), [generating()]);
+    // It says that it began, and again for as long as it is awaited: there is nothing of it to measure.
+    let said = bound.as_secs() / INFERENCE_HEARTBEAT.as_secs();
+    assert_eq!(rig.reports(), vec![generating(); said as usize]);
 }
 
 #[tokio::test(start_paused = true)]

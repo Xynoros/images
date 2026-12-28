@@ -140,7 +140,7 @@ async fn a_one_way_command_for_a_job_id_that_is_not_one_is_dropped() {
         ),
         (
             "job:checkpoint",
-            json!({ "attempt": 1, "completedUnits": ["u1"] }),
+            json!({ "attempt": 1, "completedUnits": ["highlighting"] }),
         ),
     ] {
         let of = |job_id: &str| {

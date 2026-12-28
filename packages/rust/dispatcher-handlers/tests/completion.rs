@@ -129,3 +129,75 @@ async fn a_change_that_crosses_with_another_is_decided_again_and_recorded_once()
         )
     );
 }
+
+/// Every end there is to say of the first attempt at a job that Bob had, by
+/// Bob and by Carol, is accepted where it is `his`, and only there.
+async fn is_answered_as_it_ended(w: &World, id: &str, his: &str, case: &str) {
+    let (job, log) = (w.queue.record(id), w.records.log_of(id));
+    for (outcome, ..) in ENDS {
+        for by in [BOB, CAROL] {
+            let answer = w.ends(by, id, 1, outcome).await.expect("answered");
+            assert_eq!(
+                answer["accepted"],
+                by == BOB && outcome == his,
+                "{case}: {outcome}, by {by}"
+            );
+        }
+    }
+    assert_eq!((w.queue.record(id), w.records.log_of(id)), (job, log));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_end_said_again_is_accepted_of_who_said_it_and_as_they_did() {
+    let stops = |id: &str| json!({ "jobId": id });
+    for (outcome, _, stands) in ENDS {
+        let w = World::new();
+        let id = held(&w).await;
+        w.ends(BOB, &id, 1, outcome).await.expect("answered");
+        assert_eq!(status_of(&w, &id), stands);
+        is_answered_as_it_ended(&w, &id, outcome, stands).await;
+        if stands != "pending" {
+            continue;
+        }
+
+        // It is stopped as it waits: the job says no more of who had it.
+        w.sends(ALICE, "job:cancel-requested", stops(&id))
+            .await
+            .expect("answered");
+        assert_eq!(status_of(&w, &id), "cancelled");
+        is_answered_as_it_ended(&w, &id, outcome, "stopped as it waited").await;
+    }
+
+    // Somebody else has it by now.
+    for outcome in ["failed", "released"] {
+        let w = World::new();
+        let id = held(&w).await;
+        w.ends(BOB, &id, 1, outcome).await.expect("answered");
+        w.takes(ALICE, &id, 1).await.expect("answered");
+        is_answered_as_it_ended(&w, &id, outcome, "had again").await;
+    }
+
+    // A stop was asked for, which nothing is tried again after.
+    for (outcome, stands) in [("failed", "failed"), ("released", "cancelled")] {
+        let w = World::new();
+        let id = held(&w).await;
+        w.sends(ALICE, "job:cancel-requested", stops(&id))
+            .await
+            .expect("answered");
+        w.ends(BOB, &id, 1, outcome).await.expect("answered");
+        assert_eq!(status_of(&w, &id), stands);
+        is_answered_as_it_ended(&w, &id, outcome, "stopped as he had it").await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_job_given_back_once_made_was_given_back_though_it_failed() {
+    let w = World::new();
+    let id = w.created("res-1").await;
+    let made = json!({ "resourceId": "res-made", "resourceName": "Ouranos" });
+    w.records.has_made(&id, made);
+    w.takes(BOB, &id, 0).await.expect("answered");
+    w.ends(BOB, &id, 1, "released").await.expect("answered");
+    assert_eq!(status_of(&w, &id), "failed");
+    is_answered_as_it_ended(&w, &id, "released", "once made").await;
+}

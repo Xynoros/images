@@ -13,14 +13,13 @@
 
 use crate::archivist::Archivist;
 use crate::clock::now;
-use crate::message::{message, written};
 use crate::refusal::Refusal;
+use crate::room::at_its_largest;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::sync::LazyLock;
-use xynolog::channels::{Channel, JobAsk, JobCreate, JobTake, Request, Response};
-use xynolog::job_description::{JobRequest, job_description};
+use xynolog::channels::{Channel, JobAsk, JobCreate};
 use xynolog::service_tables::jobs_budgets;
 use xynolog::service_texts::{
     dispatcher_messages_refusals_entity_type_not_registered,
@@ -29,9 +28,9 @@ use xynolog::service_texts::{
     dispatcher_messages_refusals_without_user, dispatcher_messages_refusals_yield_parameter,
 };
 use xynolog::types::{
-    GatheredContextFocus, GenerationJobParams, Job, JobAskCommand, JobCreateCommand,
-    JobDescription, JobId, JobMetadata, JobParams, JobPending, JobRecord, JobRule, JobTakeReply,
-    JobType, JobYield, JobsBudgets, MarkJobParams, ResourceId, UserId, YieldJobParams,
+    GatheredContextFocus, GenerationJobParams, JobAskCommand, JobCreateCommand, JobDescription,
+    JobId, JobMetadata, JobParams, JobPending, JobRecord, JobRule, JobType, JobYield, JobsBudgets,
+    MarkJobParams, ResourceId, UserId, YieldJobParams,
 };
 
 /// Refuses entity types the knowledge base does not register, naming each.
@@ -268,57 +267,4 @@ async fn described(
         return Err(Refusal::new(dispatcher_messages_refusals_job_too_large()));
     }
     Ok(record)
-}
-
-/// How many bytes a job can gain by its end, but for what it gains for each of
-/// its units: who holds it and who had it, when, its progress, why its last
-/// attempt failed, who asked for it to stop, what was made and its result. The
-/// longest `error` alone, each of its characters escaped, is 12,000.
-const GAINED: usize = 32 * 1024;
-
-/// How many bytes it can gain for each unit, but for the unit's name: a cursor,
-/// and what its progress and its result say of the unit.
-const GAINED_PER_UNIT: usize = 768;
-
-/// How often a unit is named by then: as finished, by its cursor, as the one
-/// in hand and in what is said of that, among those progress has finished, and
-/// in the result.
-const NAMED: usize = 6;
-
-/// How many bytes the largest message is that will carry the job: the answer
-/// to whoever holds it, with its `context` and with all it can gain by its
-/// end.
-pub fn at_its_largest(record: &JobRecord) -> usize {
-    let given = JobTakeReply {
-        context: record.context.clone(),
-        ..JobTakeReply::new(true, record.job.clone())
-    };
-    let channel = <<JobTake as Request>::Result as Channel>::NAME;
-    let correlation_id = uuid::Uuid::nil().to_string();
-    let carried = message(
-        channel,
-        &Response { response: given },
-        Some(&correlation_id),
-    );
-    let units: usize = units_of(&record.job)
-        .iter()
-        .map(|unit| written(unit) * NAMED + GAINED_PER_UNIT)
-        .sum();
-    carried + GAINED + units
-}
-
-/// The units a job is finished in (JOBS.md § Checkpoints): a linking job's
-/// entity types, a tagging job's categories, and any other `mark` job's
-/// motivation. A `yield` job has none.
-fn units_of(job: &Job) -> Vec<String> {
-    let Ok(JobRequest::Mark(params)) = job_description(job) else {
-        return Vec::new();
-    };
-    match params {
-        MarkJobParams::LinkingJobParams(linking) => linking.entity_types,
-        MarkJobParams::TaggingJobParams(tagging) => tagging.categories,
-        MarkJobParams::HighlightingJobParams(params) => vec![params.motivation.as_str().to_owned()],
-        MarkJobParams::CommentingJobParams(params) => vec![params.motivation.as_str().to_owned()],
-        MarkJobParams::AssessingJobParams(params) => vec![params.motivation.as_str().to_owned()],
-    }
 }
