@@ -1,34 +1,30 @@
 //! The anchored texts of a resource. Each is the text of one content its display
 //! has had, with the place of each word, or a decline that says why there is
-//! none. A worker reads one for a job, a person may send one of their own, and
-//! either is one of the resource's files, at a place the Archivist chooses.
+//! none. Whoever may add a file may send one, for a job they hold or not, and it is
+//! one of the resource's files, at a place the Archivist chooses.
 
 use crate::archivist::{Archivist, Refusal, display, read_as, text};
-use crate::commands::{Cited, Uncited};
 use crate::content::{canonical, checksum};
+use crate::jobs::{ForJob, NotWritten, Unfit, Writes, admitted};
 use crate::representations::record_added;
 use axum::body::Bytes;
 use serde_json::{Value, json};
 use xynolog::anchored_text::unpack_anchored_text;
 use xynolog::media_types::derives_text_of;
-use xynolog::roles::XYNOLOG_WORKER_ROLE;
 use xynolog::service_texts::{
     archivist_layout_chosen_files_anchored_text_path,
     archivist_messages_http_representation_text_not_derived,
-    archivist_messages_http_representation_text_not_the_holder,
-    archivist_messages_http_representation_text_of_another_job,
     archivist_messages_http_representation_text_of_other_content,
     archivist_messages_http_representation_text_replaced,
-    archivist_messages_http_representation_text_unassigned,
-    archivist_messages_http_representation_text_uncited,
 };
 use xynolog::types::{
-    AnchoredTextFieldsFormat, Instrument, JobId, OneOrMoreUris, Representation,
+    AnchoredTextFieldsFormat, Instrument, OneOrMoreUris, Representation,
     RepresentationAddedPayload, RepresentationRel,
 };
-use xynolog_archivist_record::Object;
+use xynolog_archivist_record::record::Record;
 use xynolog_archivist_record::shard::shard_path;
 use xynolog_archivist_record::view::{Contents, changes_files};
+use xynolog_archivist_record::{Object, RecordError};
 
 /// The media type of an anchored text, which no other file has.
 const MEDIA_TYPE: AnchoredTextFieldsFormat =
@@ -50,7 +46,7 @@ pub struct SentText {
     /// The checksum of the text it is to take the place of.
     pub replaces: Option<String>,
     /// The job it was read for.
-    pub job_id: Option<JobId>,
+    pub job: Option<ForJob>,
     pub language: Option<String>,
     /// What it was made with.
     pub instrument: Option<Vec<Instrument>>,
@@ -60,14 +56,23 @@ pub struct SentText {
 /// refusal.
 #[derive(Debug)]
 pub enum NotAdded {
-    /// The job it cites is not one its sender may give this resource a text for.
-    Forbidden(String),
+    /// The job it is for does not let its sender add it.
+    ForItsJob(Unfit),
     /// It is no anchored text, or none of this resource.
     Unfit(String),
     /// Its content has another than the one it is to take the place of.
     Replaced(String),
     /// It could not be stored or recorded.
     Failed(Refusal),
+}
+
+impl From<NotWritten> for NotAdded {
+    fn from(why: NotWritten) -> NotAdded {
+        match why {
+            NotWritten::ForItsJob(why) => NotAdded::ForItsJob(why),
+            NotWritten::Refused(refusal) => NotAdded::Failed(refusal),
+        }
+    }
 }
 
 impl<E: Into<Refusal>> From<E> for NotAdded {
@@ -87,61 +92,37 @@ impl SentText {
     }
 }
 
-/// What the log of `resource_id` says of the contents its display has had, and of
-/// the job `job_id`: read together, since the log may be long.
-fn read_from_the_log(
-    archivist: &Archivist,
-    resource_id: &str,
-    job_id: Option<&JobId>,
-) -> Result<(Contents, Cited), Refusal> {
-    archivist.events(resource_id, |events| {
-        let mut files = Vec::new();
-        let mut cited = Cited::default();
-        for event in events {
-            let event = event?;
-            if changes_files(&event) {
-                files.push(event.clone());
-            }
-            if let Some(job_id) = job_id {
-                cited.is_assigned_by(event, job_id);
-            }
-        }
-        Ok((Contents::of(files), cited))
-    })
-}
-
-/// Refuse a text that `user` sent for the job `job_id`, unless the job is theirs
-/// and is one that gives `resource_id` its text.
-fn refuse_another_job(
-    cited: &Cited,
-    resource_id: &str,
-    job_id: &str,
+/// Refuse a text that `user` sent, unless it is for no job or for one that they
+/// hold and that gives `resource_id` its text.
+fn refuse_unfit(
+    record: &mut Record,
     user: &str,
-) -> Result<(), NotAdded> {
-    match cited.requester(resource_id, job_id, user) {
-        Ok(_) if cited.may_give_a_text() => Ok(()),
-        Ok(_) => Err(NotAdded::Forbidden(
-            archivist_messages_http_representation_text_of_another_job(job_id),
-        )),
-        Err(Uncited::Unassigned) => Err(NotAdded::Forbidden(
-            archivist_messages_http_representation_text_unassigned(resource_id, job_id),
-        )),
-        Err(Uncited::HeldBy(holder)) => Err(NotAdded::Forbidden(
-            archivist_messages_http_representation_text_not_the_holder(job_id, &holder, user),
-        )),
-        Err(Uncited::Unsaid(why)) => Err(why.into()),
+    resource_id: &str,
+    job: Option<&ForJob>,
+) -> Result<(), NotWritten> {
+    match job {
+        Some(job) => admitted(record, job, user, resource_id, Writes::AnchoredText).map(drop),
+        None => Ok(()),
     }
 }
 
+/// The contents that the display of `resource_id` has had, by its log.
+fn contents(record: &Record, resource_id: &str) -> Result<Contents, RecordError> {
+    let changes = record
+        .resource_events(resource_id)?
+        .those(changes_files)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Contents::of(changes))
+}
+
 /// Give a content of `resource_id`, whose view is `view`, the text that `user`
-/// sent, who holds `roles`, and answer it as a view shows it. Sent again, it is
+/// sent, and answer it as a view shows it. Sent again, it is
 /// stored where it is not there as it was, and nothing is recorded twice. The
 /// caller holds the resource since before the view was read, and shares the
 /// working tree's files.
 pub async fn add(
     archivist: &Archivist,
     user: &str,
-    roles: &[String],
     resource_id: &str,
     view: Object,
     sent: SentText,
@@ -151,16 +132,10 @@ pub async fn add(
     // The view may be large, and so may what is read next.
     drop(view);
 
-    let job_id = sent.job_id.as_ref();
-    if job_id.is_none() && roles.iter().any(|role| role == XYNOLOG_WORKER_ROLE) {
-        return Err(NotAdded::Forbidden(
-            archivist_messages_http_representation_text_uncited(),
-        ));
-    }
-    let (contents, cited) = read_from_the_log(archivist, resource_id, job_id)?;
-    if let Some(job_id) = job_id {
-        refuse_another_job(&cited, resource_id, job_id, user)?;
-    }
+    let contents = archivist.holding(|record| {
+        refuse_unfit(record, user, resource_id, sent.job.as_ref())?;
+        Ok::<_, NotAdded>(contents(record, resource_id)?)
+    })?;
     let checksum = tokio::task::block_in_place(|| {
         unpack_anchored_text(&sent.bytes).map_err(|why| NotAdded::Unfit(why.message))?;
         Ok::<_, NotAdded>(checksum(&sent.bytes))
@@ -202,7 +177,10 @@ pub async fn add(
         &sent.content_checksum,
     );
     let uri = format!("file://{path}");
-    archivist.content.keep(&uri, &sent.bytes, &checksum).await?;
+    let ready = archivist
+        .content
+        .ready(&uri, &sent.bytes, &checksum)
+        .await?;
     let representation = Representation {
         checksum: Some(checksum),
         byte_size: Some(sent.bytes.len() as u64),
@@ -215,16 +193,23 @@ pub async fn add(
     };
     let payload = RepresentationAddedPayload {
         representation,
-        job_id: sent.job_id,
+        job_id: sent.job.as_ref().map(|job| job.job_id.clone()),
     };
+    // Its place may have a file already, which one that is refused by now leaves
+    // as it is.
     let instrument = sent.instrument.as_deref();
-    Ok(record_added(
-        archivist,
-        user,
-        resource_id,
-        instrument,
-        &payload,
-    )?)
+    archivist.holding(|record| {
+        refuse_unfit(record, user, resource_id, sent.job.as_ref())?;
+        ready.put()?;
+        Ok(record_added(
+            archivist,
+            record,
+            user,
+            resource_id,
+            instrument,
+            &payload,
+        )?)
+    })
 }
 
 #[cfg(test)]

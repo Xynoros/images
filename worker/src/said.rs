@@ -9,7 +9,6 @@
 use std::time::Duration;
 
 use serde_json::json;
-use xynolog::errors::XynologError;
 use xynolog::service_texts::{
     worker_messages_logged_cancel_requested_fields_job_id,
     worker_messages_logged_claim_declined_fields_domain,
@@ -19,7 +18,7 @@ use xynolog::service_texts::{
 };
 use xynolog::types::{ClaimRefusal, JobId};
 use xynolog_inference::said::line;
-use xynolog_logging::{Line, chain};
+use xynolog_logging::Line;
 use xynolog_worker_jobs::failure::WorkError;
 
 /// The knowledge base of `domain` refused the worker.
@@ -52,7 +51,7 @@ pub(crate) fn trouble(domain: &str, trouble: &str, wait: Duration) -> Line {
     )
 }
 
-/// The knowledge base of `domain` declined a claim, and not for who asked.
+/// The knowledge base of `domain` declined a claim, or a list of its workers.
 pub(crate) fn claim_declined(domain: &str, refusal: &ClaimRefusal) -> Line {
     line(
         "claim-declined",
@@ -67,7 +66,7 @@ pub(crate) fn claim_declined(domain: &str, refusal: &ClaimRefusal) -> Line {
     )
 }
 
-/// A cancellation named the job held.
+/// The job held is to stop.
 pub(crate) fn cancel_requested(job_id: &JobId) -> Line {
     line(
         "cancel-requested",
@@ -80,7 +79,7 @@ pub(crate) fn cancel_requested(job_id: &JobId) -> Line {
     )
 }
 
-/// What stopped a job's work, or its settling.
+/// What stopped a job's work, or its ending.
 pub(crate) fn job_failed(job_id: &JobId, failure: &WorkError) -> Line {
     line(
         "job-failed",
@@ -97,8 +96,8 @@ pub(crate) fn job_failed(job_id: &JobId, failure: &WorkError) -> Line {
     )
 }
 
-/// A `job:fail` the gateway did not take.
-pub(crate) fn failure_unsent(job_id: &JobId, unsaid: &XynologError) -> Line {
+/// An end of a job that the dispatcher did not take, or did not answer.
+pub(crate) fn failure_unsent(job_id: &JobId, unsaid: &WorkError) -> Line {
     line(
         "failure-unsent",
         [
@@ -108,7 +107,7 @@ pub(crate) fn failure_unsent(job_id: &JobId, unsaid: &XynologError) -> Line {
                     job_id.as_str()
                 )),
             ),
-            ("error", json!(chain(unsaid))),
+            ("error", json!(unsaid.words())),
         ],
     )
 }

@@ -12,13 +12,13 @@ use serde_json::{Map, Value, json};
 use std::sync::Arc;
 use std::time::Duration;
 use xynolog::channels::{
-    BrowseEventsRequested, BrowseResourcesRequested, Channel, JobAsk, JobAssigned, JobCompleted,
-    JobFailed, JobListRequested, YieldCreated,
+    BrowseEventsRequested, BrowseResourcesRequested, Channel, JobAsk, JobAssigned, JobCancelled,
+    JobCompleted, JobFailed, JobListRequested, YieldCreated,
 };
 use xynolog::testing::faulty_transport::FaultyTransport;
 use xynolog::types::{
-    AnchoredTextJobDone, AnchoredTextJobDoneAnchoredText, FailureClass, JobCompletedPayload,
-    JobFailedPayload, JobId, JobType, ResourceId,
+    AnchoredTextJobDone, AnchoredTextJobDoneAnchoredText, FailureClass, JobAttempt,
+    JobCompletedPayload, JobFailedPayload, JobId, JobType, ResourceId, UserId,
 };
 
 const RESOURCE: &str = "a-scan";
@@ -80,7 +80,31 @@ fn old_lines() -> Vec<Value> {
             JobFailed::NAME,
             json!({ "jobId": "an id of long ago", "jobType": "tag", "error": 5, "willRetry": "no" }),
         ),
+        line(
+            7,
+            JobCancelled::NAME,
+            json!({ "jobId": "old-4", "jobType": "mark", "requester": "did:web:example.com:users:ada" }),
+        ),
     ]
+}
+
+/// The job that `asked` asks for, which waits for somebody.
+fn waiting(asked: &Map<String, Value>) -> Value {
+    let job = &asked["job"];
+    json!({
+        "status": "pending",
+        "metadata": {
+            "id": asked["jobId"],
+            "type": job["jobType"],
+            "userId": asked["requester"],
+            "rule": asked["rule"],
+            "created": "2026-01-05T10:00:00.000Z",
+            "revision": 1,
+            "retryCount": 0,
+            "maxRetries": 1,
+        },
+        "params": { "resourceId": job["resourceId"], "yields": job["params"]["yields"] },
+    })
 }
 
 /// What a Steward did about a scan that has no text, and whose log holds
@@ -118,7 +142,7 @@ async fn done_about(lines: Vec<Value>) -> (Vec<Value>, Vec<(Outcome, u64)>) {
                 };
                 json!({ "events": events, "total": events.len(), "resourceId": RESOURCE })
             }
-            JobAsk::NAME => json!({ "jobId": asked["jobId"], "created": true }),
+            JobAsk::NAME => waiting(asked),
             other => return Err(format!("nothing is asked on {other}")),
         }))
     };
@@ -145,6 +169,19 @@ async fn done_about(lines: Vec<Value>) -> (Vec<Value>, Vec<(Outcome, u64)>) {
     )
 }
 
+/// The first attempt at a job.
+const FIRST: JobAttempt = JobAttempt(1);
+
+fn holder() -> UserId {
+    let id = "did:web:example.com:agents:xynolog-worker";
+    UserId::new(id).expect("a user's id")
+}
+
+/// The end of the first attempt at the rule's first job, which failed.
+fn failed(error: &str, will_retry: bool) -> JobFailedPayload {
+    JobFailedPayload::new(own(1), JobType::Yield, FIRST, holder(), error, will_retry)
+}
+
 fn of_the_wire(payload: impl serde::Serialize) -> Value {
     serde_json::to_value(payload).expect("a payload serializes")
 }
@@ -166,12 +203,11 @@ async fn a_scan_whose_log_tells_of_old_jobs_is_asked_a_text_for() {
 #[tokio::test(start_paused = true)]
 async fn the_rules_own_jobs_are_read_among_old_ones() {
     let mut lines = old_lines();
-    let failed = JobFailedPayload {
+    let gave_up = JobFailedPayload {
         failure_class: Some(FailureClass::Deterministic),
-        will_retry: Some(false),
-        ..JobFailedPayload::new(own(1), JobType::Yield, "it reads as nothing")
+        ..failed("it reads as nothing", false)
     };
-    lines.push(line(7, JobFailed::NAME, of_the_wire(failed)));
+    lines.push(line(8, JobFailed::NAME, of_the_wire(gave_up)));
     let (asked, found) = done_about(lines).await;
     assert_eq!(asked, [] as [Value; 0]);
     assert_eq!(found, [(Outcome::GivesUp, 1)]);
@@ -182,10 +218,9 @@ async fn a_job_that_was_put_back_and_is_in_no_queue_is_lost() {
     let mut lines = old_lines();
     let put_back = JobFailedPayload {
         failure_class: Some(FailureClass::Transient),
-        will_retry: Some(true),
-        ..JobFailedPayload::new(own(1), JobType::Yield, "the reader was busy")
+        ..failed("the reader was busy", true)
     };
-    lines.push(line(7, JobFailed::NAME, of_the_wire(put_back)));
+    lines.push(line(8, JobFailed::NAME, of_the_wire(put_back)));
     let (asked, _) = done_about(lines).await;
     assert_eq!(asked, [json!(own(2))]);
 }
@@ -198,11 +233,11 @@ async fn a_result_names_the_content_it_is_about() {
             ..AnchoredTextJobDone::new(AnchoredTextJobDoneAnchoredText::Added)
         };
         let completed = JobCompletedPayload {
-            result: of_the_wire(done).as_object().cloned(),
-            ..JobCompletedPayload::new(own(1), JobType::Yield)
+            result: Some(done.into()),
+            ..JobCompletedPayload::new(own(1), JobType::Yield, FIRST, holder())
         };
         let mut lines = old_lines();
-        lines.push(line(7, JobCompleted::NAME, of_the_wire(completed)));
+        lines.push(line(8, JobCompleted::NAME, of_the_wire(completed)));
         let (asked, _) = done_about(lines).await;
         assert_eq!(asked, asks, "a result about {about}");
     }

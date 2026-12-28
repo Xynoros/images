@@ -183,6 +183,10 @@ impl InferenceClient for Model {
         Ok(self.window.clone())
     }
 
+    async fn known_limits(&self) -> Limits {
+        unreachable!("no job waits to know its model's limits")
+    }
+
     async fn holds_to_a_schema(&self) -> Result<(), InferenceError> {
         Ok(())
     }

@@ -122,6 +122,10 @@ impl InferenceClient for AnthropicInferenceClient {
         Ok(self.learned().await?.limits)
     }
 
+    async fn known_limits(&self) -> Limits {
+        self.learned.known().await.limits
+    }
+
     async fn holds_to_a_schema(&self) -> Result<(), InferenceError> {
         if self.learned().await?.holds_to_a_schema {
             return Ok(());

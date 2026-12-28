@@ -14,7 +14,7 @@
 //!
 //! It works at every knowledge base at once, apart from every other
 //! (`knowledge_base`), and answers for its health once one is confirmed. Told
-//! to stop, each engine fails the job it holds, and the status is 0. Refused
+//! to stop, each engine gives back the job it holds, and the status is 0. Refused
 //! by every knowledge base, it has nothing left to do, and the status is 1,
 //! for whatever supervises it to start it again with a document or a grant
 //! that has changed.
@@ -25,6 +25,7 @@ mod agent;
 mod config;
 mod engine;
 mod held_job;
+mod interruptions;
 mod knowledge_base;
 mod said;
 mod telemetry;
@@ -68,7 +69,7 @@ use xynolog_tesseract::TesseractEngine;
 use xynolog_typst::TypstCompiler;
 
 use crate::config::{SigningKey, StatedDocument};
-use crate::engine::{DoesWith, EngineAtWork, There};
+use crate::engine::{ListedEngine, There};
 use crate::knowledge_base::KnowledgeBase;
 use crate::unserved::Unserved;
 
@@ -100,8 +101,8 @@ const PROGRAMS_AT_ONCE: usize = 1;
 struct Entry {
     stated: WorkerKnowledgeBaseConfig,
     kb: KbDid,
-    /// What each of its engines does its jobs with, in its order.
-    engines: Vec<Arc<DoesWith<InferenceDriver>>>,
+    /// Its engines, in its order.
+    engines: Vec<ListedEngine<InferenceDriver>>,
 }
 
 /// Everything the Worker is started with, read and refused before anything is
@@ -161,6 +162,9 @@ async fn started() -> Result<Started, String> {
         .zip(engines)
         .map(|(stated, engines)| {
             let kb = kb_did(&stated.domain).map_err(|e| e.to_string())?;
+            let engines = stated.engines.iter().zip(engines);
+            let engines = engines.map(|(stated, with)| ListedEngine::new(stated, with));
+            let engines = engines.collect();
             Ok(Entry {
                 stated,
                 kb,
@@ -303,7 +307,7 @@ async fn life(
     let Entry {
         stated,
         kb,
-        engines: does_with,
+        engines: listed,
     } = entry;
     let engines: Vec<Value> = stated
         .engines
@@ -373,16 +377,14 @@ async fn life(
         domain: stated.domain.clone(),
         compiler: means.compiler.clone(),
         readers: means.readers.clone(),
+        trouble: watch::Sender::new(None),
     });
-    let engines: Vec<_> = stated
-        .engines
+    let engines: Vec<_> = listed
         .iter()
-        .zip(does_with)
-        .map(|(stated, with)| Arc::new(EngineAtWork::new(stated, with.clone(), &there.client)))
+        .map(|engine| Arc::new(engine.at_work(&there.client)))
         .collect();
     knowledge_base.confirmed(agent.did(), engines.clone());
     let ended = agent::work(&there, &engines, stopping).await;
-    there.client.close().await;
     transport.close().await;
     ended
 }

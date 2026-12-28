@@ -40,11 +40,10 @@ from xynolog.types import (
     AssessingJobParams,
     CommentingJobParams,
     HighlightingJobParams,
-    JobEventComplete,
-    JobEventProgress,
+    JobComplete,
     JobProgress,
+    JobRunning,
     LinkingJobParams,
-    MarkJobCompleteCommand,
     TextPositionSelector,
 )
 
@@ -61,16 +60,16 @@ pytestmark = [pytest.mark.slow, pytest.mark.limit(2700)]
 CONCEPTS = LinkingJobParams(motivation="linking", entity_types=["Concept"])
 
 
-async def followed(job: Delegation[MarkJobCompleteCommand]) -> list[JobProgress]:
+async def followed(delegation: Delegation) -> list[JobProgress]:
     """What a job reported on its way to doing its work, each report logged as it comes."""
     reports: list[JobProgress] = []
-    async for event in job:
-        match event:
-            case JobEventProgress(data=report):
+    async for job in delegation:
+        match job:
+            case JobRunning(progress=JobProgress() as report):
                 log.info("%s", report.model_dump_json(exclude_none=True))
                 reports.append(report)
-            case JobEventComplete(data=completion):
-                log.info("done: %s", done(completion))
+            case JobComplete():
+                log.info("done: %s", done(job))
             case _:
                 pass
     return reports

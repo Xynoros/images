@@ -1,15 +1,15 @@
 import { JobCancelledError } from '@xynolog/sdk';
-import type { JobId } from '@xynolog/sdk';
+import type { JobId, JobReply } from '@xynolog/core';
 import { uploadCopy } from '../fixtures/documents';
 import { buildLargeDocument } from '../fixtures/large-document';
 import { test, expect } from '../fixtures/test';
 
 /**
- * Cancelling a delegated job, end to end: the queue takes the cancellation of
+ * Cancelling a delegated job, end to end: the queue takes the request to stop
  * a running job, the job stops, and the delegation ends as cancelled.
  *
  * A running `mark` job stops after the piece it is working on, and its worker
- * then cancels it. The dispatcher announces that on `job:conclude`, which ends
+ * then gives it back. The dispatcher announces the job, cancelled, which ends
  * the delegation. So between the request and the cancelled ending there is one
  * model call.
  *
@@ -40,22 +40,23 @@ test.describe('cancelling a delegated job', () => {
       });
 
       let jobId: JobId | undefined;
-      let cancelled: Promise<boolean> | undefined;
+      let asked: Promise<JobReply> | undefined;
       const delegation = client.mark
         .delegate(resourceId, {
           motivation: 'linking',
           entityTypes: ['Concept'],
         })
-        .run((event) => {
-          // The queue names the job first. Its first report says it is
-          // running, on the first of many pieces.
-          if (event.kind === 'created') jobId = event.data.jobId;
-          if (event.kind === 'progress')
-            cancelled ??= client.job.cancel(jobId!);
+        .run((job) => {
+          jobId = job.metadata.id;
+          // Its first report says it is on the first of many pieces.
+          if (job.status === 'running' && 'percentage' in job.progress)
+            asked ??= client.job.cancel(job.metadata.id);
         });
 
       await expect(delegation).rejects.toThrow(JobCancelledError);
-      expect(await cancelled, 'the queue took the cancellation').toBe(true);
+      expect(await asked, 'the queue took the request').toMatchObject({
+        accepted: true,
+      });
       expect(await client.job.status(jobId!)).toMatchObject({
         status: 'cancelled',
       });

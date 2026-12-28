@@ -64,7 +64,7 @@ async def test_a_gather_leaves_out_an_excluded_entity_type_and_a_resource_is_mad
     )
     await assert_generated_at(other_client, generated.resource_id, path, "text/markdown")
 
-    # What the worker records of where it came from: one link, from the source as a whole to what was made of it.
+    # What the knowledge base records of where it came from: one link, from the source as a whole to what was made of it.
     (link,) = await other_client.browse.annotations(source).fresh()
     assert link.motivation == "linking"
     assert target_selector(link.target) is None

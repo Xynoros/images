@@ -52,6 +52,10 @@ impl InferenceClient for Of {
         unreachable!("no limits are asked for")
     }
 
+    async fn known_limits(&self) -> Limits {
+        unreachable!("no limits are asked for")
+    }
+
     async fn holds_to_a_schema(&self) -> Result<(), InferenceError> {
         match self.1 {
             Says::Yes => Ok(()),

@@ -137,13 +137,12 @@ test.describe('large-document delegated linking', () => {
         const t0 = Date.now();
         const done = await client.mark
           .delegate(rid, { motivation: 'linking', entityTypes: ['Concept'] })
-          .run((e) => {
-            if (e.kind === 'progress') {
-              // eslint-disable-next-line no-console
-              console.log(
-                `LARGE_DOC: +${Date.now() - t0}ms progress ${JSON.stringify(e.data)}`,
-              );
-            }
+          .run((job) => {
+            if (job.status !== 'running') return;
+            // eslint-disable-next-line no-console
+            console.log(
+              `LARGE_DOC: +${Date.now() - t0}ms progress ${JSON.stringify(job.progress)}`,
+            );
           });
 
         // Awaited, a delegation resolves on the job's completion. A mark job's
@@ -232,9 +231,10 @@ test.describe('large-document delegated linking', () => {
         const foundTallies = new Set<number>();
         const done = await client.mark
           .delegate(rid, { motivation: 'linking', entityTypes: ['Concept'] })
-          .run((e) => {
-            if (e.kind !== 'progress') return;
-            const { percentage, entitiesFound } = e.data;
+          .run((job) => {
+            if (job.status !== 'running' || !('percentage' in job.progress))
+              return;
+            const { percentage, entitiesFound } = job.progress;
             // eslint-disable-next-line no-console
             console.log(
               `CHUNKED: +${Date.now() - t0}ms progress ${percentage}% found ${entitiesFound}`,

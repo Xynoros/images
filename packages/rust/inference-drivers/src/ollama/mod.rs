@@ -214,6 +214,10 @@ impl InferenceClient for OllamaInferenceClient {
             .await
     }
 
+    async fn known_limits(&self) -> Limits {
+        self.limits.known().await
+    }
+
     // An Ollama is sent a schema whatever model it serves, and refuses none.
     async fn holds_to_a_schema(&self) -> Result<(), InferenceError> {
         Ok(())

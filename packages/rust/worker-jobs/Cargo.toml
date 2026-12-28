@@ -24,8 +24,12 @@ sha2.workspace = true
 # An answer's schema with its members in the order its table writes them, which a provider has its model write in.
 serde_json = { workspace = true, features = ["preserve_order"] }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+# That the service is told to stop.
+tokio-util.workspace = true
 # A resource's bytes are read in the charset its media type states.
 xynolog = { workspace = true, features = ["charsets"] }
+# Which of a resource's jobs makes its text, as the queue goes by it.
+xynolog-core.workspace = true
 xynolog-inference.workspace = true
 xynolog-logging.workspace = true
 # What a PDF's text is, whichever programs read it.

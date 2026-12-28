@@ -49,8 +49,7 @@ fn document(issuer: &str, gateway: &str, broker: u16) -> Value {
         },
         "port": 24101,
         "timing": {
-            "tickMs": 60_000,
-            "staleRunningMs": 1_800_000,
+            "askAgainMs": 60_000,
             "ackWaitMs": 30_000,
             "retentionMs": 86_400_000,
             "retentionSweepMs": 3_600_000,

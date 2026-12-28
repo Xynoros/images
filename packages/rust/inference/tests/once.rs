@@ -1,6 +1,7 @@
 //! What a driver learns once for every caller, as a driver learns its
 //! limits: learned at the first call and kept; shared by the callers that ask while it is being
-//! learned; not ended by a caller that leaves; and not kept when it fails.
+//! learned; not ended by a caller that leaves; not kept when it fails; and told
+//! to whoever waits to know it, who asks nothing.
 
 use std::error::Error;
 use std::io;
@@ -247,4 +248,29 @@ async fn callers_that_share_an_asking_that_fails_share_its_failure() {
     assert_eq!(ended_by(first), Some(io::ErrorKind::ConnectionReset));
     assert_eq!(ended_by(second), Some(io::ErrorKind::ConnectionReset));
     assert_eq!(played.asked(), 1);
+}
+
+#[tokio::test]
+async fn whoever_waits_to_know_it_asks_nothing_and_is_told_what_another_learns() {
+    let played = Played::answering();
+    let once = Arc::new(Once::default());
+    let waiting = tokio::spawn({
+        let once = once.clone();
+        async move { once.known().await }
+    });
+    turns().await;
+    assert_eq!(played.asked(), 0);
+
+    // An asking that fails tells them nothing.
+    assert_eq!(
+        said(once.get(played.asking(Err(refused()))).await),
+        Err(refused().to_string())
+    );
+    turns().await;
+    assert!(!waiting.is_finished());
+
+    assert_eq!(said(once.get(played.asking(Ok(8192))).await), Ok(8192));
+    assert_eq!(waiting.await.expect("it is told"), 8192);
+    assert_eq!(once.known().await, 8192, "whoever comes after");
+    assert_eq!(played.asked(), 2);
 }

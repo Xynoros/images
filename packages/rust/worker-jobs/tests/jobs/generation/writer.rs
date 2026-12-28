@@ -126,6 +126,10 @@ impl InferenceClient for Writer {
         self.limits.clone()
     }
 
+    async fn known_limits(&self) -> Limits {
+        unreachable!("no job waits to know its model's limits")
+    }
+
     async fn holds_to_a_schema(&self) -> Result<(), InferenceError> {
         panic!("a yield job asks its model for no array")
     }

@@ -131,6 +131,11 @@ pub trait InferenceClient: Send + Sync {
     /// and `LimitsUnstated` when the answer did not state them.
     fn limits(&self) -> impl Future<Output = Result<Limits, InferenceError>> + Send;
 
+    /// The model's ceilings, once they are known, whoever asked for them. It
+    /// asks nothing of the provider, and waits for as long as nobody learns
+    /// them.
+    fn known_limits(&self) -> impl Future<Output = Limits> + Send;
+
     /// Whether the model holds a reply to a schema, known with no generation
     /// asked for: nothing where it does, so that a service can learn at its
     /// start that a model it needs arrays of can answer none.
@@ -200,6 +205,10 @@ impl<Client: InferenceClient> InferenceClient for Arc<Client> {
 
     fn limits(&self) -> impl Future<Output = Result<Limits, InferenceError>> + Send {
         (**self).limits()
+    }
+
+    fn known_limits(&self) -> impl Future<Output = Limits> + Send {
+        (**self).known_limits()
     }
 
     fn holds_to_a_schema(&self) -> impl Future<Output = Result<(), InferenceError>> + Send {

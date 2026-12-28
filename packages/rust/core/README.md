@@ -16,6 +16,8 @@ crate you want is [`xynolog`](https://github.com/xynolog/sdk/tree/main/rust/sdk)
 | `spec` | The spec each service is built against, embedded when it compiles from the texts the SDK holds (`xynolog::schema_texts`): validators for every component schema, each bus channel's facts as the SDK states them (`xynolog::channels::CHANNEL_FACTS`), the most bytes a frame sent on the bus may be, and the route-table comparison. |
 | `config` | Reading a configuration document from `--config`, validated against its schema before it is used, into its type, which is the SDK's (`xynolog::types`). |
 | `naming` | Giving every principal a reply mentions, a person or an agent, the name its profile states, as Protocol's `principals/naming-cases.json` says. |
+| `jobs` | What a job says of itself whatever its status, and which job makes a resource's text, for which others wait. |
+| `ids` | The id of a resource that is named by what it is for, so that there is one however often it is asked for. |
 | `streams` | The streams of the event log, each by its name as Protocol's `archivist/layout.json` gives it, and which of them a recorded event is in, as `bus/registry.json` says. |
 | `nats` (feature `nats`) | Reaching the messaging broker. Only a crate that implements a broker-backed interface enables it, and CI holds the crates that must not. |
 

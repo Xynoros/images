@@ -86,7 +86,7 @@ test.describe('generate from resource', () => {
       'text/markdown',
     );
 
-    // ── The provenance the worker records ──────────────────────────────
+    // ── The provenance the knowledge base records ──────────────────────
     // One link, from the source as a whole to what was made from it.
     const annotations = await otherClient.browse.annotations(source).fresh();
     expect(

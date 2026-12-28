@@ -5,8 +5,9 @@ use opentelemetry::trace::SpanKind;
 use serde_json::{Value, json};
 use xynolog::errors::TransportError;
 use xynolog::service_texts::{
-    worker_messages_errors_display_changed, worker_messages_errors_text_not_yet,
-    worker_messages_errors_unextractable, worker_messages_job_mark,
+    worker_messages_errors_display_changed, worker_messages_errors_text_not_made,
+    worker_messages_errors_text_not_yet, worker_messages_errors_unextractable,
+    worker_messages_job_mark,
 };
 use xynolog::testing::ContentCall;
 use xynolog::types::FailureClass;
@@ -104,10 +105,7 @@ async fn white_space_is_unicode_s_a_text_of_a_byte_order_mark_or_of_a_separator_
     // separator (U+001F), which Python's own strip takes.
     for text in [" \u{feff} ", "\u{1f}"] {
         let (ran, model) = read(&Rig::of(text)).await;
-        assert_eq!(
-            ran.result(),
-            json!({ "found": 1, "persisted": 0, "errors": 1 })
-        );
+        assert_eq!(ran.result(), json!({ "found": 1, "errors": 1 }));
         assert_eq!(model.asked().len(), 1);
     }
 }
@@ -171,12 +169,105 @@ async fn a_pdf_that_was_declined_or_whose_text_is_blank_completes_the_job_with_t
     }
 }
 
+// ── N4: a PDF that has no text yet ──────────────────────────────────────
+
+/// A job of the queue's for the text of `SOURCE`, as `status`, which began
+/// `at` a second of its minute. `more` is what its status adds.
+fn for_its_text(id: &str, status: &str, at: u64, more: Value) -> Value {
+    let params = json!({
+        "yields": "anchored-text", "mediaType": "application/pdf", "resourceId": SOURCE,
+    });
+    let mut job = json!({
+        "status": status,
+        "metadata": {
+            "id": id, "type": "yield", "userId": "did:web:test.local:users:requester",
+            "created": format!("2026-01-01T00:00:{at:02}.000Z"),
+            "retryCount": 0, "revision": 1, "maxRetries": 1,
+        },
+        "params": params,
+    });
+    let stated = job.as_object_mut().expect("an object");
+    stated.extend(more.as_object().expect("an object").clone());
+    job
+}
+
+/// One that failed `at` a second, with `error`.
+fn failed(id: &str, at: u64, error: &str) -> Value {
+    let ended = json!({ "completedAt": format!("2026-01-01T00:01:{at:02}.000Z"), "error": error });
+    for_its_text(id, "failed", at, ended)
+}
+
+/// One that is held. `more` is what the holding adds.
+fn held(id: &str, more: Value) -> Value {
+    let mut holding = json!({
+        "attempt": 1, "holder": "did:web:test.local:agents:another", "progress": {},
+        "startedAt": "2026-01-01T00:00:09.000Z", "heardAt": "2026-01-01T00:00:09.000Z",
+    });
+    let stated = holding.as_object_mut().expect("an object");
+    stated.extend(more.as_object().expect("an object").clone());
+    for_its_text(id, "running", 1, holding)
+}
+
+/// Holds that a job on `rig` is let go of, having said nothing.
+async fn is_let_go_of(rig: &Rig) {
+    let (ran, model) = read(rig).await;
+    assert_eq!(ran.released(), Vec::<String>::new());
+    assert_eq!((reads(rig), model.asked()), (vec![], vec![]));
+    assert_eq!((rig.reports(), rig.checkpoints()), (vec![], vec![]));
+}
+
 #[tokio::test(start_paused = true)]
-async fn a_pdf_whose_text_nobody_has_made_fails_the_job_for_a_later_attempt_to_find_it() {
-    // N4. It is asked about once, and nothing is read in its place.
+async fn a_job_whose_pdf_a_worker_is_to_give_a_text_is_let_go_of_for_the_queue_to_give_out_again() {
+    for open in [
+        for_its_text("text-1", "pending", 1, json!({})),
+        held("text-1", json!({ "worker": "another-s-reader" })),
+    ] {
+        let rig = Rig::of_pdf();
+        // The queue says so on its second page.
+        rig.queue_lists(vec![vec![failed("text-0", 0, "before")], vec![open]]);
+        is_let_go_of(&rig).await;
+        assert_eq!(rig.sent("job:list-requested").len(), 2);
+        assert_eq!(rig.sent("job:list-requested")[0]["resourceId"], SOURCE);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_job_whose_pdf_nobody_is_to_give_a_text_fails_by_what_became_of_the_job_for_it() {
+    // It is asked about twice: the text may have been made while the queue was asked. Nothing is read in its place.
     let rig = Rig::of_pdf();
     fails_with_nothing_read(&rig, worker_messages_errors_text_not_yet).await;
-    // One read of other bytes than the display's is none of it.
+    assert_eq!(rig.sent("browse:resource-requested").len(), 3);
+    // The last that ended says why, whatever the order they are listed in.
+    let rig = Rig::of_pdf();
+    let ended = [
+        failed("text-2", 9, "the last why"),
+        failed("text-1", 3, "the first why"),
+    ];
+    rig.queue_lists(vec![ended.to_vec()]);
+    fails_with_nothing_read(&rig, |job, resource| {
+        worker_messages_errors_text_not_made(job, resource, "the last why")
+    })
+    .await;
+    // One that was done, and one for another file of it, say nothing of why.
+    let rig = Rig::of_pdf();
+    let done = json!({
+        "attempt": 1, "holder": "did:web:test.local:agents:another", "progress": {},
+        "startedAt": "2026-01-01T00:00:09.000Z", "completedAt": "2026-01-01T00:01:20.000Z",
+        "result": { "anchoredText": "added", "contentChecksum": "0".repeat(64) },
+    });
+    rig.queue_lists(vec![vec![
+        failed("text-1", 3, "the first why"),
+        for_its_text("text-2", "complete", 9, done),
+    ]]);
+    fails_with_nothing_read(&rig, worker_messages_errors_text_not_yet).await;
+    // One that somebody took by its id may be days in the making, and is not waited for.
+    let rig = Rig::of_pdf();
+    rig.queue_lists(vec![vec![held("text-1", json!({}))]]);
+    fails_with_nothing_read(&rig, worker_messages_errors_text_not_yet).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_text_made_of_other_bytes_than_the_pdf_has_now_is_none_of_it() {
     let rig = Rig::of_pdf().with_text(json!({ "kind": "declined", "declined": "corrupt" }));
     let [display, text] = &rig.content.representations(&source())[..] else {
         panic!("a PDF and its text")
@@ -185,6 +276,30 @@ async fn a_pdf_whose_text_nobody_has_made_fails_the_job_for_a_later_attempt_to_f
     display["checksum"] = json!("0".repeat(64));
     rig.describe(&[display, json!(text)]);
     fails_with_nothing_read(&rig, worker_messages_errors_text_not_yet).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_text_that_is_made_while_the_queue_is_asked_is_read() {
+    let rig = Rig::of_pdf();
+    let checksum = rig.content.representations(&source())[0].checksum.clone();
+    let there = rig.with_text(json!({
+        "kind": "extracted", "method": "pdf-text-layer", "text": "alpha",
+        "items": [
+            { "start": 0, "end": 5, "page": 1, "x": 72, "y": 720, "width": 40, "height": 12 },
+        ],
+    }));
+    let made = there.content.representations(&source());
+    // Until then the record describes the PDF alone.
+    let alone = json!({ "rel": "display", "mediaType": "application/pdf", "checksum": checksum });
+    there.describe(&[alone]);
+    let described: Vec<Value> = made
+        .iter()
+        .map(|representation| json!(representation))
+        .collect();
+    there.describe_after(2, &described);
+    let (ran, _) = read(&there).await;
+    assert_eq!(ran.result(), json!({ "found": 1 }));
+    assert_eq!(reads(&there), ["text"]);
 }
 
 #[tokio::test(start_paused = true)]

@@ -137,6 +137,10 @@ impl InferenceClient for MockInferenceClient {
         Ok(self.limits.clone())
     }
 
+    async fn known_limits(&self) -> Limits {
+        self.limits.clone()
+    }
+
     async fn holds_to_a_schema(&self) -> Result<(), InferenceError> {
         Ok(())
     }

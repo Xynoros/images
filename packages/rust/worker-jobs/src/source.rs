@@ -14,8 +14,8 @@ use xynolog::media_types::{TextSource, text_source_of};
 use xynolog::prelude::BrowseNamespace;
 use xynolog::resources::primary_media_type;
 use xynolog::service_texts::{
-    worker_messages_errors_display_changed, worker_messages_errors_text_not_yet,
-    worker_messages_errors_unextractable,
+    worker_messages_errors_display_changed, worker_messages_errors_text_not_made,
+    worker_messages_errors_text_not_yet, worker_messages_errors_unextractable,
 };
 use xynolog::types::{
     AnchoredText, AnchoredTextAbsentKind, AnchoredTextAnswer, Annotation, AnnotationBodies,
@@ -25,6 +25,7 @@ use xynolog::types::{
 
 use crate::failure::{DeterministicJobError, PassingJobError, WorkError};
 use crate::telemetry;
+use crate::text_asked::TextAsked;
 use crate::work::AtWork;
 
 /// A resource's text, with whatever says where its words are.
@@ -76,43 +77,69 @@ enum Read {
     Text(Text),
     /// It has nothing to read, and nothing went wrong.
     Nothing(JobDeclinedReason),
-    /// It has no text to take.
-    Absent(AnchoredTextAbsentKind),
+    /// Its text is not made of its bytes, though it was by the description
+    /// before this one.
+    NotDerived,
+    /// It has no text yet, and a worker is to make it one, or is making it.
+    BeingMade,
+    /// It has no text yet, and nobody is making it one. Why the job for it that
+    /// ended last failed, where it did.
+    NotMade(Option<String>),
     /// Its type is one nothing is read from.
     NoExtractor,
 }
 
-/// What `job` works from, where `job` is the words a message calls it by, or
-/// why its resource has nothing to read: an answer the job completes with.
+/// What a job does with its resource.
+pub(crate) enum Reading<'a> {
+    /// It works from this.
+    Of(Source<'a>),
+    /// It completes with this, why there is nothing to read.
+    Nothing(JobDeclinedReason),
+    /// It is let go of: the queue gives it out again once the resource's text
+    /// is made.
+    BeingMade,
+}
+
+/// What `job` works from, where `job` is the words a message calls it by, if
+/// its resource has a text.
 ///
-/// A resource that cannot be read fails the job. One whose text nobody has
-/// made is asked about once, and a later attempt may find it, as it may find
-/// what became of one that was given other content meanwhile. A type with no
-/// text is as unreadable on every attempt, and nothing of it is read.
+/// A resource that cannot be read fails the job. So does one with no text,
+/// where no worker is to make it one, but a later attempt may find it, as it
+/// may find what became of one that was given other content meanwhile. A type
+/// with no text is as unreadable on every attempt, and nothing of it is read.
 pub(crate) async fn read<'a, Model>(
     at: &AtWork<'_, Model>,
     resource_id: &'a ResourceId,
     job: &str,
-) -> Result<Result<Source<'a>, JobDeclinedReason>, WorkError> {
+) -> Result<Reading<'a>, WorkError> {
     let descriptor = described(at.client, resource_id).await?;
     let stated = primary_media_type(&descriptor);
     let named = stated.unwrap_or("unknown");
     let reading = text_of(at.client, resource_id, stated);
     let passing = |message| Err(WorkError::Passing(PassingJobError::new(message)));
     match telemetry::reading(at.kb, resource_id, named, reading).await? {
-        Read::Text(text) if text.words().trim().is_empty() => Ok(Err(JobDeclinedReason::Empty)),
-        Read::Text(text) => Ok(Ok(Source { text, resource_id })),
-        Read::Nothing(reason) => Ok(Err(reason)),
+        Read::Text(text) if text.words().trim().is_empty() => {
+            Ok(Reading::Nothing(JobDeclinedReason::Empty))
+        }
+        Read::Text(text) => Ok(Reading::Of(Source { text, resource_id })),
+        Read::Nothing(reason) => Ok(Reading::Nothing(reason)),
+        Read::BeingMade => Ok(Reading::BeingMade),
         Read::NoExtractor => Err(WorkError::Refused(DeterministicJobError::new(
             worker_messages_errors_unextractable(job, resource_id.as_str(), named),
         ))),
-        Read::Absent(AnchoredTextAbsentKind::NotYet) => passing(
-            worker_messages_errors_text_not_yet(job, resource_id.as_str()),
-        ),
-        // By the description before this one it was a PDF.
-        Read::Absent(AnchoredTextAbsentKind::NoMap) => passing(
-            worker_messages_errors_display_changed(job, resource_id.as_str()),
-        ),
+        Read::NotMade(None) => passing(worker_messages_errors_text_not_yet(
+            job,
+            resource_id.as_str(),
+        )),
+        Read::NotMade(Some(why)) => passing(worker_messages_errors_text_not_made(
+            job,
+            resource_id.as_str(),
+            &why,
+        )),
+        Read::NotDerived => passing(worker_messages_errors_display_changed(
+            job,
+            resource_id.as_str(),
+        )),
     }
 }
 
@@ -152,20 +179,41 @@ async fn text_of(
             let text = client.browse.resource_content(resource_id).await?;
             Ok(Read::Text(Text::Plain(text)))
         }
-        TextSource::Derived => {
-            let answer = client.browse.resource_anchored_text(resource_id).await?;
-            Ok(match answer {
-                AnchoredTextAnswer::ExtractedText(extracted) => {
-                    Read::Text(Text::Pdf(AnchoredText {
-                        text: extracted.text,
-                        items: extracted.items,
-                    }))
+        TextSource::Derived => match derived(client, resource_id).await? {
+            Ok(read) => Ok(read),
+            Err(NotYet) => {
+                let asked = TextAsked::of(client, resource_id).await?;
+                if asked.is_open {
+                    return Ok(Read::BeingMade);
                 }
-                AnchoredTextAnswer::ExtractionDeclined(extraction) => {
-                    Read::Nothing(declined_as(extraction.declined))
-                }
-                AnchoredTextAnswer::AnchoredTextAbsent(absent) => Read::Absent(absent.kind),
-            })
-        }
+                // It may have been made while the queue was asked.
+                let read = derived(client, resource_id).await?;
+                Ok(read.unwrap_or(Read::NotMade(asked.failed)))
+            }
+        },
     }
+}
+
+/// A resource has no text of the bytes it has now.
+struct NotYet;
+
+/// The text that was made of a resource's bytes, or why there is none.
+async fn derived(
+    client: &XynologClient,
+    resource_id: &ResourceId,
+) -> Result<Result<Read, NotYet>, XynologError> {
+    let answer = client.browse.resource_anchored_text(resource_id).await?;
+    Ok(Ok(match answer {
+        AnchoredTextAnswer::ExtractedText(extracted) => Read::Text(Text::Pdf(AnchoredText {
+            text: extracted.text,
+            items: extracted.items,
+        })),
+        AnchoredTextAnswer::ExtractionDeclined(extraction) => {
+            Read::Nothing(declined_as(extraction.declined))
+        }
+        AnchoredTextAnswer::AnchoredTextAbsent(absent) => match absent.kind {
+            AnchoredTextAbsentKind::NoMap => Read::NotDerived,
+            AnchoredTextAbsentKind::NotYet => return Ok(Err(NotYet)),
+        },
+    }))
 }

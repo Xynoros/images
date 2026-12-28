@@ -97,7 +97,7 @@ async def test_the_answer_is_the_contracts_and_one_real_job_moves_its_engines_vi
     if before[highlighter].last_finished_at is not None:
         assert at(moved.last_finished_at) > at(before[highlighter].last_finished_at)
     assert moved.last_activity_at is not None
-    assert moved.last_queued_event_at is not None, "a claim follows a job:queued the worker was told of"
+    assert moved.last_queued_event_at is not None, "a claim follows the announcement of a job that waits"
 
     for engine in after.keys() & before.keys():
         assert after[engine].jobs_completed >= before[engine].jobs_completed, f"{engine}: a count since the worker started only grows"

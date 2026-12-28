@@ -19,7 +19,7 @@ pub struct Principal {
     pub image: Option<String>,
     /// The authority this principal is named under: the knowledge base's domain.
     pub domain: String,
-    /// The roles the token carries, for `_roles`: a transient authorization fact.
+    /// The roles the token carries: which channels it may emit, and its limits.
     pub roles: Option<Vec<String>>,
 }
 

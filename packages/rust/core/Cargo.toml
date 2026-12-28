@@ -3,7 +3,7 @@ name = "xynolog-core"
 edition = "2024"
 publish = false
 license = "Apache-2.0"
-description = "What Xynolog's Rust services share and no client needs: the spec each is built against, its configuration document, how the principals a reply mentions are named, and its reach to the messaging broker."
+description = "What Xynolog's Rust services share and no client needs: the spec each is built against, its configuration document, how the principals a reply mentions are named, the id of a resource named by what it is for, and its reach to the messaging broker."
 
 [features]
 # Reaching the messaging broker (src/nats.rs). Off unless a crate asks: one that
@@ -19,6 +19,7 @@ xynolog.workspace = true
 xynolog-logging = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
+sha2.workspace = true
 tokio = { workspace = true, optional = true, features = ["rt", "time", "macros"] }
 
 [dev-dependencies]

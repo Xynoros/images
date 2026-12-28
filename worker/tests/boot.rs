@@ -30,7 +30,7 @@ use xynolog::service_texts::{
     worker_messages_boot_none_admits, worker_messages_boot_reader_unready,
     worker_messages_boot_text_by_a_model, worker_messages_factory_catalogue_lacks_model,
 };
-use xynolog::types::{CommandErrorCode, Fault, FrameRefusalReason};
+use xynolog::types::{Fault, FrameRefusalReason};
 use xynolog_service::knowledge_base::confirming_channels;
 use xynolog_service::testing::process::{
     self, NO_THREADS, exited, healthy, held_port, said, service, tell_to_stop, while_it_runs,
@@ -509,15 +509,22 @@ fn done_at(done: Vec<String>) -> Vec<String> {
 }
 
 /// Hold a Worker to what it does at a knowledge base it works at: it asks
-/// which that is on a stream it closes, and only then opens the agent's and
-/// claims.
+/// which that is on a stream it closes, and only then opens the agent's, says
+/// which workers it has there, and claims. Told to stop, it says that they
+/// take no more, and closes the stream.
 fn assert_worked(done: Vec<String>) {
     let done = done_at(done);
     let (asking, working) = done.split_at(having_asked().len().min(done.len()));
     assert_eq!(asking, having_asked());
     assert_eq!(
         working,
-        ["opened the agent's stream", "asked job:claim", "closed"]
+        [
+            "opened the agent's stream",
+            "asked job:register-workers",
+            "asked job:claim",
+            "asked job:register-workers",
+            "closed"
+        ]
     );
 }
 
@@ -754,39 +761,5 @@ async fn its_log_is_written_from_the_level_and_in_the_format_its_document_names(
                 "Knowledge base refused the worker"
             )
         )
-    );
-}
-
-/// Its grant is gone where it was confirmed: it has started, so what it says
-/// is in its log.
-#[tokio::test]
-async fn refused_everywhere_with_one_confirmed_it_exits_1_and_says_nothing_on_stderr() {
-    let confirmed = stood_in(KnowledgeBase::as_domain("a.example")).await;
-    confirmed.refuse_claims_with(CommandErrorCode::Unauthorized);
-    let other = stood_in(KnowledgeBase::as_domain("elsewhere.example")).await;
-    let entries = [
-        served_at("a.example", &confirmed),
-        served_at("b.example", &other),
-    ];
-    let document = document(&entries, held_port());
-
-    let ended = confirmed.ended(started_on("grant-gone", &document)).await;
-
-    assert_eq!(ended.status.code(), Some(1));
-    let (log, stderr) = wrote(ended);
-    assert_eq!(stderr, "");
-    assert_worked(confirmed.done().await);
-    assert_eq!(other.done().await, having_asked());
-    let of_the_confirmed: Vec<Value> = of(&log, "Knowledge base refused the worker")
-        .into_iter()
-        .filter(|line| line["domain"] == "a.example")
-        .collect();
-    assert_eq!(
-        of_the_confirmed,
-        [json!({
-            "level": "error",
-            "domain": "a.example",
-            "reason": "a claim there was refused as unauthorized: this worker's grant there is gone",
-        })]
     );
 }

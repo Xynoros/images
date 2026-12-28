@@ -2,7 +2,7 @@
 //! § When it looks). It is told of the stream, of the jobs and of events,
 //! and says what is to be done next. It asks for nothing itself.
 
-use crate::jobs::{AsksFor, HeldJob, Jobs, State};
+use crate::jobs::{AsksFor, HeldJob, Jobs, State, Until};
 use crate::rules::{Rule, Rules};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -55,11 +55,11 @@ pub struct Known {
     heard_of: HashMap<ResourceId, u64>,
     to_look_at: BTreeSet<(u64, ResourceId)>,
     is_everything_due: bool,
-    /// The resources that wait for each job to be open no longer.
-    waited_for: HashMap<JobId, BTreeSet<ResourceId>>,
+    /// The resources that wait for each job, and until when.
+    waited_for: HashMap<JobId, BTreeSet<(ResourceId, Until)>>,
     /// The rules that pause, by their names.
     pausing: BTreeSet<String>,
-    /// What could not be read or asked for, and is at the next tick.
+    /// What could not be read or asked for, and is when it is time to ask again.
     again: BTreeSet<ResourceId>,
     is_everything_again: bool,
     found: HashMap<ResourceId, BTreeMap<String, Found>>,
@@ -115,8 +115,8 @@ impl Known {
         self.to_look_at.insert((self.heard, id.clone()));
     }
 
-    /// The next tick: what failed is tried again.
-    pub fn tick(&mut self) {
+    /// It is time to ask again: what failed is tried again.
+    pub fn ask_again(&mut self) {
         for id in std::mem::take(&mut self.again) {
             self.hear_of(&id);
         }
@@ -148,16 +148,14 @@ impl Known {
         let was_pending = |held: &HeldJob| held.state == State::Pending;
         let comes_to_want =
             job.is_mark && was_pending(&job) && !self.jobs.get(&id).is_some_and(was_pending);
-        let (resource_id, is_open) = (job.resource_id.clone(), job.is_open());
+        let resource_id = job.resource_id.clone();
         if !self.jobs.take(job) {
             return;
         }
         if comes_to_want {
             self.hear_of(&resource_id);
         }
-        if !is_open {
-            self.is_over(&id);
-        }
+        self.look_at_what_waited_for(&id);
         if let Some(rule) = rule {
             self.see_whether_pauses(&rule);
         }
@@ -166,15 +164,27 @@ impl Known {
     fn gone(&mut self, id: &JobId) {
         let rule = self.jobs.get(id).and_then(|job| job.rule.clone());
         self.jobs.let_go_of(id);
-        self.is_over(id);
+        self.look_at_what_waited_for(id);
         if let Some(rule) = rule {
             self.see_whether_pauses(&rule);
         }
     }
 
-    /// A job is open no longer: what waited for it is looked at.
-    fn is_over(&mut self, id: &JobId) {
-        for resource_id in self.waited_for.remove(id).into_iter().flatten() {
+    /// A job stands otherwise, or the queue has it no longer: what waited for
+    /// it and does no more is looked at.
+    fn look_at_what_waited_for(&mut self, id: &JobId) {
+        let Some(waiting) = self.waited_for.remove(id) else {
+            return;
+        };
+        let (waits_still, waited): (BTreeSet<_>, BTreeSet<_>) =
+            waiting.into_iter().partition(|(_, until)| {
+                let held = self.jobs.get(id);
+                held.is_some_and(|held| held.is_waited_for(*until))
+            });
+        if !waits_still.is_empty() {
+            self.waited_for.insert(id.clone(), waits_still);
+        }
+        for (resource_id, _) in waited {
             self.hear_of(&resource_id);
         }
     }
@@ -310,16 +320,17 @@ impl Known {
 
     // ── What came of a look ────────────────────────────────────────────
 
-    /// A resource waits for `job` to be open no longer. Where the job is so
-    /// already, the resource is to be looked at.
-    pub fn wait(&mut self, id: &ResourceId, job: &JobId) {
-        if self.jobs.get(job).is_some_and(|held| !held.is_open()) {
+    /// A resource waits for `job`, `until` then. Where that has come already,
+    /// the resource is to be looked at.
+    pub fn wait(&mut self, id: &ResourceId, job: &JobId, until: Until) {
+        let held = self.jobs.get(job);
+        if held.is_some_and(|held| !held.is_waited_for(until)) {
             return self.hear_of(id);
         }
         self.waited_for
             .entry(job.clone())
             .or_default()
-            .insert(id.clone());
+            .insert((id.clone(), until));
     }
 
     /// The resource could not be read, or what it lacks not asked for.
@@ -410,6 +421,7 @@ mod tests {
             resource_id: resource(&format!("of-{name}")),
             rule: Some(RULE.to_owned()),
             is_mark: false,
+            by_name: false,
             state,
         }
     }
@@ -471,37 +483,61 @@ mod tests {
         known.opened();
         assert_eq!(known.next(), Some(Next::List));
         known.list_is_refused();
-        known.tick();
+        known.ask_again();
         assert_eq!(known.next(), None);
         known.look_at_everything();
         assert_eq!(known.next(), Some(Next::List));
     }
 
     #[test]
-    fn a_job_that_is_open_no_longer_has_what_waited_for_it_looked_at() {
-        let stop_asked = State::Running { stop_asked: true };
+    fn a_job_that_is_waited_for_no_longer_has_what_waited_for_it_looked_at() {
+        let running = |by_hand, stop_asked| State::Running {
+            by_hand,
+            stop_asked,
+        };
         let cancelled = State::Ended {
             at: "2026-01-01T00:00:00Z".parse().expect("a time"),
             how: End::Cancelled,
         };
-        for over in [stop_asked, cancelled] {
+        for until in [Until::NotOpen, Until::Over] {
+            for over in [running(false, true), cancelled.clone()] {
+                let mut known = with(vec![job("a", 1, State::Pending)]);
+                known.wait(&resource("x"), &id("a"), until);
+                known.announced(job("a", 2, running(false, false)));
+                assert_eq!(known.next(), None, "a worker has it");
+                known.announced(job("a", 3, over));
+                assert_eq!(known.next(), Some(Next::LookAt(resource("x"))));
+            }
             let mut known = with(vec![job("a", 1, State::Pending)]);
-            known.wait(&resource("x"), &id("a"));
-            known.announced(job("a", 2, State::Running { stop_asked: false }));
-            assert_eq!(known.next(), None, "it is open still");
-            known.announced(job("a", 3, over));
+            known.wait(&resource("x"), &id("a"), until);
+            known.let_go_of(&id("a"));
             assert_eq!(known.next(), Some(Next::LookAt(resource("x"))));
         }
+    }
+
+    #[test]
+    fn a_job_somebody_took_by_hand_is_waited_for_by_what_they_can_make_alone() {
+        let by_hand = State::Running {
+            by_hand: true,
+            stop_asked: false,
+        };
         let mut known = with(vec![job("a", 1, State::Pending)]);
-        known.wait(&resource("x"), &id("a"));
-        known.let_go_of(&id("a"));
+        known.wait(&resource("x"), &id("a"), Until::NotOpen);
+        known.wait(&resource("y"), &id("a"), Until::Over);
+        known.announced(job("a", 2, by_hand.clone()));
         assert_eq!(known.next(), Some(Next::LookAt(resource("x"))));
+        assert_eq!(known.next(), None);
+        // It got further, and nobody looks again for that.
+        known.announced(job("a", 3, by_hand));
+        assert_eq!(known.next(), None);
+        known.let_go_of(&id("a"));
+        assert_eq!(known.next(), Some(Next::LookAt(resource("y"))));
     }
 
     #[test]
     fn a_job_that_ended_before_it_was_waited_for_is_not_waited_for() {
         let mut known = with(vec![failed("a", 1, "2026-01-01T00:00:00Z")]);
-        known.wait(&resource("x"), &id("a"));
+        known.wait(&resource("x"), &id("a"), Until::Over);
         assert_eq!(known.next(), Some(Next::LookAt(resource("x"))));
     }
 
@@ -540,22 +576,28 @@ mod tests {
         assert_eq!(known.next_wanted(), Some(resource("of-a")));
         known.announced(mark(2, State::Pending));
         assert_eq!(known.next(), None);
-        known.announced(mark(3, State::Running { stop_asked: false }));
+        known.announced(mark(
+            3,
+            State::Running {
+                by_hand: false,
+                stop_asked: false,
+            },
+        ));
         assert_eq!(known.next(), None);
         known.announced(mark(4, State::Pending));
         assert_eq!(known.next(), Some(Next::LookAt(resource("of-a"))));
     }
 
     #[test]
-    fn what_failed_is_done_again_at_the_next_tick_alone() {
+    fn what_failed_is_done_again_when_it_is_time_to_ask_again_and_not_before() {
         let mut known = with(Vec::new());
         known.try_again(&resource("x"));
         known.try_everything_again();
         assert_eq!(known.next(), None);
-        known.tick();
+        known.ask_again();
         assert_eq!(known.next(), Some(Next::LookAtEverything));
         assert_eq!(known.next(), Some(Next::LookAt(resource("x"))));
-        known.tick();
+        known.ask_again();
         assert_eq!(known.next(), None);
     }
 

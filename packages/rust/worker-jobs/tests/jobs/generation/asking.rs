@@ -11,7 +11,7 @@ use xynolog::service_texts::{
     worker_messages_errors_limits_refused, worker_messages_errors_over_window,
     worker_messages_said_limits_from_anthropic,
 };
-use xynolog::timing::GENERATION_STALL_ASSUMED_TOKENS_COUNT;
+use xynolog::timing::GENERATION_TOKENS_COUNT;
 use xynolog::types::{FailureClass, InferenceLimits, SupportedMediaType};
 use xynolog_inference::client::Limits;
 use xynolog_inference::error::{InferenceError, ProviderStatusError};
@@ -32,7 +32,7 @@ fn prompt_of(job: &Value, written_as: SupportedMediaType) -> String {
 #[tokio::test(start_paused = true)]
 async fn a_generation_is_one_call_for_text_with_the_job_s_length_and_temperature() {
     // Y2.
-    let assumed = GENERATION_STALL_ASSUMED_TOKENS_COUNT as u64;
+    let assumed = GENERATION_TOKENS_COUNT as u64;
     for (stated, max_tokens, temperature) in [
         (json!({ "maxTokens": 300, "temperature": 0.2 }), 300, 0.2),
         // A job that states neither is given the length the spec assumes of one and a temperature of 0.7.

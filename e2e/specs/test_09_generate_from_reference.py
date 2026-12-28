@@ -13,8 +13,8 @@ import pytest
 from xynolog.annotations import body_source
 from xynolog.types import (
     AnnotationTarget,
-    CreateAnnotationRequest,
     GenerationJobParams,
+    MarkAnnotationRequest,
     TextPositionSelector,
     TextQuoteSelector,
     TextualBody,
@@ -36,7 +36,7 @@ async def test_it_makes_a_resource_at_the_path_given_and_the_reference_links_to_
     resource_id = await upload_copy(client, PHOTOSYNTHESIS)
     start = PHOTOSYNTHESIS.content.decode().index(QUOTED)
     marked = await client.mark.annotation(
-        CreateAnnotationRequest(
+        MarkAnnotationRequest(
             motivation="linking",
             target=AnnotationTarget(
                 type="SpecificResource",

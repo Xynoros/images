@@ -393,9 +393,9 @@ pub fn unreadable(model: &str, text: &str, failure: &StructuredReadError) -> Lin
     )
 }
 
-/// `engine`, left out of a limits report because its limits could not be
-/// learned, for `failure`.
-pub(crate) fn limits_unlearned(engine: &Engine, failure: &InferenceError) -> Line {
+/// The limits of `engine` could not be learned, for `failure`: they are left
+/// out of what a service says of its engines.
+pub fn limits_unlearned(engine: &Engine, failure: &InferenceError) -> Line {
     line(
         "limits-unlearned",
         [

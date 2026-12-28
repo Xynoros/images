@@ -221,7 +221,8 @@ impl<Model: InferenceClient> Generating<'_, Model> {
         let giving = Giving {
             client: self.at.client,
             readers: self.readers,
-            job_id: &self.job.record().job_id,
+            record: self.job.record(),
+            stood: self.stood,
             resource_id: pdf,
         };
         let content = Content::of(&bytes).await;

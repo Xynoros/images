@@ -1,27 +1,30 @@
-//! One engine at work at a knowledge base: it claims its own jobs there, and
-//! does each with its model, or with the programs that read files, one at a
-//! time (WORKER-SERVICE.md § The agent).
+//! An engine of a knowledge base: the one worker it is listed as there for as
+//! long as the service runs, and its work over one life of the agent. It claims
+//! its own jobs, and does each with its model, or with the programs that read
+//! files, one at a time (WORKER-SERVICE.md § The agent).
 
-use std::pin::pin;
+use std::convert::Infallible;
+use std::future::pending;
 use std::sync::Arc;
 
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
-use xynolog::claims::{Claims, HeldJob};
+use xynolog::claims::{Claims, HeldJob, Worker};
 use xynolog::client::XynologClient;
-use xynolog::errors::BusRequestErrorCode;
 use xynolog::prelude::JobNamespace;
 use xynolog::types::{
-    ClaimOptions, Engine, HeldJobStall, Instrument, JobFilter, JobYield, KbDid, WorkerEngineConfig,
+    ConnectionState, Engine, Instrument, JobFilter, JobYield, KbDid, WorkerEngineConfig,
     WorkerEngineHealth, YieldJobFilter, YieldJobFilterParams,
 };
 use xynolog_inference::client::InferenceClient;
+use xynolog_inference::said::limits_unlearned;
 use xynolog_pdf_text::extraction::ReadsPdfs;
 use xynolog_typst::TypstCompiler;
 use xynolog_worker_jobs::instrument::instrument;
 
 use crate::held_job::hold;
+use crate::interruptions::{Interruption, Interruptions};
 use crate::said;
-use crate::unserved::Unserved;
 
 /// Where an engine works: what every engine of one life of the agent at a
 /// knowledge base has in common.
@@ -34,6 +37,35 @@ pub(crate) struct There {
     /// What reads a PDF for its text: one that a job is for, and one that a
     /// job has made.
     pub(crate) readers: Arc<dyn ReadsPdfs>,
+    /// The trouble there, once one of its engines has met some: it ends the
+    /// work of all.
+    pub(crate) trouble: watch::Sender<Option<String>>,
+}
+
+impl There {
+    /// An engine met trouble, which `why` says. What the first met is what
+    /// ends the life.
+    pub(crate) fn meets_trouble(&self, why: &str) {
+        self.trouble.send_if_modified(|trouble| {
+            trouble.is_none() && {
+                *trouble = Some(why.to_owned());
+                true
+            }
+        });
+    }
+
+    /// The trouble there, once there is some.
+    pub(crate) async fn in_trouble(&self) -> String {
+        let mut trouble = self.trouble.subscribe();
+        let met = trouble.wait_for(Option::is_some).await;
+        let met = met.expect("this holds what tells of it").clone();
+        met.expect("it was waited for")
+    }
+
+    /// The trouble there, if any has been met.
+    pub(crate) fn trouble(&self) -> Option<String> {
+        self.trouble.borrow().clone()
+    }
 }
 
 /// What an engine does its jobs with.
@@ -56,14 +88,43 @@ impl<Model: InferenceClient> DoesWith<Model> {
     }
 }
 
-pub(crate) struct EngineAtWork<Model> {
-    pub(crate) with: Arc<DoesWith<Model>>,
-    /// Its claims, of the jobs its document offers it and no other.
-    claims: Claims,
+/// An engine of one knowledge base, from the service's start to its end. A job
+/// whose end one life of the agent could not say is the worker's still in the
+/// next.
+pub(crate) struct ListedEngine<Model> {
+    with: Arc<DoesWith<Model>>,
+    worker: Worker,
 }
 
-/// The jobs an engine of the document claims (G3). One that reads files
-/// claims those that yield the text of a file of each type it reads.
+impl<Model> ListedEngine<Model> {
+    /// The engine `stated`, which does its jobs `with` that.
+    pub(crate) fn new(
+        stated: &WorkerEngineConfig,
+        with: Arc<DoesWith<Model>>,
+    ) -> ListedEngine<Model> {
+        let engine = match &*with {
+            DoesWith::Model { engine, .. } => Some(engine.clone()),
+            DoesWith::Programs(_) => None,
+        };
+        ListedEngine {
+            with,
+            worker: Worker::new(accepts(stated), engine, None),
+        }
+    }
+
+    /// It at work in one life of the agent, whose client is `client`. Nothing
+    /// is said there, and nothing claimed, until it is put to work.
+    pub(crate) fn at_work(&self, client: &XynologClient) -> EngineAtWork<Model> {
+        EngineAtWork {
+            with: self.with.clone(),
+            worker: self.worker.clone(),
+            claims: client.job.claim(&self.worker, None),
+        }
+    }
+}
+
+/// The jobs an engine of the document takes (G3). One that reads files takes
+/// those that yield the text of a file of each type it reads.
 fn accepts(stated: &WorkerEngineConfig) -> Vec<JobFilter> {
     match stated {
         WorkerEngineConfig::WorkerModelEngineConfig(stated) => stated.jobs.clone(),
@@ -79,106 +140,82 @@ fn accepts(stated: &WorkerEngineConfig) -> Vec<JobFilter> {
     }
 }
 
+pub(crate) struct EngineAtWork<Model> {
+    with: Arc<DoesWith<Model>>,
+    worker: Worker,
+    /// Its claims, of the jobs its document offers it and no other.
+    claims: Claims,
+}
+
 impl<Model: InferenceClient> EngineAtWork<Model> {
-    /// The engine `stated`, which does its jobs `with` that, to claim over
-    /// `client`. Nothing is claimed until it is put to work.
-    pub(crate) fn new(
-        stated: &WorkerEngineConfig,
-        with: Arc<DoesWith<Model>>,
-        client: &XynologClient,
-    ) -> EngineAtWork<Model> {
-        EngineAtWork {
-            with,
-            claims: client.job.claim(ClaimOptions::new(accepts(stated))),
+    /// What it says of itself: which model it has, where it has one, the jobs
+    /// it takes, and what its claims say of themselves.
+    pub(crate) fn health(&self) -> WorkerEngineHealth {
+        self.claims.health()
+    }
+
+    /// Claim the engine's jobs and do each, until `stopping` is cancelled or
+    /// there is trouble `there`.
+    ///
+    /// However it ends, a job still held has its end said first, and no other
+    /// is claimed.
+    pub(crate) async fn work(&self, there: &There, stopping: &CancellationToken) {
+        let ended = tokio::select! {
+            biased;
+            never = self.states_its_limits(there) => match never {},
+            ended = self.claim_and_do(there, stopping) => ended,
+        };
+        if let Interruption::Stopped = ended {
+            self.claims.stop().await;
         }
     }
 
-    /// What it says of itself: which model it has, where it has one, the jobs
-    /// it claims, and what its claims say of themselves.
-    pub(crate) fn health(&self) -> WorkerEngineHealth {
-        self.claims.health(match &*self.with {
-            DoesWith::Model { engine, .. } => Some(engine.clone()),
-            DoesWith::Programs(_) => None,
-        })
-    }
-
-    /// Claim the engine's jobs and do each, until `stopping` is cancelled.
-    ///
-    /// However it ends, a job still held is failed first, and no other is
-    /// claimed.
-    pub(crate) async fn work(
-        &self,
-        there: &There,
-        stopping: &CancellationToken,
-    ) -> Result<(), Unserved> {
-        let ended = self.claim_and_do(there, stopping).await;
-        self.claims.stop().await;
-        ended
-    }
-
-    async fn claim_and_do(
-        &self,
-        there: &There,
-        stopping: &CancellationToken,
-    ) -> Result<(), Unserved> {
-        let mut interrupted = pin!(self.interrupted(stopping));
+    async fn claim_and_do(&self, there: &There, stopping: &CancellationToken) -> Interruption {
+        let mut interruptions = Interruptions::of(there, &self.claims, stopping);
         loop {
             let handed = tokio::select! {
                 biased;
-                why = interrupted.as_mut() => return why,
+                interruption = interruptions.next() => return interruption,
                 handed = self.claims.next() => handed,
             };
             match handed {
-                None => return Err(nothing_more()),
-                Some(Ok(job)) => {
-                    let left = hold(there, &self.with, &self.claims, job, interrupted.as_mut());
-                    if let Some(why) = left.await.break_value() {
-                        return why;
-                    }
-                }
-                Some(Err(refusal)) if refusal.code == Some(BusRequestErrorCode::Unauthorized) => {
-                    return Err(Unserved::Refused(
-                        "a claim there was refused as unauthorized: this worker's grant there is gone"
-                            .to_owned(),
-                    ));
-                }
+                None => there.meets_trouble(NOTHING_MORE),
+                Some(Ok(job)) => hold(there, &self.with, job, &mut interruptions).await,
                 Some(Err(refusal)) => said::claim_declined(&there.domain, &refusal).write(),
             }
         }
     }
 
-    /// Told to stop, the job held has stalled, or the claiming has ended with
-    /// its stream.
+    /// Have the engine listed with what its model takes and writes, once that
+    /// is known, whoever learned it.
     ///
-    /// A held job that shows no activity is wedged: an engine that never
-    /// settles never claims again.
-    async fn interrupted(&self, stopping: &CancellationToken) -> Result<(), Unserved> {
-        let mut stalls = self.claims.stalled();
-        tokio::select! {
-            biased;
-            () = stopping.cancelled() => Ok(()),
-            stalled = stalls.next() => Err(match stalled {
-                Some(Ok(stall)) => Unserved::Trouble(said_of(&stall)),
-                // Claiming reports one stall of each job it holds, one job at a time: none is missed.
-                Some(Err(missed)) => unreachable!("a stall was missed: {missed:?}"),
-                None => nothing_more(),
-            }),
+    /// The provider is asked as the stream opens, and asked again only as it
+    /// opens again, where it did not say (M3). A job that needs the answer
+    /// asks for itself.
+    async fn states_its_limits(&self, there: &There) -> Infallible {
+        if let DoesWith::Model { engine, model } = &*self.with {
+            let asking = async {
+                let mut state = there.client.state();
+                while state
+                    .wait_for(|state| *state == ConnectionState::Open)
+                    .await
+                    .is_ok()
+                {
+                    match model.limits().await {
+                        Ok(_) => break,
+                        Err(unlearned) => limits_unlearned(engine, &unlearned).write(),
+                    }
+                    if state.changed().await.is_err() {
+                        break;
+                    }
+                }
+            };
+            let stating = async { self.worker.set_limits(model.known_limits().await.wire) };
+            tokio::join!(asking, stating);
         }
+        pending().await
     }
 }
 
-fn nothing_more() -> Unserved {
-    Unserved::Trouble("the stream there ended: nothing more can be claimed".to_owned())
-}
-
-fn said_of(stall: &HeldJobStall) -> String {
-    format!(
-        "the job {} ({}), held since {}, has shown no activity since {}: {} ms, past {} ms",
-        stall.job_id,
-        stall.job_type.as_str(),
-        stall.held_since,
-        stall.last_activity_at,
-        stall.silent_for_ms,
-        stall.threshold_ms
-    )
-}
+/// Why nothing more can be claimed over a stream that has ended.
+pub(crate) const NOTHING_MORE: &str = "the stream there ended: nothing more can be claimed";

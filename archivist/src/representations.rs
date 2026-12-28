@@ -15,6 +15,7 @@ use xynolog::media_types::{base_media_type, capabilities_of};
 use xynolog::types::{Instrument, Representation, RepresentationAddedPayload};
 use xynolog_archivist_record::Object;
 use xynolog_archivist_record::names::{Apart, Place, too_long};
+use xynolog_archivist_record::record::Record;
 use xynolog_archivist_record::view;
 
 /// A file somebody sent, and where it goes.
@@ -279,18 +280,21 @@ pub struct Placed {
     instrument: Option<Vec<Instrument>>,
 }
 
-/// Record what `user` added to `resource_id`, and answer it as a view shows it:
+/// Record in `record` what `user` added to `resource_id`, and answer it as a view shows it:
 /// when it was added, by whom and with what is the event's to say, and not its
 /// payload's.
 pub fn record_added(
     archivist: &Archivist,
+    record: &mut Record,
     user: &str,
     resource_id: &str,
     instrument: Option<&[Instrument]>,
     payload: &RepresentationAddedPayload,
 ) -> Result<Representation, Refusal> {
     let event = recorded::<YieldRepresentationAdded>(Some(resource_id), user, instrument, payload);
-    let added = archivist.append_and(vec![event], |stored| stored.first().and_then(view::added))?;
+    let added = archivist.append_to(record, vec![event], |stored| {
+        stored.first().and_then(view::added)
+    })?;
     read_as(json!(added), "a recorded representation")
 }
 
@@ -313,13 +317,9 @@ impl Placed {
         } = self;
         let payload = RepresentationAddedPayload::new(representation);
         let instrument = instrument.as_deref();
-        Ok(record_added(
-            archivist,
-            user,
-            resource_id,
-            instrument,
-            &payload,
-        )?)
+        Ok(archivist.holding(|record| {
+            record_added(archivist, record, user, resource_id, instrument, &payload)
+        })?)
     }
 }
 

@@ -30,9 +30,9 @@ fn note() -> Annotation {
 }
 
 /// What the Archivist answers of the one resource it holds, of the one
-/// annotation on it, of the one conversation it holds, and of profiles, of
-/// which Ada alone has one.
-fn answered(operation: &str) -> Value {
+/// annotation on it, of the one conversation it holds, and of the profiles it
+/// is asked after, of which Ada alone has one.
+fn answered(operation: &str, asked: &Map<String, Value>) -> Value {
     let resource = wire(&described(ROCK, json!({})));
     match operation {
         "browse:resource-requested" => json!({"resource": resource, "lastSequence": 3}),
@@ -52,7 +52,9 @@ fn answered(operation: &str) -> Value {
             "limit": 100,
         }),
         "browse:profiles-requested" => {
-            json!({"profiles": wire(&HeldProfiles::of_ada().held)})
+            let held = wire(&HeldProfiles::of_ada().held);
+            let dids = asked["dids"].as_array().expect("some are named");
+            json!({"profiles": if dids.contains(&json!(ADA)) { held } else { json!([]) }})
         }
         other => panic!("the Librarian asked {other}, which it is not to"),
     }
@@ -64,7 +66,7 @@ fn on_the_bus(schedule: Vec<FaultAction>, refusal: Option<Value>) -> (Bus, Fault
     let transport = FaultyTransport::answering(
         &reply_channels_for(&AWAITED),
         schedule,
-        |operation, _: &Map<String, Value>| Ok(Some(answered(operation))),
+        |operation, asked: &Map<String, Value>| Ok(Some(answered(operation, asked))),
     );
     if let Some(refusal) = refusal {
         transport.refuse_when(move |_, _| Some(refusal.clone()));

@@ -79,7 +79,7 @@ async fn each_piece_is_counted_after_it_is_read_in_thirty_two_tokens_and_at_no_t
     // One counted in each piece, and so as many expected. Nothing was under-reported, and nothing was left unchecked.
     let last = rig.reports().pop().expect("a report");
     assert_eq!(last["entitiesExpected"], cuts.len());
-    assert_eq!(ran.result(), json!({ "found": cuts.len(), "persisted": 1 }));
+    assert_eq!(ran.result(), json!({ "found": cuts.len() }));
 }
 
 #[tokio::test(start_paused = true)]
@@ -301,10 +301,7 @@ async fn logging_counts_that_check_nothing() {
             })
         });
         let ran = Rig::of(&short_text()).ran(markers(), &model).await;
-        assert_eq!(
-            ran.result(),
-            json!({ "found": 0, "persisted": 0, "uncheckedPieces": 1 })
-        );
+        assert_eq!(ran.result(), json!({ "found": 0, "uncheckedPieces": 1 }));
     }
 }
 

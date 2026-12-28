@@ -1,7 +1,7 @@
 //! What the dispatcher says on the bus, and how it answers what it hears
-//! there (protocol/contract/JOBS.md): each announcement, each notice and the
-//! replies to each command, over a gateway that can refuse any of them. One
-//! that is refused is logged, and what comes after it is sent.
+//! there (protocol/contract/JOBS.md): each announcement and the reply to each
+//! request, over a gateway that can refuse any of them. One that is refused is
+//! logged, and what comes after it is sent.
 //!
 //! The lines a test logs are read by running it again, alone in a process of
 //! its own (`xynolog_logging::testing`).
@@ -11,7 +11,7 @@ mod support;
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 use std::time::Duration;
-use support::{Held, LARGEST_MESSAGE, frame, handled, over};
+use support::{ALICE, BOB, LARGEST_MESSAGE, World, frame};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use xynolog::errors::{BusRequestError, TransportError, TransportErrorCode};
@@ -24,17 +24,14 @@ use xynolog::transport::{
     STREAM_BACKLOG, Transport,
 };
 use xynolog::types::{
-    ConnectionState, Envelope, FrameRefusal, FrameRefusalReason, Job, JobAnnouncement,
-    JobCancelled, JobPending, ResourceId, TraceCarrier,
+    ConnectionState, Envelope, FrameRefusal, FrameRefusalReason, Job, JobAnnouncement, ResourceId,
+    TraceCarrier,
 };
-use xynolog_dispatcher_handlers::admission::wake_up;
-use xynolog_dispatcher_handlers::conclusion;
 use xynolog_dispatcher_handlers::handlers::{COMMANDS, Reply};
-use xynolog_dispatcher_handlers::on_the_bus::{announce_each, answer_each, notify_each};
-use xynolog_dispatcher_handlers::queue::{Announcement, Notice};
+use xynolog_dispatcher_handlers::on_the_bus::{announce_each, answer_each};
+use xynolog_dispatcher_handlers::queue::Announcement;
 use xynolog_logging::testing::{logged_by, logging};
 
-const ALICE: &str = "did:web:example.org:users:alice";
 const REFUSED: &str = "the gateway took nothing";
 const EVER: Duration = Duration::from_secs(60);
 
@@ -321,106 +318,13 @@ fn a_job_that_was_not_announced_is_logged_with_why() {
     );
 }
 
-// ── Notices ────────────────────────────────────────────────────────────────
-
-/// Workers are woken for the job `id`.
-fn queued(id: &str) -> Notice {
-    let job: JobPending = read(pending(id));
-    Notice::Queued(wake_up(&job.metadata, &job.params).expect("a job wakes workers"))
-}
-
-/// The dispatcher concluded the job `id`.
-fn concluded(id: &str) -> Notice {
-    let mut job = pending(id);
-    job["status"] = json!("cancelled");
-    job["completedAt"] = json!("2026-10-07T00:02:00.000Z");
-    Notice::Concluded(conclusion::cancelled(&read::<JobCancelled>(job)))
-}
-
-/// What is sent for `notices` through a gateway that refuses `refuses`, each
-/// as its channel, its job and its correlation id.
-async fn notified(
-    refuses: &'static [&'static str],
-    notices: Vec<Notice>,
-) -> Vec<(String, Value, Option<String>)> {
-    let gateway = Gateway::new(refuses, None);
-    let (notify, heard) = mpsc::unbounded_channel();
-    for notice in notices {
-        notify.send(notice).expect("they are heard");
-    }
-    drop(notify);
-    notify_each(gateway.clone(), heard).await;
-    gateway
-        .all_sent()
-        .into_iter()
-        .map(|sent| {
-            (
-                sent.channel,
-                sent.payload["jobId"].clone(),
-                sent.correlation_id,
-            )
-        })
-        .collect()
-}
-
-#[tokio::test]
-async fn each_notice_is_sent_in_its_turn_and_answers_nobody() {
-    let notices = vec![queued("job-1"), concluded("job-2"), queued("job-3")];
-
-    assert_eq!(
-        notified(&[], notices).await,
-        [
-            ("job:queued".to_owned(), json!("job-1"), None),
-            ("job:conclude".to_owned(), json!("job-2"), None),
-            ("job:queued".to_owned(), json!("job-3"), None),
-        ]
-    );
-}
-
-#[tokio::test]
-async fn a_notice_that_cannot_be_sent_is_sent_once_and_costs_the_next_nothing() {
-    logging();
-    let notices = vec![queued("job-1"), concluded("job-2"), queued("job-3")];
-
-    let sent = notified(&["job:queued", "job:conclude"], notices).await;
-
-    let channels: Vec<&str> = sent.iter().map(|(channel, ..)| channel.as_str()).collect();
-    assert_eq!(channels, ["job:queued", "job:conclude", "job:queued"]);
-}
-
-#[test]
-fn a_notice_that_was_not_sent_is_logged_with_why() {
-    let not_queued = |job_id: &str| {
-        complaint(
-            "warn",
-            "job:queued not sent",
-            json!({ "component": "dispatcher", "jobId": job_id, "error": REFUSED }),
-        )
-    };
-    assert_eq!(
-        complaints("a_notice_that_cannot_be_sent_is_sent_once_and_costs_the_next_nothing"),
-        [
-            not_queued("job-1"),
-            complaint(
-                "error",
-                "A reply was not sent",
-                json!({
-                    "component": "dispatcher",
-                    "channel": "job:conclude",
-                    "correlationId": null,
-                    "jobId": "job-2",
-                    "error": REFUSED,
-                })
-            ),
-            not_queued("job-3"),
-        ]
-    );
-}
-
 // ── Commands ───────────────────────────────────────────────────────────────
 
-fn held(ids: &[&str]) -> Held {
-    Ok(ids.iter().map(|id| read::<Job>(pending(id))).collect())
+/// A request with the correlation id `asked`.
+fn asked(channel: &str, asked: &str, payload: Value) -> Frame {
+    let mut frame = frame(channel, payload);
+    frame.bus_frame.correlation_id = Some(asked.to_owned());
+    frame
 }
 
 fn asked_about(id: &str) -> Value {
@@ -429,11 +333,12 @@ fn asked_about(id: &str) -> Value {
 
 /// The commands `gateway` hears, answered over a queue holding `jobs`.
 fn answering(gateway: &Arc<Gateway>, jobs: &[&str]) -> JoinHandle<()> {
-    tokio::spawn(answer_each(
-        gateway.clone(),
-        gateway.commands(),
-        Arc::new(over(held(jobs)).0),
-    ))
+    let w = World::new();
+    for id in jobs {
+        w.queue
+            .has(read(json!({ "job": pending(id), "events": 0 })));
+    }
+    tokio::spawn(answer_each(gateway.clone(), gateway.commands(), w.handlers))
 }
 
 /// The stream ends, and so does what answers it.
@@ -460,29 +365,52 @@ async fn answered(
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_commands_replies_are_sent_in_order_with_its_correlation_id() {
-    let (replies, _) = handled(
-        held(&["job-1"]),
-        "job:cancel-requested",
-        asked_about("job-1"),
-    )
-    .await;
-    assert_eq!(replies.len(), 2, "what it did, and that the job concluded");
+async fn a_request_is_answered_once_with_its_correlation_id_and_a_command_not_at_all() {
+    let of = |rest: Value| {
+        let mut payload = json!({ "jobId": "job-1", "_userId": BOB });
+        for (name, value) in rest.as_object().expect("an object") {
+            payload[name] = value.clone();
+        }
+        payload
+    };
+    let frames = vec![
+        asked("job:take", "c1", of(json!({ "lastAttempt": 0 }))),
+        asked(
+            "job:report-progress",
+            "c2",
+            of(json!({ "attempt": 1, "progress": { "percentage": 50 } })),
+        ),
+        asked(
+            "job:checkpoint",
+            "c3",
+            of(json!({ "attempt": 1, "completedUnits": ["u1"] })),
+        ),
+        asked(
+            "job:settle",
+            "c4",
+            of(json!({ "attempt": 1, "outcome": "completed" })),
+        ),
+    ];
 
-    let asked = frame("job:cancel-requested", "c1", asked_about("job-1"));
-    let sent = answered(Gateway::new(&[], None), &["job-1"], vec![asked], 2).await;
+    let sent = answered(Gateway::new(&[], None), &["job-1"], frames, 2).await;
 
-    assert_eq!(sent, replies.into_iter().map(Sent::of).collect::<Vec<_>>());
-    assert_eq!(sent[0].correlation_id.as_deref(), Some("c1"));
+    let replies: Vec<_> = sent
+        .iter()
+        .map(|sent| (sent.channel.as_str(), sent.correlation_id.as_deref()))
+        .collect();
+    assert_eq!(
+        replies,
+        [("job:take-ok", Some("c1")), ("job:settle-ok", Some("c4"))]
+    );
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_reply_that_cannot_be_sent_is_sent_once_and_the_next_command_is_answered() {
     logging();
     let gateway = Gateway::new(&["job:status-failed"], None);
-    let asked = ["c1", "c2"].map(|id| frame("job:status-requested", id, asked_about("job-9")));
+    let both = ["c1", "c2"].map(|id| asked("job:status-requested", id, asked_about("job-9")));
 
-    let sent = answered(gateway, &[], asked.into(), 2).await;
+    let sent = answered(gateway, &[], both.into(), 2).await;
 
     let sent: Vec<_> = sent
         .iter()
@@ -523,10 +451,10 @@ async fn a_page_of_jobs_that_cannot_be_sent_is_answered_with_the_failure() {
 }
 
 fn a_page_asked_for() -> Frame {
-    frame(
+    asked(
         "job:list-requested",
         "c1",
-        json!({ "limit": 200, "_userId": ALICE, "_roles": ["xynolog-user"] }),
+        json!({ "limit": 200, "_userId": ALICE }),
     )
 }
 
@@ -534,7 +462,7 @@ fn a_page_asked_for() -> Frame {
 async fn nothing_is_sent_for_a_failure_that_cannot_be_sent_either() {
     logging();
     let gateway = Gateway::new(&["job:list-result", "job:list-failed"], None);
-    let next = frame("job:status-requested", "c2", asked_about("job-1"));
+    let next = asked("job:status-requested", "c2", asked_about("job-1"));
 
     // The page is answered for, and refused twice, before the next is asked.
     let answering = answering(&gateway, &["job-1"]);
@@ -581,10 +509,10 @@ async fn a_command_does_not_wait_for_the_replies_to_the_one_before() {
     let gateway = Gateway::new(&[], Some("c1"));
     let answering = answering(&gateway, &["job-1"]);
 
-    for asked in ["c1", "c2"] {
+    for id in ["c1", "c2"] {
         gateway
             .wire
-            .deliver(frame("job:status-requested", asked, asked_about("job-1")));
+            .deliver(asked("job:status-requested", id, asked_about("job-1")));
     }
     let first = gateway.sent(1).await;
     gateway.let_go.notify_one();
@@ -606,12 +534,12 @@ async fn a_reply_is_sent_in_the_trace_its_command_arrived_in() {
         traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01".to_owned(),
         tracestate: None,
     };
-    let asked = Frame {
+    let traced = Frame {
         trace: Some(trace.clone()),
-        ..frame("job:status-requested", "c1", asked_about("job-1"))
+        ..asked("job:status-requested", "c1", asked_about("job-1"))
     };
 
-    let sent = answered(Gateway::new(&[], None), &["job-1"], vec![asked], 1).await;
+    let sent = answered(Gateway::new(&[], None), &["job-1"], vec![traced], 1).await;
 
     assert_eq!(sent[0].trace, Some(trace));
 }
@@ -632,7 +560,7 @@ async fn a_frame_that_is_refused_costs_the_next_command_nothing() {
     });
     gateway
         .wire
-        .deliver(frame("job:status-requested", "c1", asked_about("job-1")));
+        .deliver(asked("job:status-requested", "c1", asked_about("job-1")));
     let sent = gateway.sent(1).await;
     ended(&gateway, answering).await;
 
@@ -646,10 +574,10 @@ const TOO_MANY: usize = 3;
 async fn commands_that_were_missed_are_counted_and_the_rest_answered() {
     logging();
     // Nothing is read until all of them have come.
-    let asked =
-        vec![frame("job:status-requested", "c1", asked_about("job-1")); STREAM_BACKLOG + TOO_MANY];
+    let many =
+        vec![asked("job:status-requested", "c1", asked_about("job-1")); STREAM_BACKLOG + TOO_MANY];
 
-    let sent = answered(Gateway::new(&[], None), &["job-1"], asked, STREAM_BACKLOG).await;
+    let sent = answered(Gateway::new(&[], None), &["job-1"], many, STREAM_BACKLOG).await;
 
     assert_eq!(sent.len(), STREAM_BACKLOG);
 }

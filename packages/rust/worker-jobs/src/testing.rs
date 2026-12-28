@@ -9,8 +9,8 @@
 //! stream names the channels the rig is made with and no others, so a request
 //! whose reply they could not carry is refused where it is made.
 //!
-//! The gateway takes a millisecond over each reply, which is what lets a
-//! cancellation arrive, and be read, while one is awaited.
+//! The gateway takes a millisecond over each reply, which is what lets word
+//! that a job is to stop arrive, and be read, while one is awaited.
 //!
 //! Behind the `testing` feature, which tests turn on and no binary does.
 
@@ -24,7 +24,7 @@ use futures::FutureExt;
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 use xynolog::bus::reply_channels_for;
-use xynolog::claims::{Claims, HeldJob, JOB_CLAIM_CHANNELS, JOB_COMMIT_CHANNELS};
+use xynolog::claims::{Claims, HeldJob, JOB_CLAIM_CHANNELS, JOB_COMMIT_CHANNELS, Worker};
 use xynolog::client::{ClientOptions, ClientTiming, XynologClient};
 use xynolog::errors::{BusRequestError, TransportError};
 use xynolog::event_bus::EventBus;
@@ -37,10 +37,10 @@ use xynolog::transport::{
     ResourceHold, Transport, Upload,
 };
 use xynolog::types::{
-    AddRepresentationResponse, Annotation, Binary, BrowseAnnotationRequest, BusFrame, ClaimOptions,
+    AddRepresentationResponse, Annotation, Binary, BrowseAnnotationRequest, BusFrame,
     ConnectionState, Conversation, ConversationId, ConversationRunDetail, CreateResourceResponse,
     Envelope, ExtractionOutcome, GetAnnotationResponse, GetAnnotationsResponse,
-    GetResourceResponse, InferenceLimits, Instrument, JobClaimCommand, KbDid,
+    GetResourceResponse, InferenceLimits, Instrument, JobFilter, JobRegisterWorkersCommand, KbDid,
     PutAnchoredTextRequest, PutBinaryRequest, PutGivenTextRequest, PutMessageRequest,
     PutRepresentationRequest, ResourceId, ResourceRepresentation, ResourceRepresentationStream,
     RunId, TurnId, byte_source_of,
@@ -89,14 +89,13 @@ struct Queued {
 }
 
 impl Queued {
-    fn is_for(&self, claim: &JobClaimCommand) -> bool {
+    fn is_for(&self, accepts: &[JobFilter]) -> bool {
         let described = json!({
             "jobType": self.job["metadata"]["type"],
             "params": self.job["params"],
         });
         self.whatever
-            || claim
-                .accepts
+            || accepts
                 .iter()
                 .any(|filter| job_matches_filter(filter, &described))
     }
@@ -105,6 +104,14 @@ impl Queued {
 #[derive(Default)]
 struct Parties {
     queue: Mutex<VecDeque<Queued>>,
+    /// The jobs each worker that is listed takes, by its id.
+    workers: Mutex<BTreeMap<String, Vec<JobFilter>>>,
+    /// The jobs that run.
+    running: Mutex<Vec<Value>>,
+    /// What every end of an attempt is refused with, where it is.
+    ends_refused: Mutex<Option<Value>>,
+    /// The jobs the queue says it has for a resource, a page at a time.
+    listed: Mutex<Vec<Vec<Value>>>,
     /// What every claim is refused with, where it is.
     claims_refused: Mutex<Option<Value>>,
     /// The representations the record says each resource has, where those are
@@ -119,23 +126,113 @@ struct Parties {
     commits: Mutex<Vec<(String, Vec<Value>)>>,
     /// What the record refuses the next batches with: none, for one it takes.
     commit_refusals: Mutex<VecDeque<Option<Value>>>,
-    /// Whether a cancellation arrives as each batch is with the record.
-    cancelling: Mutex<bool>,
+    /// Whether word that the job is to stop arrives as each batch is with the
+    /// record.
+    stopping: Mutex<bool>,
 }
 
 impl Parties {
     /// The place in the queue of the job the claim `asked` is handed.
     fn for_claim(&self, asked: &Map<String, Value>) -> Option<usize> {
-        let claim: JobClaimCommand =
-            serde_json::from_value(Value::Object(asked.clone())).expect("a claim");
+        let workers = self.workers.lock().expect("the workers");
+        let accepts = workers.get(asked["worker"].as_str().expect("a worker"))?;
         let queue = self.queue.lock().expect("the queue");
-        queue.iter().position(|queued| queued.is_for(&claim))
+        queue.iter().position(|queued| queued.is_for(accepts))
     }
 
     fn handed(&self, asked: &Map<String, Value>) -> Option<Value> {
         let at = self.for_claim(asked)?;
-        let queued = self.queue.lock().expect("the queue").remove(at);
-        queued.map(|queued| queued.job)
+        let Queued { mut job, .. } = self.queue.lock().expect("the queue").remove(at)?;
+        job["worker"] = asked["worker"].clone();
+        // What a job is to make its resource from stands beside it.
+        let params = job["params"].as_object_mut().expect("its params");
+        let context = params.remove("context");
+        self.running.lock().expect("what runs").push(job.clone());
+        let mut handed = json!({ "job": job });
+        if let Some(context) = context {
+            handed["context"] = context;
+        }
+        Some(handed)
+    }
+
+    /// The queue is told which workers there are, and says what each holds.
+    fn told_of_workers(&self, said: &Map<String, Value>) -> Value {
+        let said: JobRegisterWorkersCommand =
+            serde_json::from_value(Value::Object(said.clone())).expect("a list of workers");
+        let takes = said.workers.into_iter().filter_map(|worker| {
+            let id = worker.id?.0;
+            Some((id, worker.accepts))
+        });
+        *self.workers.lock().expect("the workers") = takes.collect();
+        let running = self.running.lock().expect("what runs");
+        let held = running.iter().map(|job| {
+            json!({
+                "jobId": job["metadata"]["id"],
+                "worker": job["worker"],
+                "attempt": job["attempt"],
+            })
+        });
+        json!({ "held": held.collect::<Vec<_>>() })
+    }
+
+    /// The queue is told how an attempt ended, and says how its job stands. An
+    /// attempt that was over before is not ended again.
+    fn told_of_an_end(&self, end: &Map<String, Value>) -> Value {
+        let mut running = self.running.lock().expect("what runs");
+        let at = running
+            .iter()
+            .position(|job| job["metadata"]["id"] == end["jobId"]);
+        let accepted = at.is_some();
+        let job = match at {
+            Some(at) => running.remove(at),
+            None => job(
+                end["jobId"].as_str().expect("a job"),
+                "mark",
+                json!({}),
+                json!({}),
+            ),
+        };
+        json!({ "accepted": accepted, "job": cancelled(job) })
+    }
+
+    /// Somebody has asked for the job `id` to be stopped: the frame that says
+    /// so to its worker.
+    fn asks_to_stop(&self, id: &str) -> Frame {
+        let mut running = self.running.lock().expect("what runs");
+        let job = running
+            .iter_mut()
+            .find(|job| job["metadata"]["id"] == id)
+            .expect("it runs");
+        let revision = job["metadata"]["revision"].as_u64().expect("a revision");
+        job["metadata"]["revision"] = json!(revision + 1);
+        job["cancelRequested"] = stop_asked();
+        frame("job:announce", json!({ "jobId": id, "job": job }), None)
+    }
+
+    /// The page of the queue's jobs that comes `after` one of them.
+    fn page(&self, after: Option<&Value>) -> Value {
+        let pages = self.listed.lock().expect("the pages");
+        let last_of = |page: &[Value]| {
+            let last = page.last().expect("a page has a job");
+            json!({ "created": last["metadata"]["created"], "id": last["metadata"]["id"] })
+        };
+        let at = match after {
+            None => 0,
+            Some(after) => {
+                let before = pages.iter().position(|page| last_of(page) == *after);
+                before.expect("a page that was given") + 1
+            }
+        };
+        let jobs = pages.get(at).cloned().unwrap_or_default();
+        let mut page = json!({
+            "total": pages.iter().map(Vec::len).sum::<usize>(),
+            "limit": 200,
+        });
+        if at + 1 < pages.len() {
+            page["next"] = last_of(&jobs);
+        }
+        page["jobs"] = json!(jobs);
+        page
     }
 
     /// What the record says of the resource `asked` about, whose files are in
@@ -186,6 +283,10 @@ struct Scripted {
     /// What it refuses the next texts with.
     texts_refused: VecDeque<TransportError>,
     meanwhile: Option<Meanwhile>,
+    /// What it refuses the next resource with.
+    upload_refused: Option<TransportError>,
+    /// What says that it answers what is uploaded, where it waits to be told.
+    uploads_held: Option<watch::Receiver<bool>>,
 }
 
 /// What the gateway holds of resources: the SDK's double of it, except for
@@ -203,7 +304,24 @@ impl Content {
 
 impl ContentTransport for Content {
     fn put_binary(&self, request: PutBinaryRequest) -> Upload<CreateResourceResponse> {
-        self.held.put_binary(request)
+        if let Some(refusal) = self.scripted().upload_refused.take() {
+            return Upload::new(
+                tokio::sync::mpsc::unbounded_channel().1,
+                Box::pin(async { Err(refusal) }),
+            );
+        }
+        let Some(mut until) = self.scripted().uploads_held.clone() else {
+            return self.held.put_binary(request);
+        };
+        let held = self.held.clone();
+        Upload::new(
+            tokio::sync::mpsc::unbounded_channel().1,
+            Box::pin(async move {
+                until.wait_for(|taken| *taken).await.expect("it is let go");
+                let created = held.put_binary(request).await?;
+                Ok((created.resource_id.clone(), created))
+            }),
+        )
     }
 
     fn put_representation(
@@ -426,13 +544,37 @@ fn frame(channel: &str, payload: Value, correlation_id: Option<&str>) -> Frame {
     }
 }
 
-/// The frame that tells a worker its job is cancelled.
-fn cancellation() -> Frame {
-    frame("job:cancel-requested", json!({ "jobId": JOB }), None)
+/// Who asked for a job to be stopped, and when.
+fn stop_asked() -> Value {
+    json!({ "by": "did:web:test.local:users:requester", "at": "2026-01-01T00:00:05.000Z" })
+}
+
+/// `job`, which ran, as one that was cancelled. What the queue says of a job
+/// that is over is nobody's here to read.
+fn cancelled(mut job: Value) -> Value {
+    let fields = job.as_object_mut().expect("a job");
+    fields.remove("heardAt");
+    fields.remove("worker");
+    fields.insert("status".to_owned(), json!("cancelled"));
+    fields.insert("completedAt".to_owned(), json!("2026-01-01T00:00:09.000Z"));
+    fields.insert("cancelRequested".to_owned(), stop_asked());
+    job
+}
+
+/// `job`, which a claim would hand over, while it waits for somebody.
+pub fn waiting(job: &Value) -> Value {
+    let mut job = job.clone();
+    let fields = job.as_object_mut().expect("a job");
+    for of_an_attempt in ["attempt", "holder", "startedAt", "progress", "heardAt"] {
+        fields.remove(of_an_attempt);
+    }
+    fields.insert("status".to_owned(), json!("pending"));
+    job
 }
 
 /// A job `id` of `job_type`, as a claim hands it over, that states `params`,
-/// and of which the record says `metadata`.
+/// and of which the record says `metadata`. The context a job is given stands
+/// among its `params` here, and beside the job where it is handed over.
 pub fn job(id: &str, job_type: &str, params: Value, metadata: Value) -> Value {
     let mut job = json!({
         "status": "running",
@@ -442,12 +584,15 @@ pub fn job(id: &str, job_type: &str, params: Value, metadata: Value) -> Value {
             "userId": "did:web:test.local:users:requester",
             "created": "2026-01-01T00:00:00.000Z",
             "retryCount": 0,
-            "revision": 1,
+            "revision": 2,
             "maxRetries": 1,
         },
         "params": { "resourceId": SOURCE },
+        "attempt": 1,
+        "holder": "did:web:test.local:agents:worker",
         "startedAt": "2026-01-01T00:00:01.000Z",
         "progress": {},
+        "heardAt": "2026-01-01T00:00:01.000Z",
     });
     for (part, more) in [("metadata", metadata), ("params", params)] {
         let Value::Object(more) = more else {
@@ -510,6 +655,7 @@ impl Rig {
             .chain(reply_channels_for(&[
                 "browse:resource-requested",
                 "browse:annotation-requested",
+                "job:list-requested",
             ]))
             .collect();
         Rig::naming(&awaited)
@@ -526,7 +672,10 @@ impl Rig {
             move |operation, payload| {
                 let resource_id = payload.get("resourceId").and_then(Value::as_str);
                 match (operation, resource_id) {
+                    ("job:register-workers", _) => Ok(Some(playing.told_of_workers(payload))),
                     ("job:claim", _) => Ok(playing.handed(payload)),
+                    ("job:settle", _) => Ok(Some(playing.told_of_an_end(payload))),
+                    ("job:list-requested", _) => Ok(Some(playing.page(payload.get("after")))),
                     ("browse:resource-requested", _) => {
                         let resource = playing.resource(payload, &held).expect("it is held");
                         let mut next = playing.described_next.lock().expect("the next ones");
@@ -572,6 +721,7 @@ impl Rig {
                     )
                 })
             }
+            "job:settle" => playing.ends_refused.lock().expect("the refusal").clone(),
             "browse:resource-requested" => playing.resource(payload, &held).is_none().then(|| {
                 let id = payload["resourceId"].as_str().expect("a resource");
                 json!({ "code": "not-found", "message": format!("Resource not found: {id}") })
@@ -583,8 +733,8 @@ impl Rig {
                 })
             }),
             "mark:commit" => {
-                if *playing.cancelling.lock().expect("the switch") {
-                    wire.deliver(cancellation());
+                if *playing.stopping.lock().expect("the switch") {
+                    wire.deliver(playing.asks_to_stop(JOB));
                 }
                 playing
                     .commit_refusals
@@ -694,6 +844,19 @@ impl Rig {
         self.scripted().texts_refused.push_back(refusal);
     }
 
+    /// The gateway refuses the next resource it is sent.
+    pub fn refuse_an_upload(&self, refusal: TransportError) {
+        self.scripted().upload_refused = Some(refusal);
+    }
+
+    /// The gateway answers no upload until what this answers is told that it
+    /// does.
+    pub fn hold_uploads(&self) -> watch::Sender<bool> {
+        let (take, taken) = watch::channel(false);
+        self.scripted().uploads_held = Some(taken);
+        take
+    }
+
     /// The next display that is read as a stream arrives as `pieces`, whatever
     /// the gateway holds.
     pub fn stream(&self, pieces: Vec<bytes::Bytes>) {
@@ -754,15 +917,26 @@ impl Rig {
         every.insert(channel.to_owned(), taking);
     }
 
-    /// A cancellation arrives while each batch from now on is with the record.
-    pub fn cancel_as_it_commits(&self) {
-        *self.parties.cancelling.lock().expect("the switch") = true;
+    /// The job is asked to stop while each batch from now on is with the
+    /// record.
+    pub fn stop_as_it_commits(&self) {
+        *self.parties.stopping.lock().expect("the switch") = true;
     }
 
-    /// What has a cancellation of the job arrive.
-    pub fn canceller(&self) -> impl Fn() + Send + Sync + 'static {
-        let transport = self.transport.clone();
-        move || transport.deliver(cancellation())
+    /// What has somebody ask for the job to be stopped.
+    pub fn stopper(&self) -> impl Fn() + Send + Sync + 'static {
+        let (transport, parties) = (self.transport.clone(), self.parties.clone());
+        move || transport.deliver(parties.asks_to_stop(JOB))
+    }
+
+    /// The queue has these jobs for the resource, a page at a time.
+    pub fn queue_lists(&self, pages: Vec<Vec<Value>>) {
+        *self.parties.listed.lock().expect("the pages") = pages;
+    }
+
+    /// The attempt that runs is over at the queue: its end comes too late.
+    pub fn over_at_the_queue(&self) {
+        self.parties.running.lock().expect("what runs").clear();
     }
 
     /// The dispatcher has `job`, for the next claim that accepts it.
@@ -782,19 +956,21 @@ impl Rig {
 
     /// The dispatcher announces `job` to every worker.
     pub fn announce(&self, job: &Value) {
-        let announced = json!({
-            "jobId": job["metadata"]["id"],
-            "jobType": job["metadata"]["type"],
-            "resourceId": job["params"]["resourceId"],
-            "userId": job["metadata"]["userId"],
-            "params": job["params"],
-        });
-        self.deliver("job:queued", announced, None);
+        let mut job = waiting(job);
+        let params = job["params"].as_object_mut().expect("its params");
+        params.remove("context");
+        let announced = json!({ "jobId": job["metadata"]["id"], "job": job });
+        self.deliver("job:announce", announced, None);
     }
 
     /// Every claim from now on is refused with `refusal`, or none is.
     pub fn refuse_claims(&self, refusal: Option<Value>) {
         *self.parties.claims_refused.lock().expect("the refusal") = refusal;
+    }
+
+    /// Every end of an attempt from now on is refused with `refusal`.
+    pub fn refuse_ends(&self, refusal: Value) {
+        *self.parties.ends_refused.lock().expect("the refusal") = Some(refusal);
     }
 
     /// `payload` arrives on `channel`, as the request `correlation_id` names
@@ -827,7 +1003,8 @@ impl Rig {
             { "jobType": "mark", "params": { "motivation": "tagging" } },
         ]))
         .expect("the filters of every job");
-        let claims = self.client.job.claim(ClaimOptions::new(everything));
+        let worker = Worker::new(everything, None, None);
+        let claims = self.client.job.claim(&worker, None);
         match claims.next().await {
             Some(Ok(held)) => (claims, held),
             Some(Err(refusal)) => panic!("the claim was refused: {refusal:?}"),
@@ -835,12 +1012,11 @@ impl Rig {
         }
     }
 
-    /// A cancellation of the job arrives, and is read.
-    pub async fn cancelled(&self, mut told: watch::Receiver<bool>) {
-        self.transport.deliver(cancellation());
-        told.wait_for(|cancelled| *cancelled)
-            .await
-            .expect("the cancellation is told");
+    /// Somebody asks for the job to be stopped, and `told`, which is what it is
+    /// told by, says so.
+    pub async fn asked_to_stop(&self, mut told: watch::Receiver<bool>) {
+        self.stopper()();
+        told.wait_for(|stop| *stop).await.expect("the job is told");
     }
 
     /// What the job sent on `channel`, in order.

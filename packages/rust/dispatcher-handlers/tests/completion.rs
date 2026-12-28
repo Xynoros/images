@@ -1,160 +1,131 @@
-//! Completing a job below the bus (protocol/contract/JOBS.md § `job:complete`):
-//! a completion is its verb's. Its result is stored in the one shape a
-//! record keeps, whichever verb reported it; a completion whose result is
-//! another verb's is not a completion at all; and one that is well formed
-//! for another verb than the running job's, or tells of another thing than the
-//! job yields, leaves that job running.
+//! How a change of a job is written twice, in the log and in the queue
+//! (JOBS.md § The record comes first), where a test has it fail between the
+//! two, or cross with another: it is done once, and whoever asks again is
+//! answered as they would have been.
 
 mod support;
 
-use serde_json::{Value, json};
-use xynolog::types::Job;
+use serde_json::json;
+use support::{ALICE, BOB, CAROL, Manner, World, failure, status};
+use xynolog::service_texts::dispatcher_messages_refusals_no_answer_in_time;
 
-/// A running job: a `mark`, or a `yield` of what is named.
-fn running(held: &str) -> Job {
-    let (job_type, params) = match held {
-        "mark" => ("mark", json!({ "resourceId": "res-1" })),
-        yields => ("yield", json!({ "resourceId": "res-1", "yields": yields })),
-    };
-    serde_json::from_value(json!({
-        "status": "running",
-        "metadata": {
-            "id": "job-1",
-            "type": job_type,
-            "userId": "did:web:example.org:users:alice",
-            "created": "2026-10-07T00:00:00.000Z",
-            "revision": 1,
-            "retryCount": 0,
-            "maxRetries": 1,
-        },
-        "params": params,
-        "startedAt": "2026-10-07T00:00:01.000Z",
-        "progress": {},
-    }))
-    .expect("a running job")
+const ENDS: [(&str, &str, &str); 3] = [
+    ("completed", "job:completed", "complete"),
+    ("failed", "job:failed", "pending"),
+    ("released", "job:released", "pending"),
+];
+
+/// A job that Bob has.
+async fn held(w: &World) -> String {
+    let id = w.created("res-1").await;
+    let taken = w.takes(BOB, &id, 0).await.expect("answered");
+    assert_eq!(taken["accepted"], true);
+    id
 }
 
-fn completion(job_type: &str, result: Option<&Value>) -> Value {
-    let mut completion = json!({ "resourceId": "res-1", "jobId": "job-1", "jobType": job_type });
-    if let Some(result) = result {
-        completion["result"] = result.clone();
-    }
-    completion
+fn status_of(w: &World, id: &str) -> &'static str {
+    status(&w.queue.record(id).job)
 }
 
-/// What the queue is asked when `completion` arrives for a running job of `held`.
-async fn asked(held: &str, completion: Value) -> Vec<String> {
-    let (replies, asked) =
-        support::handled(Ok(vec![running(held)]), "job:complete", completion).await;
-    assert_eq!(replies, [], "job:complete is never answered");
-    asked
-}
-
-fn counts() -> Value {
-    json!({ "found": 4, "persisted": 3, "errors": 1 })
-}
-
-fn made() -> Value {
-    json!({
-        "resourceId": "res-made",
-        "resourceName": "Made",
-        "truncated": false,
-        "citations": 2,
-        "citationsDropped": 1,
-    })
-}
-
-fn made_a_text() -> Value {
-    json!({ "anchoredText": "added", "contentChecksum": "cd34" })
-}
-
-fn declined() -> Value {
-    json!({ "declined": true, "reason": "no-text-layer" })
-}
-
-#[tokio::test]
-async fn a_completion_of_the_jobs_verb_completes_it_with_its_result_as_a_record_stores_one() {
-    for (held, verb, result) in [
-        ("mark", "mark", counts()),
-        ("mark", "mark", declined()),
-        ("resource", "yield", made()),
-        ("resource", "yield", declined()),
-        ("anchored-text", "yield", made_a_text()),
-        ("anchored-text", "yield", declined()),
-    ] {
+#[tokio::test(start_paused = true)]
+async fn an_end_whose_record_was_not_heard_of_is_recorded_once() {
+    for (outcome, event, stands) in ENDS {
+        let w = World::new();
+        let id = held(&w).await;
+        w.records.is(Manner::SilentOnceWritten);
         assert_eq!(
-            asked(held, completion(verb, Some(&result))).await,
-            [
-                "get job-1".to_owned(),
-                format!("complete job-1 with {result}")
-            ],
-            "a {held} job completed with {result}"
+            w.ends(BOB, &id, 1, outcome).await,
+            failure(
+                &dispatcher_messages_refusals_no_answer_in_time("Archivist"),
+                Some("peer-unavailable")
+            )
         );
-    }
-    // A completion that carries no result is stored with the empty one.
-    for (held, verb) in [
-        ("mark", "mark"),
-        ("resource", "yield"),
-        ("anchored-text", "yield"),
-    ] {
-        assert_eq!(
-            asked(held, completion(verb, None)).await,
-            ["get job-1", "complete job-1 with {}"]
-        );
+        assert_eq!(status_of(&w, &id), "running");
+
+        w.records.is(Manner::Answers);
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        for _ in 0..2 {
+            let ended = w.ends(BOB, &id, 1, outcome).await.expect("answered");
+            assert_eq!(
+                (&ended["accepted"], &ended["job"]["status"]),
+                (&json!(true), &json!(stands)),
+                "{outcome}"
+            );
+        }
+        assert_eq!(w.records.log_of(&id), ["job:assigned", event]);
     }
 }
 
-#[tokio::test]
-async fn a_completion_of_another_verb_than_the_running_jobs_leaves_it_running() {
-    for (held, completed_as, result) in [
-        ("mark", "yield", Some(made())),
-        ("mark", "yield", Some(declined())),
-        ("mark", "yield", None),
-        ("resource", "mark", Some(counts())),
-        ("resource", "mark", Some(declined())),
-        ("resource", "mark", None),
-    ] {
+#[tokio::test(start_paused = true)]
+async fn an_end_the_queue_could_not_write_is_found_in_the_log_by_whoever_asks_next() {
+    for (outcome, event, stands) in ENDS {
+        let w = World::new();
+        let id = held(&w).await;
+        w.queue.is_away_after(0);
         assert_eq!(
-            asked(held, completion(completed_as, result.as_ref())).await,
-            ["get job-1"],
-            "a {held} job, and a {completed_as} completion with {result:?}"
+            w.ends(BOB, &id, 1, outcome).await,
+            failure("the broker is away", Some("peer-unavailable"))
         );
+        w.queue.is_away(None);
+        assert_eq!(status_of(&w, &id), "running");
+
+        // Whoever asks, and whatever for: here, that it stop.
+        let stopped = w
+            .sends(ALICE, "job:cancel-requested", json!({ "jobId": id }))
+            .await
+            .expect("answered");
+        let (found, log) = if stands == "complete" {
+            ("complete", vec!["job:assigned", event])
+        } else {
+            ("cancelled", vec!["job:assigned", event, "job:cancelled"])
+        };
+        assert_eq!(stopped["job"]["status"], found, "{outcome}");
+        assert_eq!(w.records.log_of(&id), log);
+
+        let again = w.ends(BOB, &id, 1, outcome).await.expect("answered");
+        assert_eq!(again["accepted"], true, "{outcome}: it was his end");
+        assert_eq!(w.records.log_of(&id), log);
     }
 }
 
-#[tokio::test]
-async fn a_completion_of_another_thing_than_the_job_yields_leaves_it_running() {
-    for (held, result) in [("resource", made_a_text()), ("anchored-text", made())] {
-        assert_eq!(
-            asked(held, completion("yield", Some(&result))).await,
-            ["get job-1"],
-            "a job that yields {held}, completed with {result}"
-        );
-    }
-}
-
-/// The gateway refuses these before they are published. One that did not
-/// pass a gateway does not decode, and the queue is asked nothing.
-#[tokio::test]
-async fn a_completion_whose_result_is_another_verbs_is_no_completion() {
-    for (held, verb, result) in [
-        ("mark", "mark", made()),
-        ("resource", "yield", counts()),
-        ("mark", "mark", json!({ "found": 4 })),
-        (
-            "resource",
-            "yield",
-            json!({ "highlightsFound": 4, "highlightsCreated": 3 }),
-        ),
-    ] {
-        assert_eq!(
-            asked(held, completion(verb, Some(&result))).await,
-            [] as [&str; 0],
-            "a {verb} completion with {result}"
-        );
-    }
+#[tokio::test(start_paused = true)]
+async fn an_assignment_the_queue_could_not_write_was_told_to_nobody_and_the_next_is_another() {
+    let w = World::new();
+    let id = w.created("res-1").await;
+    w.queue.is_away_after(0);
+    let refused = w.takes(BOB, &id, 0).await;
     assert_eq!(
-        asked("mark", completion("annotation", None)).await,
-        [] as [&str; 0]
+        refused,
+        failure("the broker is away", Some("peer-unavailable"))
+    );
+    w.queue.is_away(None);
+    assert_eq!(status_of(&w, &id), "pending");
+
+    let taken = w.takes(CAROL, &id, 0).await.expect("answered");
+    assert_eq!(
+        (&taken["accepted"], &taken["job"]["attempt"]),
+        (&json!(true), &json!(2))
+    );
+    assert_eq!(w.records.log_of(&id), ["job:assigned", "job:assigned"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_change_that_crosses_with_another_is_decided_again_and_recorded_once() {
+    let w = World::new();
+    let id = held(&w).await;
+    w.queue.overtaken(3);
+    let ended = w.ends(BOB, &id, 1, "completed").await.expect("answered");
+    assert_eq!(ended["accepted"], true);
+    assert_eq!(w.records.log_of(&id), ["job:assigned", "job:completed"]);
+
+    let w = World::new();
+    let id = held(&w).await;
+    w.queue.overtaken(usize::MAX);
+    assert_eq!(
+        w.ends(BOB, &id, 1, "completed").await,
+        failure(
+            &format!("Job {id} transition failed after 20 CAS attempts"),
+            Some("peer-unavailable")
+        )
     );
 }

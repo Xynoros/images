@@ -50,6 +50,10 @@ impl InferenceClient for Unasked {
         unreachable!("nothing is asked of it")
     }
 
+    async fn known_limits(&self) -> Limits {
+        unreachable!("nothing is asked of it")
+    }
+
     async fn holds_to_a_schema(&self) -> Result<(), InferenceError> {
         unreachable!("nothing is asked of it")
     }

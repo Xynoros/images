@@ -2,28 +2,26 @@
 //! there, the knowledge base confirmed, and put to work over a stream of its
 //! own (WORKER-SERVICE.md § The agent).
 
-use std::convert::Infallible;
-use std::future::pending;
 use std::sync::Arc;
 
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use xynolog::bus::reply_channels_for;
 use xynolog::channels::{
-    BrowseAnnotationRequested, BrowseResourceRequested, Channel, JobLimitsRequested,
+    BrowseAnnotationRequested, BrowseResourceRequested, Channel, JobListRequested,
 };
 use xynolog::claims::{JOB_CLAIM_CHANNELS, JOB_COMMIT_CHANNELS};
 use xynolog::retry::REFRESH;
+use xynolog::timing::JOB_CLAIM_TIMEOUT;
 use xynolog_http_transport::agent::AgentSignInError;
 use xynolog_inference::client::InferenceClient;
-use xynolog_inference::limits_report::answer_limits_requests;
 
-use crate::engine::{DoesWith, EngineAtWork, There};
+use crate::engine::{EngineAtWork, There};
 use crate::unserved::Unserved;
 
-/// What the agent's stream names: what claiming and committing read; the
-/// replies to what a job asks itself, a read of a resource and of an
-/// annotation; and the request the agent answers.
+/// What the agent's stream names: what claiming and committing read, and the
+/// replies to what a job asks itself: a read of a resource and of an
+/// annotation, and which jobs the queue has for a resource.
 pub(crate) fn channels() -> Vec<&'static str> {
     JOB_CLAIM_CHANNELS
         .into_iter()
@@ -31,64 +29,50 @@ pub(crate) fn channels() -> Vec<&'static str> {
         .chain(reply_channels_for(&[
             BrowseResourceRequested::NAME,
             BrowseAnnotationRequested::NAME,
+            JobListRequested::NAME,
         ]))
-        .chain([JobLimitsRequested::NAME])
         .collect()
 }
 
-/// Work `there` with `engines` until `stopping` is cancelled.
+/// Work `there` with `engines` until `stopping` is cancelled, and close its
+/// client.
 ///
-/// The limits of the engines' models are answered for from before any engine claims.
-/// Each claims and works in a task of its own: what one does with its
-/// processor holds up no other. Whatever ends one engine's work ends the
-/// others', and each fails the job it holds before this answers.
+/// Each engine claims and works in a task of its own: what one does with its
+/// processor holds up no other. Trouble that one of them meets ends the work
+/// of all, and each says that the job it holds failed. The queue is given as
+/// long to answer that as it is given to answer a claim. What it has not
+/// answered by then, the engine says in the agent's next life here.
 pub(crate) async fn work<Model: InferenceClient + 'static>(
     there: &Arc<There>,
     engines: &[Arc<EngineAtWork<Model>>],
     stopping: &CancellationToken,
 ) -> Result<(), Unserved> {
-    let models: Vec<Arc<Model>> = engines
-        .iter()
-        .filter_map(|engine| match &*engine.with {
-            DoesWith::Model { model, .. } => Some(model.clone()),
-            DoesWith::Programs(_) => None,
-        })
-        .collect();
-    let answering = async {
-        answer_limits_requests::<JobLimitsRequested, _>(there.client.wire(), &models)
-            .await
-            .expect("the agent's stream names the request it answers");
-        // The stream has ended, which the engines say as they find it.
-        pending::<Infallible>().await
-    };
-    tokio::select! {
-        biased;
-        never = answering => match never {},
-        ended = every_engine(there, engines, stopping) => ended,
-    }
-}
-
-/// Every engine at work, until all have ended: answers what ended the first.
-async fn every_engine<Model: InferenceClient + 'static>(
-    there: &Arc<There>,
-    engines: &[Arc<EngineAtWork<Model>>],
-    stopping: &CancellationToken,
-) -> Result<(), Unserved> {
-    let ending = stopping.child_token();
     let mut working = JoinSet::new();
     for engine in engines {
-        let (engine, there, ending) = (engine.clone(), there.clone(), ending.clone());
-        working.spawn(async move { engine.work(&there, &ending).await });
+        let (engine, there, stopping) = (engine.clone(), there.clone(), stopping.clone());
+        working.spawn(async move { engine.work(&there, &stopping).await });
     }
-    let mut first = Ok(());
-    while let Some(ended) = working.join_next().await {
-        let ended = ended.expect("nothing aborts an engine, and a panic ends the process");
-        if ended.is_err() {
-            ending.cancel();
+    let mut every_engine = Box::pin(async {
+        while let Some(ended) = working.join_next().await {
+            ended.expect("nothing aborts an engine, and a panic ends the process");
         }
-        first = first.and(ended);
+    });
+    let unanswered = async {
+        there.in_trouble().await;
+        tokio::time::sleep(JOB_CLAIM_TIMEOUT).await;
+    };
+    let ended = tokio::select! {
+        biased;
+        () = every_engine.as_mut() => true,
+        () = unanswered => false,
+    };
+    there.client.close().await;
+    if !ended {
+        every_engine.await;
     }
-    first
+    there
+        .trouble()
+        .map_or(Ok(()), |why| Err(Unserved::Trouble(why)))
 }
 
 /// A sign-in there that failed: refused, or trouble, as the SDK's own renewal

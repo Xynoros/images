@@ -7,7 +7,7 @@
 //! ask is answered before the next is sent.
 
 use crate::job_id::job_id;
-use crate::jobs::{AsksFor, End, HeldJob, content_of};
+use crate::jobs::{AsksFor, End, HeldJob, Until, content_of};
 use crate::known::{Found, Known, Next, fields};
 use crate::look::{Does, Made, Stands, Told, What, does};
 use crate::rules::{Content, Facts, Rule, Rules, Unread, job_for};
@@ -36,7 +36,7 @@ use xynolog::timing::ClientTiming;
 use xynolog::transport::Transport;
 use xynolog::types::{
     Agent, AttributedEvent, BrowseEventsRequest, BrowseResourceRequest, BrowseResourcesRequest,
-    ConnectionState, JobAskCommand, JobId, JobListRequest, JobRule, JobStoredResult,
+    ConnectionState, JobAskCommand, JobId, JobListRequest, JobResult, JobRule,
     ResourceClonedPayload, ResourceCreatedPayload, ResourceId, StoredEventResponse, UserId,
 };
 
@@ -173,17 +173,17 @@ pub struct Steward {
     /// The reads that failed, and have not been answered since: each its
     /// channel and what it asked for.
     unread: Mutex<HashSet<(&'static str, String)>>,
-    tick: Duration,
+    ask_again: Duration,
     look_every: Duration,
 }
 
 impl Steward {
     /// A Steward on `transport`, a stream of its own that names `channels`.
-    /// It asks again each `tick` for what it could not read or ask for, and
+    /// It asks again each `ask_again` for what it could not read or ask for, and
     /// looks at everything each `look_every`.
     pub fn new(
         transport: Arc<dyn Transport>,
-        tick: Duration,
+        ask_again: Duration,
         look_every: Duration,
     ) -> Result<Steward, Unread> {
         let timing = ClientTiming::default();
@@ -194,7 +194,7 @@ impl Steward {
             known: Mutex::new(Known::new(Rules::stated()?)),
             heard: Notify::new(),
             unread: Mutex::default(),
-            tick,
+            ask_again,
             look_every,
         })
     }
@@ -250,7 +250,7 @@ impl Steward {
             every.reset();
             every
         };
-        let (mut tick, mut look) = (every(self.tick), every(self.look_every));
+        let (mut again, mut look) = (every(self.ask_again), every(self.look_every));
         loop {
             tokio::select! {
                 // A stream that opened is listed after, and what came on it
@@ -279,7 +279,7 @@ impl Steward {
                     },
                     Err(StreamError::Refused(_) | StreamError::Lagged(_)) => self.known().list_over(),
                 },
-                _ = tick.tick() => self.known().tick(),
+                _ = again.tick() => self.known().ask_again(),
                 _ = look.tick() => self.known().look_at_everything(),
                 else => return Ok(()),
             }
@@ -509,8 +509,8 @@ impl Steward {
             };
             let (first, does) = done;
             match does {
-                Does::Waits(job) => {
-                    self.known().wait(&id, &job);
+                Does::Waits { job, until } => {
+                    self.known().wait(&id, &job, until);
                     self.known().found(&id, named, Some(Found::Waits));
                 }
                 Does::Later(_) => {
@@ -613,7 +613,6 @@ impl Steward {
         }
         let command = JobAskCommand {
             _user_id: None,
-            _roles: None,
             job_id: due.job_id.clone(),
             requester: due.requester,
             rule: named,
@@ -623,7 +622,7 @@ impl Steward {
             Ok(_) => {
                 xynolog_logging::info("A job asked for by a rule", fields(line));
                 let mut known = self.known();
-                known.wait(id, &due.job_id);
+                known.wait(id, &due.job_id, Until::Over);
                 known.found(id, named, Some(Found::Waits));
             }
             Err(error) => {
@@ -792,7 +791,7 @@ fn what_of(event: &AttributedEvent) -> Result<What, String> {
     let how = match event.r#type.as_str() {
         JobAssigned::NAME => return Ok(What::Assigned),
         JobCompleted::NAME => {
-            let result: Option<JobStoredResult> = member(event, "result")?;
+            let result: Option<JobResult> = member(event, "result")?;
             End::Completed {
                 content_checksum: result.as_ref().and_then(content_of),
             }

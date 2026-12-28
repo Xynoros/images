@@ -9,6 +9,7 @@ use crate::anchored::{self, NotAdded as NoTextAdded, SentText};
 use crate::archivist::{Archivist, Refusal, display, read_as, representation_of, text};
 use crate::browse::RunRead;
 use crate::conversations::{GivenText, Message, NoText, NotAdded, NotKept};
+use crate::jobs::{ForJob, NotWritten, Unfit};
 use crate::representations::{
     Addition, SentFile, Unaddable, add, bring, refuse_unsendable, said_made_with,
 };
@@ -25,6 +26,7 @@ use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 use tokio::sync::RwLockWriteGuard;
+use xynolog::channels::{Channel, YieldCreate};
 use xynolog::gateway_http::{
     AnchoredTextUploadField, MessageUploadField, RepresentationUploadField, ResourceUploadField,
 };
@@ -60,10 +62,13 @@ use xynolog::service_texts::{
     archivist_messages_http_resource_events_read_failed,
     archivist_messages_http_run_read_no_conversation, archivist_messages_http_run_read_not_found,
     archivist_messages_http_stream_listing_failed,
-    archivist_messages_http_upload_anchored_text_type, archivist_messages_http_upload_key_reused,
-    archivist_messages_http_upload_not_multipart, archivist_messages_http_upload_place_empty,
-    archivist_messages_http_upload_place_invalid, archivist_messages_http_upload_place_taken,
-    archivist_messages_http_upload_refused, archivist_messages_http_upload_unattributed,
+    archivist_messages_http_upload_anchored_text_type,
+    archivist_messages_http_upload_job_made_another,
+    archivist_messages_http_upload_job_not_for_this, archivist_messages_http_upload_job_not_held,
+    archivist_messages_http_upload_key_reused, archivist_messages_http_upload_not_multipart,
+    archivist_messages_http_upload_place_empty, archivist_messages_http_upload_place_invalid,
+    archivist_messages_http_upload_place_taken, archivist_messages_http_upload_refused,
+    archivist_messages_http_upload_source_not_found, archivist_messages_http_upload_unattributed,
     archivist_messages_http_upload_unsupported_media,
     archivist_messages_http_vocabulary_events_bad_request,
     archivist_messages_http_vocabulary_events_read_failed,
@@ -71,13 +76,15 @@ use xynolog::service_texts::{
 use xynolog::types::{
     AddRepresentationResponse, AnchoredTextUpload, ArchivistEventsResponse, ArchivistHealth,
     ArchivistHealthActorsItem, ArchivistMessagesUnauthorized, ArchivistStream, ArchivistStreamName,
-    ArchivistStreamsResponse, ContentFormat, ConversationId, CreateResourceResponse, ErrorResponse,
-    GivenTextUpload, Instrument, MessageUpload, PrincipalDid, RepresentationNotFound,
-    RepresentationNotFoundCode, RepresentationRel, ResourceId, RunId, TurnId,
+    ArchivistStreamsResponse, CommandErrorCode, ContentFormat, ConversationId,
+    CreateResourceResponse, ErrorResponse, GivenTextUpload, Instrument, JobAttempt, MessageUpload,
+    PrincipalDid, RepresentationNotFound, RepresentationNotFoundCode, RepresentationRel,
+    ResourceId, RunId, TurnId,
 };
 use xynolog_archivist_record::log::Events;
 use xynolog_archivist_record::names::Place;
 use xynolog_archivist_record::{Object, ids};
+use xynolog_core::ids::resource_named_by;
 use xynolog_core::streams::StreamName;
 use xynolog_http_service::{IssuerVerifier, bearer_token};
 
@@ -609,10 +616,19 @@ fn bad(message: impl AsRef<str>) -> Response {
     error(StatusCode::BAD_REQUEST, message.as_ref())
 }
 
-/// The id of the resource `principal`'s upload under `key` records. The
-/// resource is the Archivist's memory of the key, for as long as it is held.
+/// The id of the resource `principal`'s upload under `key` records, where it is
+/// for no job. The resource is the Archivist's memory of the key, for as long as it
+/// is held.
 fn keyed_id(principal: &str, key: &str) -> ResourceId {
-    content::named_by([principal, key])
+    resource_named_by([principal, key])
+}
+
+/// The attempt that a field of an upload names.
+fn attempt_in(sent: &str) -> Result<JobAttempt, String> {
+    let attempt = sent.parse().ok().filter(|attempt| *attempt > 0);
+    attempt
+        .map(JobAttempt)
+        .ok_or_else(|| "attempt is not the number of an attempt".to_owned())
 }
 
 /// What an upload says of `member`, as a command holds it: nothing where it
@@ -644,6 +660,10 @@ fn stated(
         | ResourceUploadField::GenerationPrompt
         | ResourceUploadField::JobId
         | ResourceUploadField::CloneToken => Ok(text().map(|text| json!(text))),
+        ResourceUploadField::Attempt => {
+            let attempt = text().map(|sent| attempt_in(sent)).transpose()?;
+            Ok(attempt.map(|attempt| json!(attempt)))
+        }
         ResourceUploadField::IsDraft | ResourceUploadField::ArchiveOriginal => {
             Ok(text().map(|text| json!(text == "true")))
         }
@@ -670,17 +690,10 @@ fn stated(
 
 /// The command an upload's fields make: a copy when they carry a clone
 /// token, a new resource otherwise.
-fn recording(
-    fields: &HashMap<String, String>,
-    principal: &str,
-    roles: Vec<String>,
-) -> Result<(bool, Object), String> {
+fn recording(fields: &HashMap<String, String>, principal: &str) -> Result<(bool, Object), String> {
     let copies = stated(fields, ResourceUploadField::CloneToken)?.is_some();
     let mut command = Object::new();
     command.insert("_userId".into(), json!(principal));
-    if !copies && !roles.is_empty() {
-        command.insert("_roles".into(), json!(roles));
-    }
     let mut source = Object::new();
     for member in ResourceUploadField::ALL {
         let read = match member {
@@ -766,8 +779,6 @@ impl Attributed {
 struct Sent {
     /// Who the gateway says it is from.
     principal: String,
-    /// The roles they hold.
-    roles: Vec<String>,
     key: String,
     request: Request,
 }
@@ -800,16 +811,9 @@ impl Sent {
                 lengths.end()
             ));
         }
-        let roles = header_text(headers, "xynolog-roles")
-            .split(',')
-            .map(str::trim)
-            .filter(|role| !role.is_empty())
-            .map(str::to_owned)
-            .collect();
         let key = key.to_owned();
         Ok(Sent {
             principal,
-            roles,
             key,
             request,
         })
@@ -977,7 +981,7 @@ async fn recorded(archivist: &Archivist, sent: Sent) -> Response {
         Ok(place) => place,
         Err(why) => return bad(archivist_messages_http_upload_place_invalid(&why)),
     };
-    let (is_clone, mut command) = match recording(&fields, &sent.principal, sent.roles) {
+    let (is_clone, mut command) = match recording(&fields, &sent.principal) {
         Ok(recording) => recording,
         Err(why) => return bad(why),
     };
@@ -990,9 +994,12 @@ async fn recorded(archivist: &Archivist, sent: Sent) -> Response {
         Err(why) => return upload_unaddable(why),
     };
 
-    // The key names the resource, so an upload sent again finds the one its
-    // first attempt recorded, and is held to it before anything is stored.
-    let resource_id = keyed_id(&sent.principal, &sent.key);
+    // Its job names the resource, or else its key does, so an upload sent again
+    // finds the one its first attempt recorded, and is held to it before anything
+    // is stored.
+    let named = commands::named_by_its_job(&command);
+    let is_for_a_job = named.is_some();
+    let resource_id = named.unwrap_or_else(|| keyed_id(&sent.principal, &sent.key));
     let _resource = archivist.resources.hold(&resource_id).await;
     let _places = archivist
         .places
@@ -1006,16 +1013,17 @@ async fn recorded(archivist: &Archivist, sent: Sent) -> Response {
         )
         .await;
     // One with further files takes its files out again when it is refused. So
-    // does one that makes a copy: its clone token may be spent or run out until
-    // the copy is recorded, and without it nothing records the file.
-    let (_shared, alone) = match additions.is_empty() && !is_clone {
+    // does one that makes a copy, and one for a job: until the resource is
+    // recorded the clone token may be spent or run out, or the job end, and
+    // then nothing records the file.
+    let (_shared, alone) = match additions.is_empty() && !is_clone && !is_for_a_job {
         true => (Some(archivist.files.read().await), None),
         false => (None, Some(archivist.files.write().await)),
     };
-    let made_by_this_upload: Result<bool, Unaddable> = async {
+    let made_by_this_upload: Result<bool, NotRecorded> = async {
         let made = archivist.events(&resource_id, Events::first)?;
         if let Some(made) = &made
-            && !commands::repeats(archivist, &command, is_clone, made)?
+            && !commands::repeats(archivist, &command, is_clone, made, &resource_id)?
         {
             return Ok(false);
         }
@@ -1038,6 +1046,7 @@ async fn recorded(archivist: &Archivist, sent: Sent) -> Response {
                 commands::clone_create(archivist, &command, &resource_id)
                     .await
                     .map(drop)
+                    .map_err(NotWritten::from)
             } else {
                 commands::yield_create(archivist, &command, &resource_id)
                     .await
@@ -1070,8 +1079,66 @@ async fn recorded(archivist: &Archivist, sent: Sent) -> Response {
             StatusCode::UNPROCESSABLE_ENTITY,
             &archivist_messages_http_upload_key_reused(),
         ),
-        Err(why) => upload_unaddable(why),
+        Err(why) => unrecorded(why),
     }
+}
+
+/// Why an upload records no resource.
+enum NotRecorded {
+    /// One of its files is refused.
+    File(Unaddable),
+    Resource(NotWritten),
+}
+
+impl From<Unaddable> for NotRecorded {
+    fn from(why: Unaddable) -> NotRecorded {
+        NotRecorded::File(why)
+    }
+}
+
+impl From<NotWritten> for NotRecorded {
+    fn from(why: NotWritten) -> NotRecorded {
+        NotRecorded::Resource(why)
+    }
+}
+
+impl<E: Into<Refusal>> From<E> for NotRecorded {
+    fn from(why: E) -> NotRecorded {
+        NotRecorded::Resource(NotWritten::Refused(why.into()))
+    }
+}
+
+/// The answer to an upload that records no resource.
+fn unrecorded(why: NotRecorded) -> Response {
+    let why = match why {
+        NotRecorded::File(why) => return upload_unaddable(why),
+        NotRecorded::Resource(NotWritten::Refused(refusal)) => {
+            return match refusal.code {
+                Some(CommandErrorCode::NotFound) => error(
+                    StatusCode::NOT_FOUND,
+                    &archivist_messages_http_upload_source_not_found(),
+                ),
+                _ => upload_refused(&refusal),
+            };
+        }
+        NotRecorded::Resource(NotWritten::ForItsJob(why)) => why,
+    };
+    let refusal = why.of_a_command(YieldCreate::NAME);
+    let (status, message) = match why {
+        Unfit::Unassigned { .. } | Unfit::HeldBy { .. } | Unfit::NotOpen { .. } => (
+            StatusCode::PRECONDITION_FAILED,
+            archivist_messages_http_upload_job_not_held(&refusal),
+        ),
+        Unfit::HalfCited | Unfit::Sourceless | Unfit::NotForThis { .. } => (
+            StatusCode::BAD_REQUEST,
+            archivist_messages_http_upload_job_not_for_this(&refusal),
+        ),
+        Unfit::MadeAnother { .. } => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            archivist_messages_http_upload_job_made_another(&refusal),
+        ),
+    };
+    error(status, &message)
 }
 
 /// The refusal of a file added to a resource.
@@ -1146,8 +1213,7 @@ async fn added(archivist: &Archivist, resource_id: &str, sent: Sent) -> Response
     };
     let rel = form.fields.get(RepresentationUploadField::Rel.name());
     if rel.is_some_and(|rel| rel == RepresentationRel::AnchoredText.as_str()) {
-        let (principal, roles) = (sent.principal, sent.roles);
-        return text_added(archivist, resource_id, &principal, &roles, view, form).await;
+        return text_added(archivist, resource_id, &sent.principal, view, form).await;
     }
     let (file, mut fields) = match form.held_to("RepresentationUpload") {
         Ok(held) => held,
@@ -1178,7 +1244,6 @@ async fn text_added(
     archivist: &Archivist,
     resource_id: &str,
     principal: &str,
-    roles: &[String],
     view: Object,
     form: Form,
 ) -> Response {
@@ -1194,6 +1259,7 @@ async fn text_added(
         content_checksum,
         replaces,
         job_id,
+        attempt,
         language,
         instrument: _,
         file: _,
@@ -1205,25 +1271,44 @@ async fn text_added(
         Ok(instrument) => instrument,
         Err(why) => return bad(why),
     };
+    let attempt = match attempt.as_deref().map(attempt_in).transpose() {
+        Ok(attempt) => attempt,
+        Err(why) => return bad(why),
+    };
+    let job = match ForJob::named(job_id, attempt) {
+        Ok(job) => job,
+        Err(why) => return text_unfit(&why),
+    };
     let sent = SentText {
         bytes,
         content_checksum,
         replaces,
-        job_id,
+        job,
         language,
         instrument,
     };
     let _files = archivist.files.read().await;
-    match anchored::add(archivist, principal, roles, resource_id, view, sent).await {
+    match anchored::add(archivist, principal, resource_id, view, sent).await {
         Ok(representation) => json_reply(
             StatusCode::OK,
             &AddRepresentationResponse { representation },
         ),
-        Err(NoTextAdded::Forbidden(why)) => error(StatusCode::FORBIDDEN, &why),
+        Err(NoTextAdded::ForItsJob(why)) => text_unfit(&why),
         Err(NoTextAdded::Unfit(why)) => bad(why),
         Err(NoTextAdded::Replaced(why)) => error(StatusCode::CONFLICT, &why),
         Err(NoTextAdded::Failed(refusal)) => unaddable(Unaddable::Failed(refusal)),
     }
+}
+
+/// The refusal of an anchored text that is not one its sender may add for its job.
+fn text_unfit(why: &Unfit) -> Response {
+    let status = match why {
+        Unfit::Unassigned { .. } | Unfit::HeldBy { .. } | Unfit::NotOpen { .. } => {
+            StatusCode::PRECONDITION_FAILED
+        }
+        _ => StatusCode::BAD_REQUEST,
+    };
+    error(status, &why.of_a_text())
 }
 
 /// What the field `instrument` of an upload says it was made with. A blank one is

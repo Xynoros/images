@@ -285,8 +285,8 @@ pub(super) struct Piece {
 }
 
 /// A unit being walked. Whoever walks it takes a piece, commits it, and takes
-/// the next, until there is none: at the end of the text, or at a
-/// cancellation, which [`Unit::is_finished`] tells apart.
+/// the next, until there is none: at the end of the text, or once the job is
+/// to stop, which [`Unit::is_finished`] tells apart.
 pub(super) struct Unit<'a, Model> {
     kb: &'a KbDid,
     model: &'a Model,
@@ -341,7 +341,7 @@ impl<'a, Model: InferenceClient> Unit<'a, Model> {
     }
 
     /// The next piece, asked about and read, or none where the text has ended
-    /// or a cancellation has named the job. A piece is cut only once the one
+    /// or the job is to stop. A piece is cut only once the one
     /// before is done with, at a size its cost decides.
     pub(super) async fn next(
         &mut self,

@@ -1,7 +1,7 @@
 //! What this dispatcher has yet to announce of each job, and what it has
 //! (JOBS.md § `job:announce`).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 /// The last revision of a job known to have been written, and whether it, or
 /// a later one, has been announced.
@@ -18,6 +18,8 @@ pub struct Announcing {
     /// The next first, and each once.
     turns: VecDeque<String>,
     known: HashMap<String, Known>,
+    /// Those a request named that the queue does not have.
+    gone: HashSet<String>,
 }
 
 impl Announcing {
@@ -29,8 +31,36 @@ impl Announcing {
         });
         known.revision = known.revision.max(revision);
         known.is_said = false;
+        self.has_turn(id);
+    }
+
+    fn has_turn(&mut self, id: &str) {
         if !self.turns.iter().any(|turn| turn == id) {
             self.turns.push_back(id.to_owned());
+        }
+    }
+
+    /// The job is to be announced again as it stands.
+    pub fn again(&mut self, id: &str) {
+        self.changed(id, 0);
+    }
+
+    /// A request named a job that the queue does not have.
+    pub fn gone(&mut self, id: &str) {
+        self.gone.insert(id.to_owned());
+        self.has_turn(id);
+    }
+
+    /// Whether the queue was asked for such a job, and that it has none is yet
+    /// to be said.
+    pub fn is_gone(&self, id: &str) -> bool {
+        self.gone.contains(id)
+    }
+
+    /// Give each of those its turn again that nobody was told of yet.
+    pub fn again_of_those_gone(&mut self) {
+        for id in self.gone.clone() {
+            self.has_turn(&id);
         }
     }
 
@@ -84,6 +114,7 @@ impl Announcing {
     pub fn forget(&mut self, id: &str) {
         self.turns.retain(|turn| turn != id);
         self.known.remove(id);
+        self.gone.remove(id);
     }
 }
 

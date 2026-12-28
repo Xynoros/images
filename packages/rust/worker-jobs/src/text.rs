@@ -12,8 +12,9 @@
 //! none of them are read for their text. From there the job goes on to its
 //! end, whatever the resource is given meanwhile.
 //!
-//! A cancellation stops such a job after the page being read, and before
-//! anything is added. Once the text is sent, the job runs to its end.
+//! A stop that somebody asked for ends such a job after the page being read,
+//! and before anything is added. Once the text is sent, the job runs to its
+//! end.
 
 use futures::TryStreamExt;
 use sha2::{Digest, Sha256};
@@ -31,7 +32,7 @@ use xynolog::service_texts::{
 };
 use xynolog::types::{
     AnchoredTextJobDone, AnchoredTextJobDoneAnchoredText as Became, AnchoredTextJobParams,
-    ExtractionDeclined, ExtractionDeclinedReason, ExtractionOutcome, JobDeclined, JobId,
+    ExtractionDeclined, ExtractionDeclinedReason, ExtractionOutcome, HeldJobRecord, JobDeclined,
     JobProgressAnalyzing, JobProgressLoading, JobProgressMessage, PutAnchoredTextRequest,
     Representation, ResourceId, YieldJobResult, byte_source_of,
 };
@@ -47,7 +48,7 @@ use crate::instrument::of_programs;
 use crate::reports::{Reports, report, reported, reports};
 use crate::said;
 use crate::source::{declined_as, described};
-use crate::work::Ended;
+use crate::work::{Ended, Stood};
 
 /// A content whose text is to be made. It is held in a file, and not in memory:
 /// each knowledge base may have one, and each may wait for its turn to be read.
@@ -77,7 +78,9 @@ fn hexadecimal(digest: impl AsRef<[u8]>) -> String {
 pub(crate) struct Giving<'a> {
     pub(crate) client: &'a XynologClient,
     pub(crate) readers: &'a dyn ReadsPdfs,
-    pub(crate) job_id: &'a JobId,
+    pub(crate) record: &'a HeldJobRecord,
+    /// Told once the text is sent.
+    pub(crate) stood: &'a Stood,
     pub(crate) resource_id: &'a ResourceId,
 }
 
@@ -125,10 +128,12 @@ impl Giving<'_> {
         let file = serde_json::to_vec(&packed(&outcome)).expect("a text is written");
         let request = PutAnchoredTextRequest {
             instrument: (!read_with.is_empty()).then(|| of_programs(read_with)),
-            job_id: Some(self.job_id.clone()),
+            job_id: Some(self.record.job_id.clone()),
+            attempt: Some(self.record.attempt),
             replaces,
             ..PutAnchoredTextRequest::new(byte_source_of(file), content.checksum)
         };
+        self.stood.sending();
         let adding = self.client.yield_.anchored_text(self.resource_id, request);
         match adding.await {
             Ok(_) => Ok(Given::Added(outcome)),
@@ -148,18 +153,20 @@ impl Giving<'_> {
 
     /// Says that `program` ended early, as `why` says.
     pub(crate) fn say_ended_early(&self, program: &str, why: &str) {
-        said::reader_ended(self.job_id, self.resource_id, program, why).write();
+        said::reader_ended(&self.record.job_id, self.resource_id, program, why).write();
     }
 }
 
 /// Does `job`, whose params are `params`: gives its resource its text, with
-/// what `readers` read of its bytes, and answers what became of it.
+/// what `readers` read of its bytes, and answers what became of it. `stood` is
+/// told once the text is sent.
 ///
 /// Every report made has been taken by the time this answers.
 pub async fn give_text(
     client: &XynologClient,
     job: &HeldYieldJob,
     params: &AnchoredTextJobParams,
+    stood: &Stood,
     readers: &dyn ReadsPdfs,
 ) -> Result<Ended<YieldJobResult>, WorkError> {
     let (reports, told) = reports();
@@ -168,7 +175,8 @@ pub async fn give_text(
         giving: Giving {
             client,
             readers,
-            job_id: &record.job_id,
+            record,
+            stood,
             resource_id: &record.resource_id,
         },
         job,
@@ -207,7 +215,7 @@ impl GivingText<'_> {
             Looked::Nothing(became, content) => return Ok(ended_as(became, content)),
         };
         if !self.still_waits() {
-            return Ok(Ended::Cancelled(Vec::new()));
+            return Ok(Ended::Released(Vec::new()));
         }
         let loading = JobProgressLoading::new();
         self.reports.say(report(
@@ -247,7 +255,7 @@ impl GivingText<'_> {
                 })))
             }
             Ok(Given::AlreadyThere) => Ok(ended_as(Became::AlreadyThere, Some(read))),
-            Ok(Given::LeftOff) => Ok(Ended::Cancelled(Vec::new())),
+            Ok(Given::LeftOff) => Ok(Ended::Released(Vec::new())),
             Err(why) => Err(self.failed(why)),
         }
     }
@@ -329,7 +337,7 @@ impl GivingText<'_> {
     }
 }
 
-/// The document is awaited until a cancellation names the job.
+/// The document is awaited until the job is to stop.
 impl Awaiting for GivingText<'_> {
     fn still_waits(&self) -> bool {
         !*self.job.cancelled().borrow()

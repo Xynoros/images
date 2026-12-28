@@ -44,7 +44,7 @@ impl Reports {
 
     /// Awaits `slow`, and says again every [`INFERENCE_HEARTBEAT`] what the
     /// job last said. A commit may wait for the record, and a page take to be
-    /// read, as long as whoever follows the job waits for word of it
+    /// read, for as long as a job that says nothing is taken to have stalled
     /// (WORKER-SERVICE.md, F16 and W11).
     pub(crate) async fn while_awaiting<Ended>(&self, slow: impl Future<Output = Ended>) -> Ended {
         let mut slow = Box::pin(slow);

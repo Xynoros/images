@@ -3,18 +3,22 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::json;
+use tokio::time::{Instant, sleep};
 use tokio_util::sync::CancellationToken;
+use xynolog::service_texts::worker_messages_errors_base_in_trouble;
+use xynolog::timing::JOB_CLAIM_TIMEOUT;
 use xynolog_http_transport::agent::AgentSignInError;
 use xynolog_http_transport::service_account::SignInError;
-use xynolog_worker_jobs::testing::Rig;
+use xynolog_worker_jobs::testing::{Rig, window};
 
 use crate::agent::{channels, unsigned, work};
 use crate::engine::EngineAtWork;
 use crate::tests::{
-    Model, a_little_passes, at, before_long, engine, jobs_of, knowledge_base, marking, marks,
-    reader, sequence,
+    Model, a_little_passes, at, before_long, ended, ends, engine, knowledge_base, lists, marking,
+    marks, reader, sequence, texts,
 };
 use crate::unserved::Unserved;
 
@@ -30,8 +34,7 @@ fn two_engines(rig: &Rig, models: [&Arc<Model>; 2]) -> Vec<Arc<EngineAtWork<Mode
 /// The reply channels of every operation a client can ask reach every stream
 /// that names them: a worker names its own.
 #[test]
-fn the_agent_s_stream_names_the_replies_it_awaits_the_two_broadcasts_it_reads_and_the_request_it_answers()
- {
+fn the_agent_s_stream_names_the_replies_it_awaits_and_the_one_broadcast_it_reads() {
     let named = channels();
     let each_once: BTreeSet<&str> = named.iter().copied().collect();
     assert_eq!(each_once.len(), named.len(), "{named:?}");
@@ -42,11 +45,17 @@ fn the_agent_s_stream_names_the_replies_it_awaits_the_two_broadcasts_it_reads_an
             "browse:annotation-result",
             "browse:resource-failed",
             "browse:resource-result",
-            "job:cancel-requested",
+            "job:announce",
             "job:claim-failed",
             "job:claimed",
-            "job:limits-requested",
-            "job:queued",
+            "job:list-failed",
+            "job:list-result",
+            "job:register-workers-failed",
+            "job:register-workers-ok",
+            "job:settle-failed",
+            "job:settle-ok",
+            "job:status-failed",
+            "job:status-result",
             "mark:commit-failed",
             "mark:commit-ok",
         ])
@@ -55,102 +64,103 @@ fn the_agent_s_stream_names_the_replies_it_awaits_the_two_broadcasts_it_reads_an
 
 /// What the agent is called is its issuer's to say, and not its own (G5).
 #[tokio::test(start_paused = true)]
-async fn all_that_is_sent_before_a_job_is_handed_over_is_each_engine_s_claim() {
+async fn before_a_job_is_handed_over_each_engine_is_listed_and_claims_and_nothing_else_is_sent() {
     let rig = knowledge_base();
-    let model = Model::finding(&[]);
-    let engines = two_engines(&rig, [&model, &model]);
+    let models = [Model::called("model-1"), Model::called("model-2")];
+    let mut engines = two_engines(&rig, [&models[0], &models[1]]);
+    engines.insert(1, reader(&rig));
     let (there, stopping) = (at(&rig), CancellationToken::new());
     let stop = async {
         a_little_passes().await;
-        assert_eq!(sequence(&rig), ["job:claim", "job:claim"]);
+        let sent = sequence(&rig);
+        assert_eq!(sent[0], "job:register-workers");
+        assert_eq!(sent.iter().filter(|sent| *sent == "job:claim").count(), 3);
+        let others: BTreeSet<&String> = sent.iter().collect();
+        assert_eq!(others.len(), 2, "{sent:?}");
+        // All of them are one client's, in one list. One that reads files has no model, and so no limits (M1).
+        let last = lists(&rig).pop().expect("a list");
+        let engine = |model| json!({ "provider": "ollama", "model": model });
+        let limits = window(8192).wire;
+        assert_eq!(
+            last,
+            json!([
+                { "accepts": [marks("highlighting")], "engine": engine("model-1"), "limits": limits },
+                { "accepts": [texts()] },
+                { "accepts": [marks("commenting")], "engine": engine("model-2"), "limits": limits },
+            ])
+        );
         stopping.cancel();
     };
     let working = async { tokio::join!(work(&there, &engines, &stopping), stop) };
     assert_eq!(before_long(working).await.0, Ok(()));
 }
 
-/// A client may ask as soon as the agent is confirmed. An engine that reads
-/// files has no model, and so no limits (M1).
 #[tokio::test(start_paused = true)]
-async fn the_engines_limits_are_answered_from_before_any_claim_is_taken() {
-    let rig = knowledge_base();
-    let models = [Model::called("model-1"), Model::called("model-2")];
-    let mut engines = two_engines(&rig, [&models[0], &models[1]]);
-    engines.insert(1, reader(&rig));
-    let (there, stopping) = (at(&rig), CancellationToken::new());
-    let _never_taken = rig.hold("job:claim");
-    let asking = async {
-        tokio::task::yield_now().await;
-        rig.deliver("job:limits-requested", json!({}), Some("asked-1"));
-        a_little_passes().await;
-        let answers: Vec<_> = rig
-            .transport
-            .emitted()
-            .into_iter()
-            .map(|frame| frame.bus_frame)
-            .collect();
-        let [answer] = &answers[..] else {
-            panic!("one answer is sent: {answers:?}")
-        };
-        assert_eq!(
-            (answer.channel.as_str(), answer.correlation_id.as_deref()),
-            ("job:limits-result", Some("asked-1"))
-        );
-        let engines: Vec<&Value> = answer.payload["response"]["limits"]
-            .as_array()
-            .expect("each engine's")
-            .iter()
-            .map(|limits| &limits["engine"])
-            .collect();
-        assert_eq!(
-            engines,
-            [
-                &json!({ "provider": "ollama", "model": "model-1" }),
-                &json!({ "provider": "ollama", "model": "model-2" }),
-            ]
-        );
-        stopping.cancel();
+async fn trouble_ends_every_engine_s_work_each_failing_the_job_it_holds_first() {
+    let (rig, engines) = with_a_job_each(&Model::silent(), &Model::silent());
+    let (there, never) = (at(&rig), CancellationToken::new());
+    let stalling = async {
+        sleep(Duration::from_secs(1)).await;
+        there.meets_trouble("the job job-2 has stalled");
     };
-    let working = async { tokio::join!(work(&there, &engines, &stopping), asking) };
-    assert_eq!(before_long(working).await.0, Ok(()));
-}
-
-/// The commenter's job never starts, and stalls. The highlighter holds one too,
-/// which goes on.
-#[tokio::test(start_paused = true)]
-async fn what_ends_one_engine_ends_every_other_each_failing_the_job_it_holds_first() {
-    let rig = knowledge_base();
-    rig.queue(marking("job-1", "highlighting"));
-    let model = Model::silent();
-    let engines = two_engines(&rig, [&model, &model]);
-    let (there, stopping) = (at(&rig), CancellationToken::new());
-    let working = work(&there, &engines, &stopping);
-    let losing = async {
-        model.asked(1).await;
-        rig.refuse_claims(Some(
-            json!({ "code": "unauthorized", "message": "This agent is not a worker" }),
-        ));
-        rig.announce(&marking("job-2", "commenting"));
-    };
-    let (ended, ()) = before_long(async { tokio::join!(working, losing) }).await;
-    assert!(
-        matches!(&ended, Err(Unserved::Refused(said)) if said.contains("unauthorized")),
-        "{ended:?}"
-    );
-    assert_eq!(jobs_of(&rig, "job:fail"), ["job-1"]);
+    let working = async { tokio::join!(work(&there, &engines, &never), stalling) };
+    let (over, ()) = before_long(working).await;
+    let why = "the job job-2 has stalled";
+    assert_eq!(over, Err(Unserved::Trouble(why.to_owned())));
+    let mut failed = ended(&rig, "failed");
+    failed.sort();
+    assert_eq!(failed, ["job-1", "job-2"]);
+    for failure in ends(&rig, "failed") {
+        assert_eq!(
+            failure["error"],
+            worker_messages_errors_base_in_trouble(why)
+        );
+        assert_eq!(failure["failureClass"], "transient");
+    }
     let told = rig.transport.emitted().len();
     a_little_passes().await;
     assert_eq!(rig.transport.emitted().len(), told);
-    assert!(!stopping.is_cancelled());
+    assert!(!never.is_cancelled());
 }
 
+/// The queue is given no longer to answer it than to answer a claim, and what
+/// it did not answer is said in the agent's next life.
 #[tokio::test(start_paused = true)]
-async fn told_to_stop_every_engine_fails_the_job_it_holds_before_the_agent_s_work_is_over() {
+async fn trouble_waits_no_longer_for_the_queue_to_answer_than_a_claim_does() {
+    let (rig, engines) = with_a_job_each(&Model::silent(), &Model::silent());
+    let _never_taken = rig.hold("job:settle");
+    let (there, never) = (at(&rig), CancellationToken::new());
+    let troubling = async {
+        sleep(Duration::from_secs(1)).await;
+        there.meets_trouble("why");
+        Instant::now()
+    };
+    let (over, met) = tokio::join!(work(&there, &engines, &never), troubling);
+    assert_eq!(over, Err(Unserved::Trouble("why".to_owned())));
+    let waited = met.elapsed();
+    assert!(
+        waited >= JOB_CLAIM_TIMEOUT && waited < JOB_CLAIM_TIMEOUT + Duration::from_secs(1),
+        "{waited:?}"
+    );
+}
+
+/// A job for each of the two engines, whose models are `highlighter` and
+/// `commenter`.
+fn with_a_job_each(
+    highlighter: &Arc<Model>,
+    commenter: &Arc<Model>,
+) -> (Rig, Vec<Arc<EngineAtWork<Model>>>) {
     let rig = knowledge_base();
     rig.queue(marking("job-1", "highlighting"));
     rig.queue(marking("job-2", "commenting"));
+    let engines = two_engines(&rig, [highlighter, commenter]);
+    (rig, engines)
+}
+
+#[tokio::test(start_paused = true)]
+async fn told_to_stop_every_engine_gives_back_the_job_it_holds_before_the_agent_s_work_is_over() {
     let model = Model::silent();
-    let engines = two_engines(&rig, [&model, &model]);
+    let (rig, engines) = with_a_job_each(&model, &model);
     let (there, stopping) = (at(&rig), CancellationToken::new());
     let stop = async {
         model.asked(2).await;
@@ -158,9 +168,9 @@ async fn told_to_stop_every_engine_fails_the_job_it_holds_before_the_agent_s_wor
     };
     let working = async { tokio::join!(work(&there, &engines, &stopping), stop) };
     assert_eq!(before_long(working).await.0, Ok(()));
-    let mut failed = jobs_of(&rig, "job:fail");
-    failed.sort();
-    assert_eq!(failed, ["job-1", "job-2"]);
+    let mut given_back = ended(&rig, "released");
+    given_back.sort();
+    assert_eq!(given_back, ["job-1", "job-2"]);
 }
 
 /// A row for each way the SDK says a sign-in failed, and which it is by the

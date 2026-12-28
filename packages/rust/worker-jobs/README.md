@@ -18,6 +18,7 @@ network crate and no exporter.
 | `source` | The text of a job's resource, and how a span of it is built into an annotation |
 | `generation` | A `yield` job for a resource: a document its model writes, as Markdown, plain text or a PDF, uploaded as a new resource, and a PDF's text with it |
 | `text` | A `yield` job for a text: a PDF read, and its text added to the resource, or why it has none |
+| `text_asked` | What the queue says of a text a resource does not have: whether a job is there to make it, and how the last one ended |
 | `chunk_plan`, `chunk_size` | The pieces a text is asked about in, and the size of the next from what the last one cost |
 | `prompts`, `answer_formats` | What a `mark` job says to its model, and what it asks to be answered in |
 | `parsers`, `mentions` | What a reply is read as: the passages it proposes, and for a linking job the mentions |

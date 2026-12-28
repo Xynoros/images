@@ -8,10 +8,10 @@
 //! ([`tagging`]). Each piece is committed as it lands, and where that leaves
 //! its unit is stated at once, so a later attempt takes the unit up there.
 //!
-//! A cancellation stops a job after the piece it is on, between its units,
-//! or before its first: never inside a piece, and never a call to a model
-//! that is under way. Nothing is reported after that piece's commit, and no
-//! end.
+//! A stop that somebody asked for ends a job after the piece it is on,
+//! between its units, or before its first: never inside a piece, and never a
+//! call to a model that is under way. Nothing is reported after that piece's
+//! commit, and no end. One with nothing left to stop is completed.
 
 mod linking;
 mod passages;
@@ -29,11 +29,12 @@ use xynolog_inference::client::InferenceClient;
 use crate::failure::{DeterministicJobError, WorkError};
 use crate::languages::ENGLISH;
 use crate::reports::{Reports, reported, reports};
-use crate::source::{Source, read};
+use crate::source::{Reading, Source, read};
 use crate::work::{AtWork, Ended, Stood};
 
 /// Does `job`, and answers how its work ended: with its counts, with why its
-/// resource had nothing to read, or stopped by a cancellation.
+/// resource had nothing to read, or let go of, where it was asked to stop or
+/// is to wait for its resource's text.
 ///
 /// `stood` is told where the job stands each time that is stated to the
 /// gateway. Every report made has been taken by the time this answers.
@@ -44,14 +45,15 @@ pub async fn mark<Model: InferenceClient>(
 ) -> Result<Ended<MarkJobResult>, WorkError> {
     let what = worker_messages_job_mark(motivation_of(job.description()));
     let source = match read(at, &job.record().resource_id, &what).await? {
-        Ok(source) => source,
-        Err(reason) => {
+        Reading::Of(source) => source,
+        Reading::Nothing(reason) => {
             let declined = JobDeclined::new(reason);
             return Ok(Ended::Completed(MarkJobResult::JobDeclined(declined)));
         }
+        Reading::BeingMade => return Ok(Ended::Released(Vec::new())),
     };
     if *job.cancelled().borrow() {
-        return Ok(Ended::Cancelled(Vec::new()));
+        return Ok(Ended::Released(Vec::new()));
     }
     let (reports, told) = reports();
     let marking = Marking {
@@ -64,7 +66,7 @@ pub async fn mark<Model: InferenceClient>(
     let ended = reported(job, told, marking.done(&what)).await?;
     Ok(match ended {
         Ended::Completed(done) => Ended::Completed(MarkJobResult::MarkJobDone(done)),
-        Ended::Cancelled(units) => Ended::Cancelled(units),
+        Ended::Released(units) => Ended::Released(units),
     })
 }
 
@@ -109,8 +111,8 @@ impl<Model: InferenceClient> Marking<'_, Model> {
         }
     }
 
-    /// Whether a cancellation has named the job by now. It is asked afresh at
-    /// each place a job may stop.
+    /// Whether the job is to stop by now. It is asked afresh at each place a
+    /// job may.
     fn cancelled(&self) -> bool {
         *self.job.cancelled().borrow()
     }

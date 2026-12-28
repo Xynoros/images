@@ -131,6 +131,10 @@ impl InferenceClient for TogetherInferenceClient {
             .await
     }
 
+    async fn known_limits(&self) -> Limits {
+        self.limits.known().await
+    }
+
     async fn holds_to_a_schema(&self) -> Result<(), InferenceError> {
         let Api { hosted, facts, .. } = &*self.api;
         hosted.catalogued_to_hold(facts.structured_output)

@@ -278,6 +278,10 @@ impl InferenceClient for InferenceDriver {
         of_the_client!(self, client => client.limits().await)
     }
 
+    async fn known_limits(&self) -> Limits {
+        of_the_client!(self, client => client.known_limits().await)
+    }
+
     async fn holds_to_a_schema(&self) -> Result<(), InferenceError> {
         of_the_client!(self, client => client.holds_to_a_schema().await)
     }

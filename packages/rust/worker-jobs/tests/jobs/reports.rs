@@ -37,10 +37,7 @@ async fn a_job_goes_on_without_waiting_for_a_report_to_be_taken_and_does_not_end
     assert!(rig.reports().is_empty());
 
     take.send_replace(true);
-    assert_eq!(
-        running.await.result(),
-        json!({ "found": 1, "persisted": 1 })
-    );
+    assert_eq!(running.await.result(), json!({ "found": 1 }));
     assert_eq!(
         rig.codes(),
         [
@@ -66,10 +63,7 @@ async fn a_job_says_again_where_it_stands_for_as_long_as_its_commit_waits() {
         () = sleep(2 * INFERENCE_HEARTBEAT + A_WHILE) => {}
     }
     take.send_replace(true);
-    assert_eq!(
-        running.await.result(),
-        json!({ "found": 1, "persisted": 1 })
-    );
+    assert_eq!(running.await.result(), json!({ "found": 1 }));
     let codes = rig.codes();
     assert_eq!(
         codes,
@@ -97,7 +91,7 @@ async fn a_report_the_gateway_does_not_take_fails_nothing() {
     let ran = rig
         .ran(json!({ "motivation": "highlighting" }), &model)
         .await;
-    assert_eq!(ran.result(), json!({ "found": 1, "persisted": 1 }));
+    assert_eq!(ran.result(), json!({ "found": 1 }));
     assert_eq!(rig.commits().len(), 1);
     assert!(rig.reports().is_empty());
 }

@@ -13,9 +13,8 @@ type Extracted = components['schemas']['ExtractedText'];
 
 /**
  * What a worker made of a PDF, once it has read it: the file it added to the
- * resource, or `not-yet` until then. A job that meets that answer fails its
- * attempt and is tried again, so a spec that delegates one on a PDF it just
- * uploaded asks for this first.
+ * resource, or `not-yet` until then. A job that meets that answer waits for the
+ * text, so a spec that times one on a PDF it just uploaded asks for this first.
  */
 export async function settledText(
   client: XynologClient,
