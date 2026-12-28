@@ -4,7 +4,7 @@
 //! the step `crate::line` is to take.
 
 use crate::checkpoint::Checkpoint;
-use crate::log::Heard;
+use crate::log::{Heard, How, Over};
 use crate::record::yields_of;
 use crate::room::has_room_for_result;
 use crate::transitions as becomes;
@@ -94,9 +94,11 @@ pub fn given_again(stood: &Stood, by: &UserId, worker: &JobWorkerId) -> Step {
     }
 }
 
-/// `worker` of `by`'s claims, and this is the job whose turn it is.
+/// `worker` of `by`'s claims, and this is the job whose turn it is. The worker
+/// has it already where that was written, and the word of it came late.
 pub fn claimed(stood: &Stood, by: &UserId, worker: &JobWorkerId, instrument: &Instruments) -> Step {
     match &stood.job {
+        Job::JobRunning(_) => given_again(stood, by, worker),
         Job::JobPending(job) if may_have(job, by) => {
             assign(stood, job, by, Some(worker.clone()), instrument)
         }
@@ -260,37 +262,54 @@ fn is_of(result: &JobResult, job: &JobRunning) -> bool {
 }
 
 /// Whether the attempt is over as `command` says, by what the job tells of its
-/// attempts. Of the last that is over it names the holder, but for one that was
-/// cancelled as it waited: the log has that. Of one before that it says that
-/// somebody had it, who failed or let go of it, since the job went on.
+/// attempts. Of the last that is over it says whose it was and how it ended,
+/// but for one that was cancelled as it waited: the log has that. Of one before
+/// that it says that somebody had it, who failed or let go of it, since the job
+/// went on.
 fn ended_so(stood: &Stood, by: &UserId, attempt: JobAttempt, command: &JobSettleCommand) -> Step {
-    let is_done = matches!(command, JobSettleCommand::CompletedJobSettleCommand(_));
-    let (last, holder, was_done) = match &stood.job {
-        Job::JobComplete(job) => (job.attempt, &job.holder, true),
-        Job::JobFailed(job) => match (&job.attempt, &job.holder) {
-            (Some(attempt), Some(holder)) => (*attempt, holder, false),
-            _ => return NOT_SO,
-        },
-        Job::JobCancelled(job) => match (&job.attempt, &job.holder, &stood.log) {
-            (Some(attempt), Some(holder), _) => (*attempt, holder, false),
-            (_, _, None) => return Step::ByTheLog,
-            (_, _, Some(log)) => match log.last_that_is_over() {
-                Some((attempt, holder)) => (attempt, holder, false),
-                None => return NOT_SO,
-            },
-        },
-        Job::JobPending(JobPending { last_attempt, .. })
-        | Job::JobRunning(JobRunning { last_attempt, .. }) => match last_attempt {
-            Some(last) => (last.attempt, &last.holder, false),
-            None => return NOT_SO,
-        },
+    let how = match command {
+        JobSettleCommand::CompletedJobSettleCommand(_) => How::Done,
+        JobSettleCommand::FailedJobSettleCommand(_) => How::Failed,
+        JobSettleCommand::ReleasedJobSettleCommand(_) => How::LetGo,
     };
-    let accepted = if attempt == last {
-        holder == by && is_done == was_done
-    } else {
-        attempt < last && !is_done
+    let last = match (&stood.job, &stood.log) {
+        (Job::JobCancelled(job), None) if job.attempt.is_none() => return Step::ByTheLog,
+        (Job::JobCancelled(job), Some(log)) if job.attempt.is_none() => log.last_that_is_over(),
+        (job, _) => last_over(job),
     };
+    let accepted = last.is_some_and(|last| {
+        if attempt == last.attempt {
+            last.holder == by && last.how == how
+        } else {
+            attempt < last.attempt && how != How::Done
+        }
+    });
     Step::Answer { accepted }
+}
+
+/// The last attempt at the job that is over, where the job says so.
+fn last_over(job: &Job) -> Option<Over<'_>> {
+    let (attempt, holder, how) = match job {
+        Job::JobComplete(job) => (job.attempt, &job.holder, How::Done),
+        Job::JobFailed(job) => {
+            let was_let_go = job.error.0 == given_back_once_made().error;
+            let how = if was_let_go { How::LetGo } else { How::Failed };
+            (job.attempt?, job.holder.as_ref()?, how)
+        }
+        Job::JobCancelled(job) => (job.attempt?, job.holder.as_ref()?, How::LetGo),
+        Job::JobPending(JobPending { last_attempt, .. })
+        | Job::JobRunning(JobRunning { last_attempt, .. }) => {
+            let last = last_attempt.as_ref()?;
+            let has_failed = last.error.is_some();
+            let how = if has_failed { How::Failed } else { How::LetGo };
+            (last.attempt, &last.holder, how)
+        }
+    };
+    Some(Over {
+        attempt,
+        holder,
+        how,
+    })
 }
 
 fn fail(

@@ -97,6 +97,9 @@ pub struct Line<Q, A> {
     in_vain: Option<Instant>,
     /// The jobs whose assignment could not be recorded, each with the moment.
     postponed: HashMap<JobId, String>,
+    /// Those of them that are not read since. The queue may have the
+    /// assignment, and have failed to say so.
+    unread: HashSet<JobId>,
     reports: Reports,
 }
 
@@ -135,6 +138,7 @@ impl<Q: JobQueue, A: Archivist> Line<Q, A> {
             waited_for: times.waited_for,
             in_vain: None,
             postponed: HashMap::new(),
+            unread: HashSet::new(),
             reports: Reports::new(times.progress_every),
         }
     }
@@ -250,6 +254,11 @@ impl<Q: JobQueue, A: Archivist> Line<Q, A> {
             ));
         };
 
+        // Whoever has a job is known by what the queue has read.
+        for id in self.unread.clone() {
+            self.queue.read(&id).await.map_err(unstored)?;
+            self.unread.remove(&id);
+        }
         let held = self.queue.turns(|turns| turns.held_by_workers_of(by));
         for held in held.into_iter().filter(|held| held.worker == *worker) {
             let has = |stood: &Stood| decisions::given_again(stood, by, worker);
@@ -282,6 +291,7 @@ impl<Q: JobQueue, A: Archivist> Line<Q, A> {
                     }
                 },
                 Err(refusal) => {
+                    self.unread.insert(id.clone());
                     self.postponed.insert(id, now());
                     return Err(refusal);
                 }

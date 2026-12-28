@@ -64,6 +64,19 @@ struct Held {
     away_after: Option<usize>,
     /// How many of the next writes something else is quicker than.
     overtaken: usize,
+    /// What it makes of the next write, which it stores.
+    word_of_the_next: Word,
+}
+
+/// What a queue says of a write that it stores.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Word {
+    #[default]
+    Stored,
+    /// That it is not there, which it was not when that was looked at.
+    NotThere,
+    /// None: the broker is away by then.
+    Lost,
 }
 
 /// A queue that keeps its jobs as long as it lives.
@@ -131,6 +144,11 @@ impl InMemory {
         locked(&self.0).overtaken = times;
     }
 
+    /// It stores the next write, and says this of it.
+    pub fn says_of_the_next(&self, word: Word) {
+        locked(&self.0).word_of_the_next = word;
+    }
+
     pub fn has(&self, record: JobRecord) {
         locked(&self.0).write(record, Told::Nobody);
     }
@@ -163,12 +181,15 @@ impl JobQueue for InMemory {
     }
 
     async fn read(&self, id: &JobId) -> Result<Option<Read<u64>>, QueueError> {
-        let held = locked(&self.0);
+        let mut held = locked(&self.0);
         held.there()?;
-        Ok(held.records.get(id).map(|(at, record)| Read {
-            record: record.clone(),
-            at: *at,
-        }))
+        let Some((at, record)) = held.records.get(id).cloned() else {
+            return Ok(None);
+        };
+        for id in held.turns.take(&record.job) {
+            held.say(&id);
+        }
+        Ok(Some(Read { record, at }))
     }
 
     async fn write(&self, at: &u64, record: JobRecord, told: Told) -> Result<bool, QueueError> {
@@ -190,8 +211,17 @@ impl JobQueue for InMemory {
         if held.records[&id].0 != *at {
             return Ok(false);
         }
-        held.write(record, told);
-        Ok(true)
+        let word = std::mem::take(&mut held.word_of_the_next);
+        if word != Word::Stored {
+            held.records.insert(id, (at + 1, record));
+        } else {
+            held.write(record, told);
+        }
+        match word {
+            Word::Stored => Ok(true),
+            Word::NotThere => Ok(false),
+            Word::Lost => Err(QueueError("the broker is away".to_owned())),
+        }
     }
 
     fn say_again(&self, id: &JobId) {

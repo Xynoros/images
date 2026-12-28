@@ -8,7 +8,7 @@ mod support;
 use serde_json::{Value, json};
 use std::time::Duration;
 use support::{
-    ALICE, BOB, CAROL, Manner, PROGRESS_EVERY, Said, WAITED_FOR, World, failure, status,
+    ALICE, BOB, CAROL, Manner, PROGRESS_EVERY, Said, WAITED_FOR, Word, World, failure, status,
 };
 use tokio::time::{Instant, sleep};
 use xynolog::service_texts::dispatcher_messages_refusals_no_answer_in_time;
@@ -98,6 +98,29 @@ async fn a_job_whose_assignment_was_not_recorded_lets_those_that_waited_already_
     let claimed = w.claims(BOB).await.expect("the first waits still");
     assert_eq!(claimed["job"]["metadata"]["id"], first);
     assert_eq!(status_of(&w, &later), "pending", "it was asked for since");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_worker_is_given_the_job_that_was_written_as_its_own_though_that_was_heard_of_late() {
+    for word in [Word::NotThere, Word::Lost] {
+        let w = World::new();
+        w.registered(BOB).await;
+        let first = w.created_at("res-1", "2026-10-01T00:00:00.000Z").await;
+        let second = w.created_at("res-2", "2026-10-01T00:00:00.001Z").await;
+        w.queue.says_of_the_next(word);
+        let mut claimed = w.claims(BOB).await;
+        if word == Word::Lost {
+            assert_eq!(
+                claimed,
+                failure("the broker is away", Some("peer-unavailable"))
+            );
+            claimed = w.claims(BOB).await;
+        }
+        let claimed = claimed.expect("a job waits");
+        assert_eq!(claimed["job"]["metadata"]["id"], first, "{word:?}");
+        assert_eq!(w.records.log_of(&first), ["job:assigned"], "{word:?}");
+        assert_eq!(status_of(&w, &second), "pending", "{word:?}");
+    }
 }
 
 #[tokio::test(start_paused = true)]

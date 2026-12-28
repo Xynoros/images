@@ -21,6 +21,23 @@ pub struct Heard {
     pub made: Option<JobMade>,
 }
 
+/// How an attempt ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum How {
+    Done,
+    Failed,
+    /// Its holder let go of the job.
+    LetGo,
+}
+
+/// An attempt that is over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Over<'a> {
+    pub attempt: JobAttempt,
+    pub holder: &'a UserId,
+    pub how: How,
+}
+
 /// An event of a job, whose making the Archivist adds, which is not the
 /// dispatcher's to compare.
 fn as_decided(mut event: JobAppendEvent) -> JobAppendEvent {
@@ -75,8 +92,8 @@ impl Heard {
             .unwrap_or(0)
     }
 
-    /// The last attempt that is over, and whose it was.
-    pub fn last_that_is_over(&self) -> Option<(JobAttempt, &UserId)> {
+    /// The last attempt that is over.
+    pub fn last_that_is_over(&self) -> Option<Over<'_>> {
         self.events.iter().rev().find_map(attempt_ended)
     }
 
@@ -136,7 +153,9 @@ impl Heard {
         }
         // How the attempt ended that the queue has forgotten, or never had: one
         // the job names already is known.
-        let (attempt, holder) = attempt_ended(last)?;
+        let Over {
+            attempt, holder, ..
+        } = attempt_ended(last)?;
         let known = job.last_attempt.as_ref().map_or(0, |last| last.attempt.0);
         if attempt.0 <= known {
             return None;
@@ -150,15 +169,24 @@ impl Heard {
     }
 }
 
-/// The attempt an event ends, and whose it was.
-fn attempt_ended(event: &JobAppendEvent) -> Option<(JobAttempt, &UserId)> {
-    match event {
-        JobAppendEvent::AssignedJobAppend(_) | JobAppendEvent::CancelAcceptedJobAppend(_) => None,
-        JobAppendEvent::ReleasedJobAppend(e) => Some((e.payload.attempt, &e.payload.holder)),
-        JobAppendEvent::CompletedJobAppend(e) => Some((e.payload.attempt, &e.payload.holder)),
-        JobAppendEvent::FailedJobAppend(e) => Some((e.payload.attempt, &e.payload.holder)),
-        JobAppendEvent::CancelledJobAppend(e) => e.payload.attempt.zip(e.payload.holder.as_ref()),
-    }
+/// The attempt an event ends.
+fn attempt_ended(event: &JobAppendEvent) -> Option<Over<'_>> {
+    let (attempt, holder, how) = match event {
+        JobAppendEvent::AssignedJobAppend(_) | JobAppendEvent::CancelAcceptedJobAppend(_) => {
+            return None;
+        }
+        JobAppendEvent::ReleasedJobAppend(e) => (e.payload.attempt, &e.payload.holder, How::LetGo),
+        JobAppendEvent::CompletedJobAppend(e) => (e.payload.attempt, &e.payload.holder, How::Done),
+        JobAppendEvent::FailedJobAppend(e) => (e.payload.attempt, &e.payload.holder, How::Failed),
+        JobAppendEvent::CancelledJobAppend(e) => {
+            (e.payload.attempt?, e.payload.holder.as_ref()?, How::LetGo)
+        }
+    };
+    Some(Over {
+        attempt,
+        holder,
+        how,
+    })
 }
 
 /// What `event` makes of the job somebody has, where it ends their attempt.
