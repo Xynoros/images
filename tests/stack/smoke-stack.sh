@@ -46,7 +46,8 @@
 # that no worker claimed, or that none finished, fails the run though every
 # test passed. On exit, when everything passed, it stops, cleans and forgets
 # that knowledge base, leaving UP's running; when anything failed it leaves it
-# running, its logs, jobs and traces there to read, and records it for DOWN.
+# running, its logs, jobs and traces there to read. However the run ends, DOWN
+# finds it: it is on record from before it is made.
 # The suite's assertions are made against a knowledge base no earlier run
 # touched: some of them hold only on a fresh one. The suite's SDK is that of
 # the artifact bundle `make build` builds the images with: the one
@@ -63,13 +64,13 @@
 # run. The specs marked model are among them: the model has to be one that
 # passes those.
 #
-# DOWN stops each knowledge base a failed E2E or WORKERS left, then UP's, and
+# DOWN stops each knowledge base an E2E or WORKERS left, then UP's, and
 # asserts that every port their starts claimed is released. Then it removes
 # them, their stores and the launcher's home, but never a directory SMOKE_KB
 # names. While a port is held it removes nothing, so that it can be run again.
 #
 # THE STATE between them is under the user's cache directory: the launcher's
-# home, the ports claimed, the knowledge bases left, and UP's knowledge base,
+# home, the ports claimed, the knowledge bases made, and UP's knowledge base,
 # unless SMOKE_KB names another place for that.
 #
 # Requires: a responding container runtime (CONTAINER_RUNTIME selects one), git, curl, lsof, nc; for
@@ -159,8 +160,8 @@ KB="${SMOKE_KB:-$STATE/kb}"
 LAUNCHER_HOME="$STATE/launcher"
 # A line for each port a start claimed. Until it is there, nothing has been started.
 CLAIMED="$STATE/claimed"
-# A line for each knowledge base a failed e2e or workers left.
-LEFT="$STATE/left"
+# A line for each knowledge base an e2e or workers makes. One that is gone was stopped first.
+MADE="$STATE/made"
 
 # A command that names no knowledge base is for the one it runs in, unless this names another.
 unset XYNOLOG_ROOT
@@ -273,14 +274,14 @@ start_kb() {
 # last knowledge base recorded, so stopping E2E's leaves UP's running.
 stop_kb() { xynolog stop --root "$1" --runtime "$RUNTIME" >/dev/null 2>&1; }
 
-# take_down: each knowledge base a failed run left, then UP's, stopped; then
+# take_down: each knowledge base a run left, then UP's, stopped; then
 # everything the runs made, gone. UP's stops last, since the shared containers
 # stop with the last knowledge base recorded. A port still held may be a
 # container's that did not stop, so then what the launcher has recorded stays.
 take_down() {
   local kb left=() store still
-  if [ -f "$LEFT" ]; then
-    while IFS= read -r kb; do left+=("$kb"); done < "$LEFT"
+  if [ -f "$MADE" ]; then
+    while IFS= read -r kb; do [ ! -e "$kb" ] || left+=("$kb"); done < "$MADE"
   fi
   if [ -f "$CLAIMED" ]; then
     for kb in ${left[@]+"${left[@]}"} "$KB"; do stop_kb "$kb"; done
@@ -296,7 +297,7 @@ take_down() {
     for kb in ${left[@]+"${left[@]}"} "$KB"; do xynolog clean --root "$kb" >/dev/null 2>&1; done
   fi
   for kb in ${left[@]+"${left[@]}"}; do
-    if rm -rf "$(dirname "$kb")"; then echo "  removed $kb, which a failed run left"; else bad "$kb could not be removed"; fi
+    if rm -rf "$(dirname "$kb")"; then echo "  removed $kb, which a run left"; else bad "$kb could not be removed"; fi
   done
   if rm -rf "$STATE"; then ok "nothing of it is left at $STATE"; else bad "$STATE could not be removed"; fi
 }
@@ -408,19 +409,19 @@ fi
 RUN=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
 RUN_DIRECTORY=$(mktemp -d) || exit 1
 E2E_KB="$RUN_DIRECTORY/kb"
+printf '%s\n' "$E2E_KB" >> "$MADE" || exit 1
 # finish: a run that passed leaves nothing behind. One that failed leaves its
-# knowledge base running, its logs, jobs and traces there to read, and records
-# it for DOWN to stop and remove. The launcher takes a knowledge base it
-# forgets off its workers' lists.
+# knowledge base running, its logs, jobs and traces there to read, for DOWN to
+# stop and remove. So does one whose knowledge base did not stop: a terminal
+# that is closed ends this run, and then the launcher it stops with. The
+# launcher takes a knowledge base it forgets off its workers' lists.
 finish() {
   cd / || return
-  if [ "$FAIL" -eq 0 ]; then
-    stop_kb "$E2E_KB"
+  if [ "$FAIL" -eq 0 ] && stop_kb "$E2E_KB"; then
     xynolog clean --root "$E2E_KB" >/dev/null 2>&1
     xynolog forget "$E2E_KB" >/dev/null 2>&1
     rm -rf "$RUN_DIRECTORY"
   else
-    printf '%s\n' "$E2E_KB" >> "$LEFT"
     echo "Left the knowledge base at $E2E_KB running. Read what failed with its launcher, $LAUNCHER_HOME/bin/xynolog; tests/stack/smoke-stack.sh down stops and removes it."
     [ "$COMMAND" = e2e ] || echo "The second worker may still be there for the next knowledge base too: take the stack down before another e2e or workers."
   fi

@@ -24,6 +24,7 @@ PROTECTED_RESOURCE = {
 LAUNCHER = """import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 root = Path(os.environ["SMOKE_TEST_ROOT"])
@@ -77,6 +78,8 @@ elif command == "start" and "--worker" not in arguments:
     })
     # As the launcher runs a container: by the runtime's name, which its PATH finds.
     subprocess.run([arguments[arguments.index("--runtime") + 1], "for-the-launcher"], check=True)
+    if told["killed_at"] == command:
+        os.kill(os.getppid(), signal.SIGKILL)
     statuses = os.environ["SMOKE_TEST_START_STATUS"].split(",")
     sys.exit(int(statuses[min(count, len(statuses) - 1)]))
 elif command in ("stop", "clean", "forget", "worker", "useradd", "status", "start"):
@@ -212,10 +215,13 @@ class SmokeStackTest(unittest.TestCase):
         plan: str = "# require free ports: ",
         refused: str = "",
         gave_back: str = ", and gave back 1 job",
+        killed_at: str = "",
         launcher: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        # How the launcher begins a line of ports, which command it refuses, and what it says of a worker that leaves.
-        (self.root / "told.json").write_text(json.dumps({"plan": plan, "refused": refused, "gave_back": gave_back}))
+        # How the launcher begins a line of ports, which command it refuses, what it says of a worker that leaves, and
+        # at which command the smoke itself is killed.
+        told = {"plan": plan, "refused": refused, "gave_back": gave_back, "killed_at": killed_at}
+        (self.root / "told.json").write_text(json.dumps(told))
         return subprocess.run(
             ["bash", str(self.root / "tests/stack/smoke-stack.sh"), *args],
             check=False,
@@ -547,6 +553,21 @@ class SmokeStackTest(unittest.TestCase):
         # The shared containers stop with the last knowledge base, so UP's is last.
         assert self.stopped() == [kept, os.path.realpath(self.kb)]
         self.assert_nothing_is_left()
+
+    def test_down_finds_the_knowledge_base_of_an_e2e_however_it_ended(self) -> None:
+        # Killed while its knowledge base started; and passed, but its knowledge base did not stop.
+        for ended in ({"killed_at": "start"}, {"refused": "stop --root"}):
+            with self.subTest(ended=ended):
+                assert self.smoke("up", "0.7.1").returncode == 0
+                self.smoke("e2e", **ended)
+                kept = os.path.realpath(self.inits()[-1]["cwd"])
+                assert Path(kept).exists()
+                result = self.smoke("down")
+                assert result.returncode == 0, result.stdout + result.stderr
+                assert self.stopped()[-2:] == [kept, os.path.realpath(self.kb)]
+                assert not Path(kept).exists()
+                self.assert_nothing_is_left()
+                shutil.rmtree(self.kb)
 
     def test_workers_does_each_step_at_a_knowledge_base_of_its_own(self) -> None:
         assert self.smoke("up", "0.7.1").returncode == 0
