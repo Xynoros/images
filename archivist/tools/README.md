@@ -37,14 +37,15 @@ archivist/tools/convert-instruments.sh /path/to/kb --confirm
 1. Commit what the knowledge base holds, and stop it. An Archivist that runs appends to the same
    files. The program writes nothing when it finds the log changed before the first file takes its
    place. An event recorded after that is lost, and it cannot tell that an idle Archivist is there.
-2. Give its folder the name it has now, and commit that alone: `git mv .xynolog .xyno`. The program
-   looks for the log there.
+2. Give its folder and its resources' logs the names they have now, and commit that alone:
+   `git mv .xynolog .xyno`, then `git mv .xyno/events .xyno/resources`. The program looks for the log
+   there.
 3. Run it without `--confirm`. It says how many events change, and in which files, and writes nothing.
    Look at each event it says its sender made: the log named software as the maker of that one. Where
    the person did not make it, or did not use the model it gives, do not go on.
 4. Run it with `--confirm`. Each file is written whole beside the old one and then takes its place.
    A run that is cut short is finished by the next.
-5. Delete `.xyno/events/__system__/`, where the knowledge base has it: the Archivist does not start
+5. Delete `.xyno/resources/__system__/`, where the knowledge base has it: the Archivist does not start
    while it is there. Its lines go nowhere else. The next start adds the default entity types again.
    Any other entity type and every tag schema is there once somebody adds it again, and a name once
    whoever has it next writes.

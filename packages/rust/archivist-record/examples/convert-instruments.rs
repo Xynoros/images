@@ -585,10 +585,12 @@ mod tests {
                 .join(archivist_layout_event_file_name(1))
         }
 
-        /// Where the shards of the resources' streams are.
-        fn events(&self) -> PathBuf {
-            let shards = archivist_layout_streams_resource_path("", "");
-            self.root.join(shards).components().collect()
+        fn folder(&self) -> PathBuf {
+            self.root.join(&LAYOUT.folder)
+        }
+
+        fn resources(&self) -> PathBuf {
+            self.folder().join(resources())
         }
 
         fn holds(&self, resource: &str) -> String {
@@ -736,16 +738,26 @@ mod tests {
         );
     }
 
+    /// Where the shards of the resources' streams are in a knowledge base's folder.
+    fn resources() -> PathBuf {
+        let shards = PathBuf::from(archivist_layout_streams_resource_path("", ""));
+        let within = shards.strip_prefix(&LAYOUT.folder);
+        within
+            .expect("they are in the folder")
+            .components()
+            .collect()
+    }
+
     /// Protocol's own log, which a person wrote. Without its generators it is the old shape of it.
     #[test]
     fn protocols_log_is_converted_to_what_protocol_holds() {
         const GENERATOR: &str =
             r#""generator":{"@type":"Person","@id":"did:web:example.org:test-kb:users:ada"},"#;
         let protocol = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../protocol");
-        let fixture = "conformance/ocaml/archivist/fixtures/typescript-tree/folder/events";
-        let held = files_under(&protocol.join(fixture));
+        let fixture = "conformance/ocaml/archivist/fixtures/typescript-tree/folder";
+        let held = files_under(&protocol.join(fixture).join(resources()));
         let kb = Kb::of(&[]);
-        let events = kb.events();
+        let events = kb.resources();
         let mut taken_out = 0;
         for (path, bytes) in &held {
             let text = str::from_utf8(bytes).expect("a log is text");
@@ -1287,7 +1299,7 @@ mod tests {
     #[test]
     fn a_root_that_is_no_knowledge_bases_is_refused() {
         let kb = Kb::of(&[(RESOURCE, &convertible())]);
-        for wrong in [kb.root.join(&LAYOUT.folder), kb.root.join("mistyped")] {
+        for wrong in [kb.folder(), kb.root.join("mistyped")] {
             for confirmed in [false, true] {
                 let refused = convert(&wrong, confirmed).expect_err("it has no log");
                 let named = wrong.display().to_string();
@@ -1339,7 +1351,7 @@ mod tests {
         kept.push(r#"{"type":"mark:add"#.to_owned());
         let kept = kept.join("\n");
         let kb = Kb::of(&[(RESOURCE, &format!("{}\n{kept}", convertible()))]);
-        let no_shard = kb.events().join("no-shard");
+        let no_shard = kb.resources().join("no-shard");
         put(
             &no_shard.join(archivist_layout_event_file_name(1)),
             b"its own",
