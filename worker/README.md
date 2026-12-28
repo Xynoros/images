@@ -280,9 +280,12 @@ needs no schedule: none of the files that the image has was changed after Februa
 To move one that is pinned:
 
 1. State the new build or commit in its file, and the SHA-256 of each file there. A digest is
-   taken of what was downloaded: `sha256sum <file>`.
+   taken of what was downloaded: `sha256sum <file>`. For PDFium, state its API too, the newest
+   `pdfium_<n>` that pdfium-render has with no `n` above the build: as `api` in `pdfium.json`, and
+   as the feature in [`Cargo.toml`](../packages/rust/pdfium/Cargo.toml).
 2. Read what changed. The licence may have, and a language's data may come from somebody else than
-   before, under terms of their own. [NOTICE](NOTICE) says what the image carries now.
+   before, under terms of their own. [NOTICE](NOTICE) says what the image carries now. Compare what
+   it lists under PDFium with the archive's `licenses` directory: no check does.
 3. Run `make test-rust`. It fetches the new files and fails where one is not what its digest says,
    where a language has no data, where PDFium's API is not the one stated, and where one of the
    PDFs it reads gives another text than before. `scripts/check-notice-components.mjs` fails where
