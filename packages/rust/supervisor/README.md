@@ -5,12 +5,9 @@ the service's command as its arguments. It starts the service, starts it again
 when it dies, kills it when it hangs, gives up on it when it refuses to boot,
 and passes a stop on to it.
 
-**Not published, and linked by no crate.** Every image built from Rust
-carries it at `/usr/local/bin/supervise`, which
-[`shared/boot.sh`](../../../shared/boot.sh) execs when the launcher sets
-`XYNOLOG_SUPERVISE`. Every other image carries
-[`shared/supervise.sh`](../../../shared/supervise.sh) at that path, the script
-this program takes the place of, until its port
+**Not published, and linked by no crate.** Every image carries it at
+`/usr/local/bin/supervise`, which [`shared/boot.sh`](../../../shared/boot.sh)
+execs when the launcher sets `XYNOLOG_SUPERVISE`
 ([`scripts/audit-supervision.sh`](../../../scripts/audit-supervision.sh)).
 
 ## What it reads, and what it writes
@@ -58,13 +55,8 @@ How long a life lived is read from a monotonic clock.
 `src/policy.rs` holds the policy's unit tests: every rule of what follows a
 death, with no clock and no process. `tests/process/` runs the program as an
 image runs it, over `sh -c` services that die on cue, with an endpoint that
-answers the probe or stops answering. Each test of a rule the script keeps
-runs on the script and on the binary at once, and fails if either fails. Where
-the binary does what the script does not (a probe it cannot ask refused, a
-stop that waits for the service, a hang that is an event in the log, a log
-that keeps whole lines, a life that ignores no signal), the test runs on the
-binary alone.
+answers the probe or stops answering.
 
 The process tests run where [`scripts/test-rust.sh`](../../../scripts/test-rust.sh)
-runs them, in its Alpine container, as root: there `sh` and `wget` are
-busybox's, as they are in the images.
+runs them, in its Alpine container, as root: there `sh` is busybox's, as it
+is in the images.

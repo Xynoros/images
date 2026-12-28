@@ -44,10 +44,9 @@
 # PDFIUM_DYNAMIC_LIB_PATH), into a target of their own beside the first. That
 # program is put where the image has it, /usr/local/bin/xynolog-pdfium, before
 # the tests that run it from there. The supervisor is tested there too: its
-# tests run it beside shared/supervise.sh, whose `sh` and `wget` are
-# busybox's there, as they are in the images, and as root, which
-# `/xynolog-state` needs. The first container lints the crates of the
-# second, and tests every other crate.
+# tests run its services in `sh`, which is busybox's there, as it is in the
+# images, and as root, which `/xynolog-state` needs. The first container lints
+# the crates of the second, and tests every other crate.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
