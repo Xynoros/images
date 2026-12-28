@@ -1,15 +1,6 @@
-# The worker image: the Worker's binary and the program it reads a PDF with,
-# both built here from the repository; PDFium, the library that program links;
-# the `tesseract` program it reads a scanned page with; the typst compiler it
-# makes a PDF with; and nothing of their source: no .rs, no Cargo files, no
-# target/, no toolchain, no protocol/specs/ (the spec is compiled into the
-# binary), and no Node. Nothing is built, installed or fetched when the
-# container starts: the entrypoint execs the binary.
-#
-# Built from the repository root. Each image it is built from is an argument
-# named for its entry in ci-images.json, and scripts/image_arguments.py prints
-# them all. There is no default: without one a FROM names no image and the
-# build stops, rather than building on an image nothing pinned.
+# The Worker's image, built from the repository root. worker/README.md says what
+# it carries. scripts/image_arguments.py prints the images it is built from,
+# each an argument with no default.
 ARG RUST_BUILDER_IMAGE
 ARG RUNTIME_WORKER_IMAGE
 ARG TYPST_IMAGE
@@ -150,28 +141,24 @@ RUN cargo auditable build --release --locked -p xynolog-archivist -p xynolog-dis
     cp target/release/xynolog-archivist target/release/xynolog-dispatcher target/release/xynolog-gateway target/release/xynolog-librarian target/release/xynolog-smelter target/release/xynolog-weaver target/release/xynolog-worker / && \
     rm -rf target
 
-# PDFium, as packages/rust/pdfium/pdfium.json pins it for the architecture the
-# image is built for: fetched, held to its sha256 and unpacked whole at
-# /opt/pdfium by packages/rust/pdfium/fetch.sh, which the Rust workspace's tests
-# fetch it with too. The program below links it, and the image ships it.
+# PDFium whole, as packages/rust/pdfium/pdfium.json pins it. The program below
+# links it, and the image ships it.
 FROM chef AS pdfium
 COPY packages/rust/pdfium/pdfium.json packages/rust/pdfium/fetch.sh /pdfium/
 RUN sh /pdfium/fetch.sh /tmp /opt/pdfium
 
-# The language data `tesseract` reads a scanned page with, as
-# packages/rust/tesseract/languages.json pins it: each file fetched and held to
-# its sha256 by packages/rust/tesseract/fetch.sh, and the LICENSE of them all.
+# The language data `tesseract` reads with, and its LICENSE, as
+# packages/rust/tesseract/languages.json pins them.
 FROM chef AS tessdata-fast
 COPY packages/rust/tesseract/languages.json packages/rust/tesseract/fetch.sh /tesseract/
 RUN sh /tesseract/fetch.sh /tmp /opt/tessdata
 
 # The program the Worker runs to open a PDF (packages/rust/pdfium). It loads
 # PDFium, a shared library, so it is linked against musl dynamically, where
-# every other binary here is static, and is built apart from them. Its
-# dependencies compile first, from the recipe, and it after, from the source,
-# both with crt-static off, so what the first compiled is what the second
-# links; pdfium-render's PDFIUM_DYNAMIC_LIB_PATH is where the link finds
-# PDFium. No --locked on the cook, for the reason the builder gives.
+# every other binary here is static, and is built apart from them. Both steps
+# have crt-static off, so what the first compiled is what the second links.
+# PDFIUM_DYNAMIC_LIB_PATH is where pdfium-render's link finds PDFium. No
+# --locked on the cook, for the reason the builder gives.
 FROM chef AS pdf-program
 ARG SDK_ARTIFACT_BUNDLE
 COPY .local/sdk-artifacts/${SDK_ARTIFACT_BUNDLE}/cargo-local /sdk/cargo-local
@@ -198,47 +185,29 @@ FROM ${RUNTIME_WORKER_IMAGE}
 RUN addgroup --system --gid 1001 xynolog && \
     adduser --system --uid 1001 --ingroup xynolog --home /home/xynolog xynolog
 
-# The service and its supervisor hide what they are started with from every other
-# process of the image's user, once they run. That user may run their files and
-# not read them, so Linux does it from their first moment on.
+# The image's user may run the service and its supervisor and not read them, so
+# Linux hides what they are started with from that user's other processes from
+# their first moment on.
 COPY --from=builder --chmod=0711 /xynolog-worker /usr/local/bin/xynolog-worker
 
-# PDFium whole: its library, where musl's loader finds it, and beside it the
-# VERSION that the program which loads it says, and the license texts of PDFium
-# and of what is built into it.
+# PDFium, its VERSION and its license texts, and its library where musl's
+# loader finds it.
 COPY --from=pdfium /opt/pdfium /opt/pdfium
 RUN ln -s /opt/pdfium/lib/libpdfium.so /usr/lib/libpdfium.so
 COPY --from=pdf-program /xynolog-pdfium /usr/local/bin/xynolog-pdfium
 
-# The language data goes where Alpine puts the English data, which is the one
-# directory `tesseract` looks in: how it prints what it read is told by a file
-# there too. Its LICENSE is beside it.
+# Where Alpine puts the English data: the one directory `tesseract` looks in,
+# also for the file that tells it how to print what it read.
 COPY --from=tessdata-fast /opt/tessdata /usr/share/tessdata
 
-# Typst renderer for PDF generation. Pinned to the
-# version whose PDF text-layer geometry was measured — the recorded citation
-# geometry is a property of this version's layout. Alpine/musl build, same
-# libc as this base. The binary embeds its default Latin fonts (Libertinus,
-# SIL OFL), which covers en/es/de/fr with no separate font files; non-Latin
-# scripts have no font in this image. Every
-# invocation must pin --creation-timestamp — unpinned compiles change bytes on
-# identical input, which churns content checksums and re-embeds forever
-# (smelter axioms S11/S12).
-# Attribution lives in NOTICE (Apache-2.0 + the embedded font licenses, which
-# no scanner can see inside a bare binary) — bump the version there in the
-# same diff as ci-images.json's.
+# Typst's version is pinned for its layout, and NOTICE names it too
+# (worker/README.md, What the image carries).
 COPY --from=typst /bin/typst /usr/local/bin/typst
 
 COPY LICENSE worker/NOTICE /home/xynolog/
 
-# The model catalogue: what models.dev says each model of Google, OpenAI and
-# Together can take, which those providers' own APIs do not say. A model of one
-# of them is asked with these facts, and the service's document names this
-# path (modelCatalogue). It is the repository's one generated copy, made by
-# packages/rust/inference/catalogue/generate-model-catalogue.mjs from the npm
-# package that directory's package.json pins, and held to that pin by CI's
-# drift job. Nothing is fetched to build it here. Its licence notice goes with
-# it.
+# The model catalogue (packages/rust/inference/README.md), at the path that the
+# service's document names (modelCatalogue), and its licence notice.
 COPY packages/rust/inference/catalogue/model-catalogue.json /usr/share/xynolog/model-catalogue.json
 COPY packages/rust/inference/catalogue/model-catalogue.LICENSE /usr/share/xynolog/model-catalogue.LICENSE
 COPY --from=supervisor --chmod=0711 /xynolog-supervisor /usr/local/bin/supervise

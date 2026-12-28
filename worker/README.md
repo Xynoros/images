@@ -256,6 +256,12 @@ what the model catalogue says of it.
 PDFs with real page geometry rather than recovered coordinates. The worker runs it as a
 program, and links no library of Typst's.
 
+- Its version is pinned in [`ci-images.json`](../ci-images.json), since where a citation is
+  recorded to be on a page follows from that version's layout. [NOTICE](NOTICE) names the version
+  too, and no check compares the two: change both at once.
+- Its fonts are the ones that the program has in it, which [NOTICE](NOTICE) lists. The image has
+  no other, so a script that they lack, such as Chinese, has no font.
+
 **What reads a PDF ships in the image**: `xynolog-pdfium`, built from this repository, at
 `/usr/local/bin/xynolog-pdfium`; the PDFium it links, pinned, at `/opt/pdfium`; and Alpine's
 `tesseract`, which is found on the `PATH`, with Alpine's English data and
