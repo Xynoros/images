@@ -81,18 +81,24 @@ components:
     /opt/pdfium/licenses:
       abseil-cpp - Apache-2.0
       Anti-Grain Geometry 2.3 - its own permissive license
+      Brotli - MIT
+      dragonbox - Apache-2.0 WITH LLVM-exception OR BSL-1.0
       fast_float - MIT
       FreeType - the FreeType License
+      HarfBuzz - MIT-Modern-Variant
+      Highway - Apache-2.0
       ICU - Unicode-3.0
       Little CMS - MIT
       libjpeg-turbo - IJG AND BSD-3-Clause
-      libpng - the PNG Reference Library License version 2
+      libyuv - BSD-3-Clause
       musl - MIT
       OpenJPEG - BSD-2-Clause
       simdutf - Apache-2.0 OR MIT
       zlib - Zlib
     And the C++ runtime it is built with, GCC's libstdc++, GPL-3.0-or-later
-    WITH GCC-exception-3.1, which /opt/pdfium/licenses does not list.
+    WITH GCC-exception-3.1, which /opt/pdfium/licenses does not list. That
+    directory also has the notices of Rust's standard library, which PDFium's
+    build asks for and of which libpdfium.so has no code.
 
   Rust crates compiled into the worker's binaries and the supervisor (from crates.io):
     adler2 - 0BSD OR MIT OR Apache-2.0

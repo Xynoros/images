@@ -10,10 +10,10 @@ description = "The program that alone links PDFium, through pdfium-render's raw 
 # (`static`: DT_NEEDED, through pdfium-render's PDFIUM_DYNAMIC_LIB_PATH at
 # build time). `thread_safe` is needed though the program has one thread:
 # pdfium-render 0.9.7 starts PDFium only where that is on, and every call
-# crashes without it. `pdfium_7881` is the API of the PDFium that pdfium.json
+# crashes without it. `pdfium_8179` is the API of the PDFium that pdfium.json
 # pins, by check-pdfium-api.sh's rule. No feature of this crate's own: the
 # workspace's --all-features would turn two of pdfium-render's APIs on at once.
-pdfium-render = { workspace = true, features = ["thread_safe", "static", "pdfium_7881"] }
+pdfium-render = { workspace = true, features = ["thread_safe", "static", "pdfium_8179"] }
 # The document is mapped into memory from the file it is handed over in.
 libc.workspace = true
 xynolog-pdf-text.workspace = true

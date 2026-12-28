@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Write a scan whose pixels are words: `english` or `german`.
 
-The English one is the LEGIBLE_SCAN_PDF_FIXTURE_BASE64 constant in e2e/fixtures/documents.ts.
+The English one is e2e/documents/legible-scan.pdf.
 
 Emits a single-page PDF whose only content is a grayscale RASTER of real text
 drawn from a real typeface — no text operators at all, so `getTextContent()` is
 empty and the sole way to read it is OCR. That is what makes it a scan, and why
-`23-pdf-anchored-text.spec.ts` can assert on a text a worker genuinely
+`e2e/specs/test_23_pdf_anchored_text.py` can assert on a text a worker genuinely
 read instead of one a test injected.
 
-It is deliberately NOT the fixture `22-pdf-scanned-decline.spec.ts` uses: that
+It is deliberately NOT the document `test_22_pdf_scanned_decline.py` uses: that
 one is unreadable bars, so extraction declines. Two scans, two checksums, two
 opposite jobs.
 
@@ -25,9 +25,9 @@ From the repository root, run it in a container with Pillow and DejaVu:
     container run --rm -v "$PWD":/out -w /out "python:$(sed -n 's/^requires-python = ">=//p' pyproject.toml | tr -d '"')-slim" sh -c \
       'pip install --quiet pillow && apt-get update -qq && \
        apt-get install -y -qq fonts-dejavu-core && \
-       python worker/tools/fixtures/scripts/make-legible-scan.py english /out/legible-scan.pdf'
+       python worker/tools/fixtures/scripts/make-legible-scan.py english /out/e2e/documents/legible-scan.pdf'
 
-Then base64 the English one into documents.ts. Measured against the live reader: 95.8%
+The English one, measured against the live reader: 95.8%
 mean OCR confidence, 0 low-confidence words, text "RECOVERED FROM\nTHE PIXELS".
 """
 

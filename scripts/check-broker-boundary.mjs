@@ -14,8 +14,7 @@
  *     `nats` feature, which a crate must ask for; CI's crate-tree check holds
  *     the crates that must not);
  *   - that plane (`signal::nats`, `NatsPlane`) is named only where the plane
- *     is chosen, the composition in app.rs;
- *   - no TypeScript imports the `nats` npm client (or `@nats-io/*`).
+ *     is chosen, the composition in app.rs.
  *
  * Production code only: a test may name the broker, and the conformance
  * suite's harness starts one. Each allowed file must still use what it is
@@ -30,9 +29,6 @@ import { withoutComments } from '../.github/scripts/checks/source-text.mjs';
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
 const rustSource = (file) => /^(?:[^/]+\/)+src\/.*\.rs$/.test(file);
-const javascriptSource = (file) =>
-  /\.(ts|tsx|mts|cts|js|mjs|cjs)$/.test(file) &&
-  !/(^|\/)__tests__\/|\.(test|spec)\.[^/]+$/.test(file);
 
 const RULES = [
   {
@@ -47,12 +43,6 @@ const RULES = [
     scope: rustSource,
     allowed: ['gateway/src/app.rs', 'gateway/src/signal/nats.rs'],
   },
-  {
-    what: 'the nats npm client',
-    uses: /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s+)['"](?:nats|@nats-io\/[^'"]+)['"]/m,
-    scope: javascriptSource,
-    allowed: [],
-  },
 ];
 
 const tracked = repositoryFiles(ROOT);
@@ -66,7 +56,7 @@ const problems = [];
 for (const rule of RULES) {
   for (const file of tracked) {
     if (!rule.scope(file) || rule.allowed.includes(file)) continue;
-    if (rule.uses.test(source(file))) problems.push(`${file} uses ${rule.what}, which ${rule.allowed.length > 0 ? `only ${rule.allowed.join(' and ')} may` : 'nothing may'}`);
+    if (rule.uses.test(source(file))) problems.push(`${file} uses ${rule.what}, which only ${rule.allowed.join(' and ')} may`);
   }
   for (const file of rule.allowed) {
     if (!tracked.includes(file)) problems.push(`${file} is allowed ${rule.what}, and is gone`);
@@ -80,4 +70,4 @@ if (problems.length > 0) {
   console.error('  Reach the broker through SignalPlane/SharedTable (the gateway) or JobQueue (the dispatcher).');
   process.exit(1);
 }
-console.log('✓ lint:broker-boundary — async_nats only in the gateway\'s NATS plane, the dispatcher\'s JetStream queue and xynolog-core\'s broker helpers, that plane chosen only in app.rs, and no nats npm client');
+console.log('✓ lint:broker-boundary — async_nats only in the gateway\'s NATS plane, the dispatcher\'s JetStream queue and xynolog-core\'s broker helpers, and that plane chosen only in app.rs');

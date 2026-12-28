@@ -1,5 +1,1 @@
-# The SDK's packages, as scripts/stage-sdk.py lays them
-/.sdk/
-# Playwright's reports
-/playwright-report/
 /test-results/
