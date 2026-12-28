@@ -19,7 +19,7 @@ use xynolog::types::{
     AssessingJobParams, CommentingJobParams, HighlightingJobParams, TagCategory, TagSchema,
 };
 
-use crate::languages::{ENGLISH, language_name};
+use crate::languages::{is_english, language_name};
 use crate::numbers::written;
 
 /// What a job states, where it says something: an empty text says nothing.
@@ -44,7 +44,7 @@ fn in_the_language(source_language: Option<&str>) -> String {
 /// says and it is not English.
 fn to_be_written_in(language: Option<&str>, what: &str) -> String {
     said(language)
-        .filter(|tag| *tag != ENGLISH)
+        .filter(|tag| !is_english(tag))
         .map_or_else(String::new, |tag| {
             format!(
                 "\n\nIMPORTANT: Write your {what} in {}.",

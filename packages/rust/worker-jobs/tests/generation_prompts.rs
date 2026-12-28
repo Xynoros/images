@@ -345,6 +345,7 @@ fn logging_what_adds_nothing() {
         json!({ "entityTypes": [] }),
         json!({ "language": "" }),
         json!({ "language": "en" }),
+        json!({ "language": "en-US" }),
         json!({ "sourceLanguage": "" }),
     ] {
         assert_eq!(of_engines(asked.clone(), MARKDOWN), PLAIN, "{asked}");
@@ -474,14 +475,14 @@ fn a_resource_cited_by_more_than_one_other_says_how_many() {
 }
 
 #[test]
-fn a_language_the_registry_lacks_is_said_by_its_tag() {
+fn a_tag_is_said_after_its_language_and_by_itself_where_the_registry_lacks_that() {
     let prompt = of_engines(
         json!({ "language": "pt-BR", "sourceLanguage": "tlh" }),
         MARKDOWN,
     );
     assert!(
         prompt.contains(
-            "\n\nThe source resource and embedded context are in tlh.\n\nIMPORTANT: Write the entire resource in pt-BR.\n\nRequirements:"
+            "\n\nThe source resource and embedded context are in tlh.\n\nIMPORTANT: Write the entire resource in Portuguese (pt-BR).\n\nRequirements:"
         ),
         "{prompt}"
     );

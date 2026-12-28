@@ -19,7 +19,7 @@ use xynolog::types::{
 };
 
 use super::document::tokens_asked;
-use crate::languages::{ENGLISH, language_name};
+use crate::languages::{is_english, language_name};
 use crate::said;
 
 /// How much of a resource's content a prompt carries, in code points. What is
@@ -93,7 +93,7 @@ pub fn generation_prompt(
                 language_name(tag)
             )),
         language = stated(params.language.as_deref())
-            .filter(|tag| *tag != ENGLISH)
+            .filter(|tag| !is_english(tag))
             .map_or_else(String::new, |tag| format!(
                 "\n\nIMPORTANT: Write the entire resource in {}.",
                 language_name(tag)
