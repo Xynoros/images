@@ -1,10 +1,10 @@
 /**
- * Source text with its comments removed, for checks that ask what code uses:
- * a name in a comment is not a use. Reads Rust and the JavaScript family alike.
+ * Rust source with its comments removed, for checks that ask what code uses:
+ * a name in a comment is not a use.
  *
- * `//` line comments and `/* … *\/` block comments go; string and template
- * literals stay, so a `//` inside one is not a comment. A `'` opens a literal
- * only when it closes on the same line, since in Rust it also marks a lifetime.
+ * `//` line comments and `/* … *\/` block comments go; string literals stay, so
+ * a `//` inside one is not a comment. A `'` opens a literal only when it closes
+ * on the same line, since it also marks a lifetime.
  * A block comment's newlines are kept, so every line keeps its number.
  */
 export function withoutComments(text) {
@@ -22,7 +22,7 @@ export function withoutComments(text) {
         i++;
       }
       i += 2;
-    } else if (c === '"' || c === '`' || (c === "'" && closesOnLine(text, i))) {
+    } else if (c === '"' || (c === "'" && closesOnLine(text, i))) {
       const end = literalEnd(text, i);
       out += text.slice(i, end);
       i = end;

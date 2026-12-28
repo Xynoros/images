@@ -51,6 +51,8 @@ Three marks:
 And [`suite/`](../suite), one file each:
 
 - [`documents.py`](../suite/documents.py) — the documents, and `upload_copy`.
+- [`anchored_text.py`](../suite/anchored_text.py) — what a worker read of a PDF,
+  and the rectangles on its pages.
 - [`waiting.py`](../suite/waiting.py) — `shows`, what a live query shows once it
   is as expected; `eventually`, for what no event tells of; `within`, for any
   other wait.

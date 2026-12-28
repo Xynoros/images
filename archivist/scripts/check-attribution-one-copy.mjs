@@ -10,21 +10,13 @@
  * is a second place deciding what attribution means, and two places is how
  * the human path and the worker path came to disagree in the first place.
  *
- * What counts as a construction:
+ * What counts as a construction is declaring a local named
+ * `was_attributed_to` (its initializer may start on the next line, so the
+ * declaration itself is the tell):
  *
- *   - declaring a local named `wasAttributedTo`, or in Rust
- *     `was_attributed_to` (its initializer may start on the next line, so the
- *     declaration itself is the tell):
- *         const wasAttributedTo: Agent[] =
- *         let was_attributed_to = …
- *   - an object-literal key or assignment whose value is an array literal or
- *     is built from `creator`:
- *         wasAttributedTo: [creator, generator]
- *         wasAttributedTo: creator
- *         x.wasAttributedTo = [ ... ]
+ *     let was_attributed_to = …
  *
- * Copying the function's output (`wasAttributedTo: derived.wasAttributedTo`,
- * `Value::Array(derived.was_attributed_to)`, `= event.payload.wasAttributedTo`)
+ * Copying the function's output (`Value::Array(derived.was_attributed_to)`)
  * and reading the field are not constructions and are not matched.
  *
  * The one allowed site must ALSO be found: a gate that passes on silence would
@@ -42,10 +34,10 @@
  * place that names a principal is a second answer to "what is this principal
  * called", and the one that wins would be whichever ran last.
  *
- * The files read are the TypeScript and Rust under every `src` the
- * repository holds, one to three directories deep (`repository-files.mjs`),
- * tests left out: a fixture may
- * build provenance by hand, and is no second definition of it.
+ * The files read are the Rust under every `src` the repository holds, one to
+ * three directories deep (`repository-files.mjs`). A crate's `tests/` beside it
+ * is left out: a fixture may build provenance by hand, and is no second
+ * definition of it.
  */
 import { readFileSync } from 'fs';
 import { join } from 'path';
@@ -62,22 +54,17 @@ const NAMES_A_PRINCIPAL = 'packages/rust/core/src/naming.rs';
  * matched.
  */
 const PRINCIPAL_NAMING = /\[['"]name['"]\]\s*=(?!=)|\bname:\s*profile\.name\b|\.insert\("name"\.into\(\)/;
-const CONSTRUCTION = new RegExp([
-  String.raw`\b(?:const|let|var)\s+wasAttributedTo\b`,   // a local being built
-  String.raw`\bwasAttributedTo\s*[:=]\s*(?:\[|creator\b)`, // a key or assignment from a literal / from creator
-  String.raw`\blet\s+(?:mut\s+)?was_attributed_to\b`,  // Rust: a local being built
-].join('|'));
+const CONSTRUCTION = /\blet\s+(?:mut\s+)?was_attributed_to\b/;
 
 /** A source directory at the head of a path: a service's, `<name>/src`, or a crate's, `packages/rust/<crate>/src`. */
 const SOURCE_ROOT = /^(?:[^/]+\/){1,3}src(?=\/)/;
-const TEST = /(^|\/)__tests__\/|\.test\.ts$/;
 
-const sources = repositoryFiles(ROOT).filter((file) => SOURCE_ROOT.test(file));
+const sources = repositoryFiles(ROOT).filter((file) => SOURCE_ROOT.test(file) && file.endsWith('.rs'));
 const roots = new Set(sources.map((file) => SOURCE_ROOT.exec(file)[0]));
 
 const hits = [];
 const nameHits = [];
-for (const file of sources.filter((f) => /\.(?:ts|rs)$/.test(f) && !TEST.test(f))) {
+for (const file of sources) {
   const lines = readFileSync(join(ROOT, file), 'utf8').split('\n');
   lines.forEach((line, i) => {
     const where = { file, line: i + 1, text: line.trim() };

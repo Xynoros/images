@@ -4,7 +4,7 @@
 # named (scripts/image-names.sh reads it).
 IMAGE_NAMES := gateway archivist dispatcher smelter weaver librarian worker
 
-.PHONY: help build clean $(IMAGE_NAMES) test-rust test-python check-e2e lock-e2e test-service-suites test-no-hard-links test-locked-down test-qdrant-live test-bolt-live test-neo4j-live test-janusgraph-live test-ollama-live stack-up e2e stack-down smoke
+.PHONY: help build clean $(IMAGE_NAMES) test-rust test-python test-service-suites test-no-hard-links test-locked-down test-qdrant-live test-bolt-live test-neo4j-live test-janusgraph-live test-ollama-live stack-up e2e stack-down smoke
 
 # `make help` prints the `##` lines below, in order (build-tools/make-help.awk).
 ##@ Xynolog Images: make [target] [VARIABLE=value ...]
@@ -44,14 +44,6 @@ test-rust:
 ## test-python: Each Python project's type checks, lints, format and tests, in a container of the oldest Python the root project supports
 test-python:
 	@./scripts/test-python.sh
-
-## check-e2e: E2E's lock is what the SDK bundle's packages need, and its specs, fixtures and scripts type-check against them and are in Prettier's format, in a Node container
-check-e2e:
-	@./scripts/check-e2e.sh
-
-## lock-e2e: Write e2e/package-lock.json for the SDK bundle's packages, in a Node container
-lock-e2e:
-	@./scripts/lock-e2e.sh
 
 ## test-service-suites: Protocol's conformance suites for the smelter, gateway, dispatcher, Steward, archivist, weaver, worker and librarian, each in a test image built FROM its service's, beside the broker and the stores it needs (Docker)
 test-service-suites:

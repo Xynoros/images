@@ -18,8 +18,9 @@ PROTECTED_RESOURCE = {
     "authorization_servers": [ISSUER],
     "bearer_methods_supported": ["header"],
 }
-# Each init writes a KnowledgeBase document whose gateway has a port of its own,
-# as init gives a knowledge base beside another the next port block.
+# Each init writes the config that names the domain, as init quotes it, and a
+# KnowledgeBase document whose gateway has a port of its own, as init gives a
+# knowledge base beside another the next port block.
 LAUNCHER = """import json
 import os
 from pathlib import Path
@@ -34,9 +35,14 @@ if command == "--version":
 elif command == "init":
     inits = root / "inits.jsonl"
     count = len(inits.read_text().splitlines()) if inits.exists() else 0
-    log("inits.jsonl", {"cwd": os.getcwd(), "domain": sys.argv[sys.argv.index("--domain") + 1], "flags": sys.argv[2:]})
+    domain = sys.argv[sys.argv.index("--domain") + 1]
+    log("inits.jsonl", {"cwd": os.getcwd(), "domain": domain, "flags": sys.argv[2:]})
     stack = Path.cwd() / ".xynolog/stack"
     stack.mkdir(parents=True)
+    (stack.parent / "config.yaml").write_text(
+        "project:\\n  name: \\"kb\\"\\n\\nsite:\\n  # Permanent did:web identity.\\n"
+        f"  domain: \\"{domain}\\"\\n  siteName: \\"kb\\"\\n"
+    )
     port = 4000 + 10 * count
     (stack / "knowledge-base.yaml").write_text(
         "kind: KnowledgeBase\\nspec:\\n  gateway:\\n"
@@ -56,7 +62,7 @@ elif command == "start":
     })
     statuses = os.environ["SMOKE_TEST_START_STATUS"].split(",")
     sys.exit(int(statuses[min(count, len(statuses) - 1)]))
-elif command in ("stop", "clean", "forget", "useradd", "status"):
+elif command in ("stop", "clean", "forget", "worker", "useradd", "status"):
     log("xynolog.jsonl", sys.argv[1:])
     if command == "useradd":
         sys.stdin.read()
@@ -178,7 +184,7 @@ class SmokeStackTest(unittest.TestCase):
         return path.read_text().splitlines() if path.exists() else []
 
     def commands(self) -> list[list[str]]:
-        """The arguments of each stop, clean, forget, useradd and status."""
+        """The arguments of each stop, clean, forget, worker, useradd and status."""
         return [json.loads(line) for line in self.logged("xynolog.jsonl")]
 
     def starts(self) -> list[dict[str, str]]:
@@ -195,6 +201,10 @@ class SmokeStackTest(unittest.TestCase):
         for call in stops:
             assert "--root" in call, "a stop naming no root stops whichever stack it finds"
         return [os.path.realpath(call[call.index("--root") + 1]) for call in stops]
+
+    def taken_off_the_workers_list(self) -> list[str]:
+        """The domain of each knowledge base taken off the list the launcher keeps for its worker."""
+        return [call[3] for call in self.commands() if call[:3] == ["worker", "kb", "remove"]]
 
     def asked_status(self) -> list[str]:
         """The root of each `status`, resolved."""
@@ -379,6 +389,18 @@ class SmokeStackTest(unittest.TestCase):
         # The shared containers stop with the last knowledge base, so UP's is last.
         assert self.stopped() == [kept, os.path.realpath(self.kb)]
         self.assert_document_restored()
+
+    def test_every_knowledge_base_it_made_leaves_the_workers_list(self) -> None:
+        assert self.smoke("up", "0.7.1").returncode == 0
+        assert self.smoke("e2e").returncode == 0
+        up, passed = [init["domain"] for init in self.inits()]
+        assert self.taken_off_the_workers_list() == [passed]
+        self.use_runtime("smoke-test-runtime", 7)
+        assert self.smoke("e2e").returncode == 1
+        failed = self.inits()[-1]["domain"]
+        assert self.taken_off_the_workers_list() == [passed], "one that failed is still up, and served"
+        assert self.smoke("down").returncode == 0
+        assert self.taken_off_the_workers_list() == [passed, failed, up]
 
     def test_e2e_fails_on_a_job_left_pending_or_running(self) -> None:
         assert self.smoke("up", "0.7.1").returncode == 0
