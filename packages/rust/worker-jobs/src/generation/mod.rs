@@ -9,9 +9,9 @@
 //! result counts the citations made, and those the model wrote that were not.
 //!
 //! A stop that somebody asked for ends a job before it uploads: once its model
-//! has answered, and once a compile has ended. It ends neither of the two, and
-//! nothing is reported after it. Once the resource is sent, the job runs to its
-//! end.
+//! has answered, and once a compile has ended. It ends neither of the two. The
+//! job says where it stands for as long as its model is awaited, and nothing
+//! once that has answered. Once the resource is sent, the job runs to its end.
 //!
 //! A PDF's text is not its bytes. The job gives it one (`text`) whether or not
 //! it cites, once the resource is there. The resource is whole without it, and
