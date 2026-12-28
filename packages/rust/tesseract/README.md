@@ -26,6 +26,44 @@ no library of Tesseract's, no PDF reader and no network crate.
   SHA-256 of the English data it reads. The program is asked when it is first
   wanted, and once.
 
+## The language data
+
+| File | What it is |
+|---|---|
+| [`languages.json`](languages.json) | For each language of the SDK's, the data an image in it is read with; and the commit and SHA-256 of each file |
+| [`fetch.sh`](fetch.sh) | Fetches those files, checks them and puts them where `tesseract` looks. The Worker's image build and `scripts/test-rust.sh` run it |
+
+- **English is Alpine's**, from the package `tesseract-ocr-data-eng`, and is not
+  fetched.
+- **Every other language's is from
+  [tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast)**, the small
+  set: 81 MB for all of them, `LICENSE` included.
+- **Japanese, Korean and Chinese have a second file each**, `…_vert`, for lines
+  that run down the page. Without it such a page is read as other characters
+  altogether. The program does not look for it by itself, whatever that
+  repository's README says: it is named beside the first.
+- **`tests/languages.rs`** fails when the SDK gains a language that has no data
+  here, when a file is missing where the program looks, and when the Worker's
+  `NOTICE` does not name each file.
+
+**Where it comes from.** Google trained the files
+([Tesseract's documentation](https://tesseract-ocr.github.io/tessdoc/Data-Files))
+and gave them out under the Apache License 2.0, which
+[Debian records](https://metadata.ftp-master.debian.org/changelogs/main/t/tesseract-lang/unstable_copyright)
+for the same files. [The repository's README](https://github.com/tesseract-ocr/tessdata_fast#readme)
+says that the languages in Latin letters were trained with some 4,500 fonts, and
+of Japanese, its one example, that the text was what the web has in that
+language. Neither page says which texts or which fonts those were, or under what
+terms Google had them.
+Somebody else has since added settings to six of them, in the same repository
+(Hindi, Japanese, Korean, Thai and both Chinese). We found nothing there that
+puts any file the image has under other terms.
+
+[How the data moves to a newer version](../../../worker/README.md#a-newer-reader-of-pdfs)
+is in the Worker's README.
+
+## Tests
+
 `src/tests.rs` holds how the program is run, with a stand-in for it.
 `tests/engine.rs` runs the real one, so `make test-rust` runs both in its
 Alpine container.

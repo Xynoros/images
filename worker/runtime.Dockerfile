@@ -10,7 +10,9 @@
 #                           (packages/rust/tesseract).
 #   tesseract-ocr-data-eng  the English data the program is run with. The
 #                           program finds it where Alpine installs it, and
-#                           reading a page reaches no network.
+#                           reading a page reaches no network. The data of
+#                           every other language is put beside it
+#                           (packages/rust/tesseract/languages.json).
 #
 # tini and busybox may be run by the image's user and not read, as
 # shared/runtime/Dockerfile says.
