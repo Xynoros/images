@@ -66,13 +66,14 @@ impl Drop for StandIn {
 const TAKES_ALL: &str = "while read -r _; do :; done";
 
 /// A shell script that takes what it is given and prints `rows` as the
-/// program prints its table. `|` stands for a tab.
-fn printing(rows: &[&str]) -> String {
+/// program prints its table, and `text` after it. `|` stands for a tab.
+fn printing(rows: &[&str], text: &str) -> String {
     let table: String = rows
         .iter()
         .map(|row| format!("{}\\n", row.replace('|', "\\t")))
         .collect();
-    format!("{TAKES_ALL}\nprintf '{table}'")
+    let text = text.replace('\n', "\\n");
+    format!("{TAKES_ALL}\nprintf '{table}{text}'")
 }
 
 /// An image of one white pixel, which no stand-in looks at.
@@ -127,7 +128,8 @@ async fn a_program_that_exits_with_a_failure_fails_with_what_it_said() {
     let why = failure(engine.read(image(), &ample()).await);
     assert_eq!(
         why,
-        "`tesseract stdin stdout --oem 1 --psm 3 -l eng tsv` exited with 3: no such language"
+        "`tesseract stdin stdout --oem 1 --psm 3 -c textord_tabfind_vertical_text_ratio=0.9 \
+         -c tessedit_create_txt=1 -l eng tsv` exited with 3: no such language"
     );
 }
 
@@ -141,36 +143,49 @@ async fn the_program_is_told_to_work_on_one_thread() {
 }
 
 #[tokio::test]
-async fn a_program_that_prints_what_is_no_table_fails_by_its_name() {
+async fn a_program_that_prints_what_is_no_table_with_its_text_fails_by_its_name() {
     let stand_in = StandIn::new("no-table").await;
+    let line = "4|1|1|1|1|0|10|10|180|30|-1|";
+    let hello = "5|1|1|1|1|1|10|10|80|30|96.5|Hello";
     for (what, script) in [
         ("no table", format!("{TAKES_ALL}\necho 'Hello world'")),
-        (
-            "a word with no line",
-            printing(&[HEADER, "5|1|1|1|1|1|10|10|80|30|96.5|Hello"]),
-        ),
+        ("a word with no line", printing(&[HEADER, hello], "Hello\n")),
         (
             "a row a column short",
-            printing(&[HEADER, "4|1|1|1|1|0|10|10|180|30|-1"]),
+            printing(&[HEADER, "4|1|1|1|1|0|10|10|180|30|-1"], ""),
         ),
         (
             "a word where a number belongs",
-            printing(&[HEADER, "4|1|1|1|1|0|ten|10|180|30|-1|"]),
+            printing(&[HEADER, "4|1|1|1|1|0|ten|10|180|30|-1|"], ""),
         ),
         (
             "a level the program has not",
-            printing(&[HEADER, "6|1|1|1|1|0|10|10|180|30|-1|"]),
+            printing(&[HEADER, "6|1|1|1|1|0|10|10|180|30|-1|"], ""),
+        ),
+        ("a line twice", printing(&[HEADER, line, line], "")),
+        (
+            "no text after its words",
+            printing(&[HEADER, line, hello], ""),
         ),
         (
-            "a line twice",
-            printing(&[
-                HEADER,
-                "4|1|1|1|1|0|10|10|180|30|-1|",
-                "4|1|1|1|1|0|10|10|180|30|-1|",
-            ]),
+            "a text of another word",
+            printing(&[HEADER, line, hello], "Hallo\n"),
         ),
+        (
+            "a text with a word before the table's",
+            printing(&[HEADER, line, hello], "Oh Hello\n"),
+        ),
+        (
+            "a text with a word after the table's",
+            printing(&[HEADER, line, hello], "Hello world\n"),
+        ),
+        ("a text and no word", printing(&[HEADER, line], "Hello\n")),
         (
             "a last row with no end",
+            printing(&[HEADER], "4\t1\t1\t1\t1\t0\t10\t10\t180\t30\t-1\t"),
+        ),
+        (
+            "a first row with no end",
             TAKES_ALL.to_owned()
                 + "\nprintf 'level\\tpage_num\\tblock_num\\tpar_num\\tline_num\\tword_num\\tleft\\ttop\\twidth\\theight\\tconf\\ttext'",
         ),
@@ -186,7 +201,7 @@ async fn a_program_that_prints_what_is_no_table_fails_by_its_name() {
 #[tokio::test]
 async fn a_table_is_read_as_its_paragraphs_of_lines_of_words() {
     let stand_in = StandIn::new("table").await;
-    let engine = stand_in.engine(&printing(&[
+    let rows = [
         HEADER,
         "1|1|0|0|0|0|0|0|240|140|-1|",
         "2|1|1|0|0|0|10|10|180|30|-1|",
@@ -198,17 +213,20 @@ async fn a_table_is_read_as_its_paragraphs_of_lines_of_words() {
         "3|1|2|1|0|0|10|60|50|20|-1|",
         "4|1|2|1|1|0|10|60|50|20|-1|",
         "5|1|2|1|1|1|10|60|50|20|95| ",
-    ]));
+    ];
+    let engine = stand_in.engine(&printing(&rows, "Hello world\n\n \n"));
     let boxed = |x0: f64, y0: f64, x1: f64, y1: f64| Rect { x0, y0, x1, y1 };
     let hello = OcrWord {
         text: "Hello".to_owned(),
         confidence: 96.5,
         rect: boxed(10.0, 10.0, 90.0, 40.0),
+        after_space: false,
     };
     let world = OcrWord {
         text: "world".to_owned(),
         confidence: 91.25,
         rect: boxed(100.0, 12.0, 190.0, 40.0),
+        after_space: true,
     };
     // A word of blank text is handed over: which words count is not the
     // engine's to say.
@@ -216,6 +234,7 @@ async fn a_table_is_read_as_its_paragraphs_of_lines_of_words() {
         text: " ".to_owned(),
         confidence: 95.0,
         rect: boxed(10.0, 60.0, 60.0, 80.0),
+        after_space: true,
     };
     let first = OcrParagraph {
         lines: vec![OcrLine {
@@ -235,6 +254,44 @@ async fn a_table_is_read_as_its_paragraphs_of_lines_of_words() {
             paragraphs: vec![first, second]
         })
     );
+}
+
+/// The start of what Tesseract 5.5.5 printed of a page of Korean: it hands over
+/// one character at a time, and only its text says where a word ends.
+#[tokio::test]
+async fn characters_the_program_hands_over_one_by_one_are_after_a_space_where_its_text_has_one() {
+    let stand_in = StandIn::new("korean").await;
+    let rows = [
+        HEADER,
+        "1|1|0|0|0|0|0|0|2480|3508|-1|",
+        "2|1|1|0|0|0|283|307|1880|1386|-1|",
+        "3|1|1|1|0|0|286|307|1684|57|-1|",
+        "4|1|1|1|1|0|286|307|1684|57|-1|",
+        "5|1|1|1|1|1|286|318|40|46|93.215935|대",
+        "5|1|1|1|1|2|334|318|43|45|93.300201|한",
+        "5|1|1|1|1|3|386|317|38|45|93.171356|민",
+        "5|1|1|1|1|4|433|319|45|43|93.097404|국",
+        "5|1|1|1|1|5|485|319|30|42|93.306244|은",
+        "5|1|1|1|1|6|552|316|38|45|93.297981|민",
+        "5|1|1|1|1|7|599|317|44|45|93.289734|주",
+        "5|1|1|1|1|8|648|318|46|43|93.273582|공",
+        "5|1|1|1|1|9|700|315|44|46|93.173195|화",
+        "5|1|1|1|1|10|752|317|42|43|93.183319|국",
+        "5|1|1|1|1|11|801|314|106|47|93.306252|이다.",
+    ];
+    let engine = stand_in.engine(&printing(&rows, "대한민국은 민주공화국이다.\n"));
+    let read = engine
+        .read(image(), &ample())
+        .await
+        .expect("the image is read");
+    let words = &read.paragraphs[0].lines[0].words;
+    let after_space: Vec<&str> = words
+        .iter()
+        .filter(|word| word.after_space)
+        .map(|word| word.text.as_str())
+        .collect();
+    assert_eq!((words.len(), after_space), (11, vec!["민"]));
+    assert!(words[5].after_space);
 }
 
 /// A stand-in that answers `--version` and `--list-langs` as the program

@@ -12,7 +12,12 @@ none of the service's keys and at no network
 no library of Tesseract's, no PDF reader and no network crate.
 
 - **What it asks for** is the English data, the neural engine alone, and a
-  table of the words found, each with its box and how sure the program was.
+  table of the words found, each with its box and how sure the program was. It
+  asks for their text as well, which alone says where the image has a space.
+- **How a page is laid out** the program finds by itself, with one setting that
+  is not its own: a page is read as one whose lines run down it only where more
+  than nine in ten of them seem to. By the program's own setting, a half, an
+  ordinary page in Korean can be read so, and comes out as other characters.
 - **It works on one thread** (`OMP_THREAD_LIMIT`), which its runs are told and
   nothing else is. With the four it would start, it takes longer wherever it has
   fewer processors than that to itself, and reads the same words.

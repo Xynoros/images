@@ -30,12 +30,14 @@ fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Rect {
     Rect { x0, y0, x1, y1 }
 }
 
-/// A word an engine read, 8 pixels wide for each of its characters.
+/// A word an engine read, after a space, 8 pixels wide for each of its
+/// characters.
 fn read_word(text: &str, x0: f64) -> OcrWord {
     OcrWord {
         text: text.to_owned(),
         confidence: 90.0,
         rect: rect(x0, 10.0, x0 + Offsets::of(text).len() as f64 * 8.0, 26.0),
+        after_space: true,
     }
 }
 
@@ -122,6 +124,34 @@ fn words_are_a_space_apart_and_lines_a_line_feed_apart() {
         assemble(&read_of(&[&[&["the", "quick"], &["brown", "fox"]]])).text,
         "the quick\nbrown fox"
     );
+}
+
+#[test]
+fn a_space_is_between_two_words_only_where_the_image_has_one() {
+    // Korean, whose characters an engine hands over one by one: a space is between two of its words.
+    let mut line = read_line(&["한", "국", "어", "를", "읽", "는", "다"]);
+    for (at, word) in line.words.iter_mut().enumerate() {
+        word.after_space = at == 4;
+    }
+    let found = assemble(&one_line(line));
+    assert_eq!(found.text, "한국어를 읽는다");
+    assert_eq!(quoted(&found), ["한", "국", "어", "를", "읽", "는", "다"]);
+}
+
+#[test]
+fn white_space_an_engine_hands_over_is_a_space_of_the_image() {
+    for (words, text) in [
+        (["日", " ", "本"], "日 本"),
+        (["日 ", "", "本"], "日 本"),
+        (["日", "", "\u{3000}本"], "日 本"),
+        (["日", "", "本"], "日本"),
+    ] {
+        let mut line = read_line(&words);
+        for word in &mut line.words {
+            word.after_space = false;
+        }
+        assert_eq!(assemble(&one_line(line)).text, text, "{words:?}");
+    }
 }
 
 #[test]
@@ -227,11 +257,13 @@ fn the_words_of_a_line_have_the_lines_top_and_bottom_and_their_own_left_and_righ
                 text: "the".to_owned(),
                 confidence: 90.0,
                 rect: rect(20.0, 12.0, 60.0, 24.0),
+                after_space: true,
             },
             OcrWord {
                 text: "page".to_owned(),
                 confidence: 90.0,
                 rect: rect(70.0, 12.0, 130.0, 30.0),
+                after_space: true,
             },
         ],
     };
@@ -330,11 +362,13 @@ fn the_words_of_a_line_read_from_pixels_are_placed_on_one_baseline() {
                 text: "the".to_owned(),
                 confidence: 90.0,
                 rect: rect(10.0, 30.0, 40.0, 45.0),
+                after_space: true,
             },
             OcrWord {
                 text: "page".to_owned(),
                 confidence: 90.0,
                 rect: rect(50.0, 30.0, 90.0, 50.0),
+                after_space: true,
             },
         ],
     };
