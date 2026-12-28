@@ -195,7 +195,13 @@ async fn a_pdf_is_given_the_text_read_of_its_bytes_by_what_read_them_for_the_job
 #[tokio::test(start_paused = true)]
 async fn a_decline_is_added_as_a_text_is_and_is_the_job_s_result() {
     // W10.
-    for reason in ["encrypted", "corrupt", "no-text-layer", "too-large"] {
+    for reason in [
+        "encrypted",
+        "corrupt",
+        "no-text-layer",
+        "too-large",
+        "language-not-taken",
+    ] {
         let rig = Rig::of_pdf();
         let made = doing(&rig, &ScriptedTexts::of([declined(reason)])).await;
         assert_eq!(
@@ -221,6 +227,45 @@ async fn a_text_is_in_place_of_the_one_its_pdf_has_whatever_the_job_named() {
     let made = given(&rig, &held, &ScriptedTexts::of([a_text()])).await;
     assert_eq!(made.result()["anchoredText"], "added");
     assert_eq!(rig.texts()[0].request.replaces, None);
+}
+
+// ── the language its images are read in ─────────────────────────
+
+/// A PDF as the record describes it, in the language `tag` names.
+fn described_in(tag: &str, checksum: &str) -> Value {
+    let mut display = described(PDF_TYPE, checksum);
+    display["language"] = json!(tag);
+    display
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pdf_is_read_in_the_language_the_record_states_of_its_display() {
+    // W4. The tag is handed on as it was stated.
+    for (stated, language) in [(None, None), (Some("de-CH"), Some("de-CH"))] {
+        let rig = Rig::of_pdf();
+        if let Some(tag) = stated {
+            rig.describe(&[
+                described_in(tag, &display_s(&rig)),
+                json!({ "rel": "source", "mediaType": "text/plain", "language": "fr" }),
+            ]);
+        }
+        let readers = ScriptedTexts::of([a_text()]);
+        let made = doing(&rig, &readers).await;
+        assert_eq!(made.result(), done("added", &display_s(&rig)));
+        assert_eq!(readers.languages(), [language.map(str::to_owned)]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pdf_given_other_content_is_read_in_the_language_of_the_content_that_is_read() {
+    // W3 and W4.
+    let rig = Rig::of_pdf();
+    rig.describe(&[described_in("de", &display_s(&rig))]);
+    rig.describe_after(0, &[described_in("fr", &of_other_bytes())]);
+    let readers = ScriptedTexts::of([a_text()]);
+    let made = doing(&rig, &readers).await;
+    assert_eq!(made.result(), done("added", &display_s(&rig)));
+    assert_eq!(readers.languages(), [Some("de".to_owned())]);
 }
 
 // ── bytes that are not those the record described ───────────────────────

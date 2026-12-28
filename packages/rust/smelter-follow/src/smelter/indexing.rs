@@ -374,5 +374,6 @@ fn settled_reason(declined: ExtractionDeclinedReason) -> SmeltSettledReason {
         ExtractionDeclinedReason::Encrypted => SmeltSettledReason::Encrypted,
         ExtractionDeclinedReason::Corrupt => SmeltSettledReason::Corrupt,
         ExtractionDeclinedReason::TooLarge => SmeltSettledReason::TooLarge,
+        ExtractionDeclinedReason::LanguageNotTaken => SmeltSettledReason::LanguageNotTaken,
     }
 }

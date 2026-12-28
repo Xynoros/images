@@ -2,12 +2,12 @@
 
 The directory the extraction table names as its `fixtures` is kept in Protocol's
 repository, so that every reader of a fixture reads the same bytes.
-`worker/tools/fixtures/scripts/make-pdf-fixtures.py` writes all of them but one, the
+`worker/tools/fixtures/scripts/make-pdf-fixtures.py` writes all of them but two, the
 same bytes on every run, into the directory the table names: a fixture changed by hand,
-or a program changed without its files written again, fails here. The one is the scan
-the table holds beside its cases as `heldBeside.legibleScan`: it needs a typeface and is
-another program's (`worker/tools/fixtures/scripts/make-legible-scan.py`), which nothing
-here can run.
+or a program changed without its files written again, fails here. The two are the scans
+the table holds beside its cases as `heldBeside.legibleScan` and
+`heldBeside.legibleGermanScan`: they need a typeface and are another program's
+(`worker/tools/fixtures/scripts/make-legible-scan.py`), which nothing here can run.
 """
 
 import importlib.util
@@ -43,13 +43,13 @@ EXTRACTION_TABLE_FILE: Final = PROTOCOL / "specs/src/worker/extraction-cases.jso
 EXTRACTION_TABLE: Final[dict[str, Json]] = thing(json.loads(EXTRACTION_TABLE_FILE.read_bytes()), "the extraction table")
 """What deriving a PDF's text comes to, and where the documents it is held to are."""
 FIXTURES: Final = PROTOCOL / text(EXTRACTION_TABLE["fixtures"], "fixtures")
-"""The directory of the documents the extraction table's cases are of, and of the two it holds beside them."""
+"""The directory of the documents the extraction table's cases are of, and of the three it holds beside them."""
 HELD_BESIDE: Final = thing(EXTRACTION_TABLE["heldBeside"], "heldBeside")
-"""The two documents the extraction table has no case of, by what each is."""
+"""The three documents the extraction table has no case of, by what each is."""
 ENCRYPTED: Final = text(HELD_BESIDE["encrypted"], "heldBeside.encrypted")
 """The document that asks for a password."""
-LEGIBLE_SCAN: Final = text(HELD_BESIDE["legibleScan"], "heldBeside.legibleScan")
-"""The scan whose pixels are words."""
+LEGIBLE_SCANS: Final = [text(HELD_BESIDE[scan], f"heldBeside.{scan}") for scan in ("legibleScan", "legibleGermanScan")]
+"""The scans whose pixels are words, in English and in German."""
 
 
 class _Fixtures(Protocol):
@@ -88,7 +88,7 @@ def kept() -> dict[str, bytes]:
 
 def test_every_fixture_kept_is_the_one_its_program_writes() -> None:
     made, held = written(), kept()
-    assert sorted(held) == sorted([*made, LEGIBLE_SCAN])
+    assert sorted(held) == sorted([*made, *LEGIBLE_SCANS])
     for name, content in made.items():
         assert held[name] == content, f"{name} is not what {PROGRAM.name} writes: run the program, and keep what it writes"
 
@@ -126,5 +126,5 @@ def test_every_fixture_the_extraction_table_names_is_kept() -> None:
     assert isinstance(cases, list)
     named = {text(case["fixture"], "fixture") for case in cases if isinstance(case, dict) and "fixture" in case}
     assert len(named) >= 12
-    named |= {ENCRYPTED, LEGIBLE_SCAN}
+    named |= {ENCRYPTED, *LEGIBLE_SCANS}
     assert named <= set(kept())

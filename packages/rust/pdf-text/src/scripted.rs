@@ -8,6 +8,7 @@
 //! is held by their own tests.
 
 use crate::extraction::{Awaiting, Extraction, ExtractionFailed, ReadsPdfs, Unready};
+use crate::language::Language;
 use crate::ocr_engine::{OcrEngine, OcrRead};
 use crate::pdf_file::PdfFile;
 use crate::pdf_reader::{
@@ -35,6 +36,14 @@ pub fn installed(name: &'static str) -> Installed {
     Installed {
         name,
         version: "1.0".to_owned(),
+    }
+}
+
+/// The scripted engine with its data for `language`, as it says it is.
+pub fn installed_with(language: Language) -> Installed {
+    Installed {
+        name: ENGINE,
+        version: format!("1.0+{}", language.code()),
     }
 }
 
@@ -271,19 +280,23 @@ impl PdfReader for ScriptedPdfReader {
 /// other image.
 ///
 /// `reads` gives, for the bytes of some images' pixels, what is read of them.
-/// `asked` is the image of every call, in order.
+/// `asked` is the image of every call, in order, and `asked_in` the language it
+/// was asked to read each in. It has data for English, and for the languages it
+/// is told it has.
 pub struct ScriptedOcrEngine {
+    data: Vec<Language>,
     reads: HashMap<Vec<u8>, OcrRead>,
     /// How long it takes over an image.
     takes: Duration,
     /// What the next images fail with, one each.
     failing: Mutex<VecDeque<ProgramFailed>>,
-    asked: Mutex<Vec<Pixels>>,
+    asked: Mutex<Vec<(Pixels, Language)>>,
 }
 
 impl ScriptedOcrEngine {
     pub fn new(reads: impl IntoIterator<Item = (Vec<u8>, OcrRead)>) -> ScriptedOcrEngine {
         ScriptedOcrEngine {
+            data: vec![Language::english()],
             reads: reads.into_iter().collect(),
             takes: Duration::ZERO,
             failing: Mutex::default(),
@@ -296,32 +309,61 @@ impl ScriptedOcrEngine {
         ScriptedOcrEngine { takes, ..self }
     }
 
+    /// The same engine, which has data for the language `tag` names too.
+    pub fn knowing(mut self, tag: &str) -> ScriptedOcrEngine {
+        let language = Language::named(tag);
+        self.data
+            .push(language.unwrap_or_else(|| panic!("{tag} names no language")));
+        self
+    }
+
     /// The next image that has not been told to fail fails with `failed`.
     pub fn fails(&self, failed: ProgramFailed) {
         held(&self.failing).push_back(failed);
     }
 
     pub fn asked(&self) -> Vec<Pixels> {
-        held(&self.asked).clone()
+        let asked = held(&self.asked);
+        asked.iter().map(|(image, _)| image.clone()).collect()
+    }
+
+    pub fn asked_in(&self) -> Vec<Language> {
+        let asked = held(&self.asked);
+        asked.iter().map(|(_, language)| *language).collect()
     }
 }
 
 impl OcrEngine for ScriptedOcrEngine {
+    type Data = Language;
+
     fn name(&self) -> &'static str {
         ENGINE
+    }
+
+    fn data_for(&self, language: Language) -> Option<&Language> {
+        self.data.iter().find(|data| **data == language)
     }
 
     async fn installed(&self) -> Result<Installed, ProgramFailed> {
         Ok(installed(ENGINE))
     }
 
+    async fn installed_with(&self, language: &Language) -> Result<Installed, ProgramFailed> {
+        Ok(installed_with(*language))
+    }
+
     fn longest_run(&self) -> Duration {
         LONGEST_RUN
     }
 
-    async fn read(&self, image: Pixels, time: &DocumentTime) -> Result<OcrRead, ProgramFailed> {
+    async fn read(
+        &self,
+        image: Pixels,
+        language: &Language,
+        time: &DocumentTime,
+    ) -> Result<OcrRead, ProgramFailed> {
         let read = self.reads.get(image.rgb()).cloned().unwrap_or_default();
-        held(&self.asked).push(image);
+        held(&self.asked).push((image, *language));
         time.spent_on(tokio::time::sleep(self.takes)).await?;
         match held(&self.failing).pop_front() {
             Some(failed) => Err(failed),
@@ -337,7 +379,7 @@ pub struct ScriptedTexts {
     outcomes: Mutex<VecDeque<Result<Extraction, ExtractionFailed>>>,
     /// How long it takes over a PDF.
     takes: Duration,
-    handed: Mutex<Vec<PdfFile>>,
+    handed: Mutex<Vec<(PdfFile, Option<String>)>>,
     unready: Option<Unready>,
 }
 
@@ -377,12 +419,23 @@ impl ScriptedTexts {
 
     /// The bytes of each PDF it was handed, in order.
     pub fn handed(&self) -> Vec<Vec<u8>> {
-        held(&self.handed).iter().map(bytes_of).collect()
+        let handed = held(&self.handed);
+        handed.iter().map(|(pdf, _)| bytes_of(pdf)).collect()
     }
 
     /// How many bytes each PDF it was handed is, in order.
     pub fn lengths(&self) -> Vec<usize> {
-        held(&self.handed).iter().map(PdfFile::length).collect()
+        let handed = held(&self.handed);
+        handed.iter().map(|(pdf, _)| pdf.length()).collect()
+    }
+
+    /// The language that was stated of each PDF it was handed, in order.
+    pub fn languages(&self) -> Vec<Option<String>> {
+        let handed = held(&self.handed);
+        handed
+            .iter()
+            .map(|(_, language)| language.clone())
+            .collect()
     }
 }
 
@@ -394,10 +447,11 @@ impl ReadsPdfs for ScriptedTexts {
     fn extract<'a>(
         &'a self,
         content: PdfFile,
+        language: Option<&'a str>,
         _: &'a dyn Awaiting,
     ) -> BoxFuture<'a, Result<Extraction, ExtractionFailed>> {
         Box::pin(async move {
-            held(&self.handed).push(content);
+            held(&self.handed).push((content, language.map(str::to_owned)));
             tokio::time::sleep(self.takes).await;
             held(&self.outcomes)
                 .pop_front()

@@ -19,6 +19,7 @@
 pub mod anchoring;
 pub mod extraction;
 mod floats;
+pub mod language;
 pub mod ocr_engine;
 pub mod ocr_text;
 pub mod packed;

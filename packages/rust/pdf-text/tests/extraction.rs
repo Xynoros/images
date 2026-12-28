@@ -26,6 +26,7 @@ use xynolog_pdf_text::extraction::{
     Extraction, ExtractionFailed, LARGEST_PDF_BYTES, LARGEST_TEXT_CHARACTERS, LARGEST_TEXT_WORDS,
     PdfExtractor, ReadsPdfs, Unready,
 };
+use xynolog_pdf_text::language::Language;
 use xynolog_pdf_text::ocr_engine::{OcrEngine, OcrLine, OcrParagraph, OcrRead, OcrWord, Rect};
 use xynolog_pdf_text::pdf_file::PdfFile;
 use xynolog_pdf_text::pdf_reader::{
@@ -34,7 +35,7 @@ use xynolog_pdf_text::pdf_reader::{
 use xynolog_pdf_text::program::{DocumentTime, Installed, ProgramFailed};
 use xynolog_pdf_text::scripted::{
     ENGINE, LONGEST_RUN, READER, ScriptedDocument, ScriptedImage, ScriptedOcrEngine,
-    ScriptedOpened, ScriptedPage, ScriptedPdfReader, Waiter, installed, pdf_of,
+    ScriptedOpened, ScriptedPage, ScriptedPdfReader, Waiter, installed, installed_with, pdf_of,
 };
 use xynolog_protocol_data::worker_extraction_cases;
 
@@ -344,7 +345,7 @@ async fn read_for<R: PdfReader, E: OcrEngine>(
     extractor: &PdfExtractor<R, E>,
     waiter: &Waiter,
 ) -> Result<ExtractionOutcome, ExtractionFailed> {
-    match extractor.extract(content().await, waiter).await? {
+    match extractor.extract(content().await, None, waiter).await? {
         Extraction::Read { outcome, .. } => Ok(outcome),
         Extraction::LeftOff => panic!("somebody waited for the document"),
     }
@@ -643,6 +644,8 @@ struct Watching {
 }
 
 impl OcrEngine for Watching {
+    type Data = ();
+
     fn name(&self) -> &'static str {
         "watching"
     }
@@ -651,11 +654,19 @@ impl OcrEngine for Watching {
         Ok(installed(self.name()))
     }
 
+    fn data_for(&self, _: Language) -> Option<&()> {
+        Some(&())
+    }
+
+    async fn installed_with(&self, _: &()) -> Result<Installed, ProgramFailed> {
+        self.installed().await
+    }
+
     fn longest_run(&self) -> Duration {
         LONGEST_RUN
     }
 
-    async fn read(&self, _: Pixels, _: &DocumentTime) -> Result<OcrRead, ProgramFailed> {
+    async fn read(&self, _: Pixels, _: &(), _: &DocumentTime) -> Result<OcrRead, ProgramFailed> {
         let decoded = self.reader.decoded().len();
         self.decoded.lock().expect("no test panicked").push(decoded);
         Ok(OcrRead::default())
@@ -1251,7 +1262,7 @@ async fn a_document_at_the_bound_is_handed_to_the_reader_and_one_a_byte_over_is_
     let extractor = PdfExtractor::new(Unopening::default(), engine_reading(&[]));
     let of = async |length| {
         let content = pdf_of(length).expect("a file is made");
-        extractor.extract(content, &Waiter::default()).await
+        extractor.extract(content, None, &Waiter::default()).await
     };
     let read = |reason, read_with| {
         Ok(Extraction::Read {
@@ -1336,12 +1347,108 @@ async fn a_document_that_opens_and_has_a_page_its_reader_cannot_read_is_declined
     }
 }
 
+// ── The language an image is read in ─────────────────────────────
+
+/// What a document of a resource that states `tag` comes to, what it was read
+/// with, and what read it: an engine with data for English, German and Chinese
+/// in traditional characters, which reads one word of the image marked 1.
+async fn derived_in(tag: Option<&str>, stated: ScriptedDocument) -> (Derived, Vec<Installed>) {
+    let engine = engine_reading(&[(1, read_of(&["word"]))])
+        .knowing("de")
+        .knowing("zh-Hant");
+    let extractor = PdfExtractor::new(reader_of(Ok(stated)), engine);
+    let waiter = Waiter::default();
+    let read = extractor.extract(content().await, tag, &waiter).await;
+    let Ok(Extraction::Read { outcome, read_with }) = read else {
+        panic!("the document is read: {read:?}");
+    };
+    (Derived { outcome, extractor }, read_with)
+}
+
+#[tokio::test]
+async fn a_scan_is_read_in_the_language_its_resource_states_and_in_english_where_it_states_none() {
+    for (tag, named) in [
+        (None, "en"),
+        (Some(""), "en"),
+        (Some("en-US"), "en"),
+        (Some("de"), "de"),
+        (Some("DE-ch"), "de"),
+        (Some("zh-TW"), "zh-Hant"),
+    ] {
+        let (derived, read_with) = derived_in(tag, scanned(vec![scan(1)])).await;
+        let language = Language::named(named).expect("a language");
+        assert!(
+            matches!(&derived.outcome, ExtractionOutcome::ExtractedText(out) if out.text == "word"),
+            "{tag:?}: {:?}",
+            derived.outcome
+        );
+        assert_eq!(derived.extractor.engine().asked_in(), [language], "{tag:?}");
+        // Which data it was read with is said, and not the engine alone.
+        assert_eq!(read_with, [installed(READER), installed_with(language)]);
+    }
+}
+
+/// Tags of languages that engine has no data for: one Xynolog supports, other
+/// Chinese than the one it has data for, and two that name none Xynolog does.
+const NOT_TAKEN: [&str; 4] = ["fr", "zh-CN", "qaa", "en_US"];
+
+#[tokio::test]
+async fn a_scan_in_a_language_the_engine_has_no_data_for_is_declined_and_no_image_is_decoded() {
+    for tag in NOT_TAKEN {
+        let stated = document(vec![painting(vec![scan(1)]), painting(vec![])]);
+        let (derived, read_with) = derived_in(Some(tag), stated).await;
+        assert_eq!(
+            derived.outcome,
+            declined(ExtractionDeclinedReason::LanguageNotTaken),
+            "{tag}"
+        );
+        assert!(derived.decoded().is_empty(), "{tag}");
+        assert!(derived.asked().is_empty(), "{tag}");
+        assert_eq!(read_with, [installed(READER)], "{tag}");
+    }
+}
+
+#[tokio::test]
+async fn a_document_no_image_of_which_would_be_read_is_declined_for_that_whatever_its_language() {
+    for images in [vec![], vec![stating(8000, 6001)]] {
+        let (derived, _) = derived_in(Some("fr"), scanned(images)).await;
+        assert_eq!(derived.outcome, no_text_layer());
+    }
+}
+
+#[tokio::test]
+async fn pages_with_text_are_read_whatever_the_language_and_the_scans_beside_them_are_named_unread()
+{
+    for tag in NOT_TAKEN {
+        let (derived, read_with) = derived_in(Some(tag), mixed()).await;
+        let ExtractionOutcome::ExtractedText(out) = &derived.outcome else {
+            panic!("{tag} declined: {:?}", derived.outcome);
+        };
+        assert_eq!(out.text, "native page text\n\n\n", "{tag}");
+        assert_eq!(out.pdf_class, Some(PdfClass::C), "{tag}");
+        assert_eq!(out.method, ExtractionMethod::PdfTextLayer, "{tag}");
+        assert_eq!(out.unread_pages, Some(vec![2]), "{tag}");
+        assert!(derived.decoded().is_empty(), "{tag}");
+        assert_eq!(read_with, [installed(READER)], "{tag}");
+
+        let (derived, _) = derived_in(Some(tag), document(vec![page_of(&["text"])])).await;
+        assert!(
+            matches!(&derived.outcome, ExtractionOutcome::ExtractedText(out)
+                if out.pdf_class == Some(PdfClass::A) && out.unread_pages.is_none()),
+            "{tag}: {:?}",
+            derived.outcome
+        );
+    }
+}
+
 // ── Letting go of a document ───────────────────────────────────────────
 
 /// An engine that never answers.
 struct Unanswering;
 
 impl OcrEngine for Unanswering {
+    type Data = ();
+
     fn name(&self) -> &'static str {
         "unanswering"
     }
@@ -1350,11 +1457,19 @@ impl OcrEngine for Unanswering {
         Ok(installed(self.name()))
     }
 
+    fn data_for(&self, _: Language) -> Option<&()> {
+        Some(&())
+    }
+
+    async fn installed_with(&self, _: &()) -> Result<Installed, ProgramFailed> {
+        self.installed().await
+    }
+
     fn longest_run(&self) -> Duration {
         LONGEST_RUN
     }
 
-    async fn read(&self, _: Pixels, _: &DocumentTime) -> Result<OcrRead, ProgramFailed> {
+    async fn read(&self, _: Pixels, _: &(), _: &DocumentTime) -> Result<OcrRead, ProgramFailed> {
         std::future::pending().await
     }
 }
@@ -1372,7 +1487,7 @@ async fn a_document_is_let_go_of_once_it_is_read_and_once_it_is_declined() {
 async fn a_derivation_given_up_while_the_engine_reads_lets_the_document_go() {
     let extractor = PdfExtractor::new(reader_of(Ok(scanned(vec![scan(1)]))), Unanswering);
     let waiter = Waiter::default();
-    let mut derivation = Box::pin(extractor.extract(content().await, &waiter));
+    let mut derivation = Box::pin(extractor.extract(content().await, None, &waiter));
     let mut context = Context::from_waker(Waker::noop());
     assert!(derivation.as_mut().poll(&mut context).is_pending());
     assert!(extractor.reader().closed().is_empty());
@@ -1573,7 +1688,7 @@ async fn a_document_nobody_waits_for_any_longer_is_left_off_at_the_next_page() {
         let extractor = PdfExtractor::new(reader_of(Ok(stated.clone())), engine_reading(&[]));
         let waiter = Waiter::until(until);
         assert_eq!(
-            extractor.extract(content().await, &waiter).await,
+            extractor.extract(content().await, None, &waiter).await,
             Ok(Extraction::LeftOff),
             "after {until} pages"
         );
@@ -1592,11 +1707,13 @@ async fn the_programs_a_document_was_read_with_are_said_beside_the_outcome() {
         ),
         (
             scanned(vec![scan(1)]),
-            vec![installed(READER), installed(ENGINE)],
+            vec![installed(READER), installed_with(Language::english())],
         ),
     ] {
         let extractor = PdfExtractor::new(reader_of(Ok(stated)), engine_reading(&[]));
-        let read = extractor.extract(content().await, &Waiter::default()).await;
+        let read = extractor
+            .extract(content().await, None, &Waiter::default())
+            .await;
         let Ok(Extraction::Read { read_with, .. }) = read else {
             panic!("the document is read: {read:?}");
         };
@@ -1663,7 +1780,7 @@ async fn a_program_that_ends_before_it_says_what_it_is_is_asked_once_more() {
         let reader = Asked(Mutex::new(failing.into()));
         let extractor = PdfExtractor::new(reader, engine_reading(&[]));
         let waiter = Waiter::default();
-        let read = extractor.extract(content().await, &waiter);
+        let read = extractor.extract(content().await, None, &waiter);
         assert_eq!(read.await, expected);
         assert_eq!(waiter.ended_early().len(), ended_early);
     }

@@ -158,7 +158,13 @@ async fn a_pdf_that_was_declined_or_whose_text_is_blank_completes_the_job_with_t
         declined(&rig).await,
         json!({ "declined": true, "reason": "empty" })
     );
-    for reason in ["encrypted", "corrupt", "no-text-layer", "too-large"] {
+    for reason in [
+        "encrypted",
+        "corrupt",
+        "no-text-layer",
+        "too-large",
+        "language-not-taken",
+    ] {
         let outcome = json!({ "kind": "declined", "declined": reason });
         let rig = Rig::of_pdf().with_text(outcome);
         assert_eq!(
