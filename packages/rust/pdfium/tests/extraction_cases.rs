@@ -8,9 +8,9 @@
 //! nothing. The documents are the files in the directory the table's
 //! `fixtures` names.
 //!
-//! The table's `heldBeside` names two documents it has no case of: one that
-//! asks for a password, and a scan whose pixels have words in them. Each has a
-//! test here of its own.
+//! The table's `heldBeside` names three documents it has no case of: one that
+//! asks for a password, and two scans whose pixels have words in them, one in
+//! English and one in German. Each has a test here of its own.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -57,8 +57,9 @@ fn count(stated: i64) -> u64 {
     u64::try_from(stated).unwrap_or_else(|_| panic!("{stated} is no count"))
 }
 
-/// What the Worker's own reader and engine derive of a document.
-async fn derived(document: Vec<u8>) -> ExtractionOutcome {
+/// What the Worker's own reader and engine derive of a document whose resource
+/// states the language `tag`, if any.
+async fn derived(document: Vec<u8>, tag: Option<&str>) -> ExtractionOutcome {
     let reader = PdfiumReader::running(
         PathBuf::from(env!("CARGO_BIN_EXE_xynolog-pdfium")),
         Arc::new(Semaphore::new(1)),
@@ -72,7 +73,7 @@ async fn derived(document: Vec<u8>) -> ExtractionOutcome {
     let pdf = PdfFile::of(&document)
         .await
         .expect("the document is written");
-    let read = tokio::time::timeout(WITHIN, extractor.extract(pdf, &waiter))
+    let read = tokio::time::timeout(WITHIN, extractor.extract(pdf, tag, &waiter))
         .await
         .unwrap_or_else(|_| panic!("the document was not derived within {WITHIN:?}"))
         .expect("neither the reader nor the engine fails");
@@ -173,11 +174,13 @@ async fn every_document_of_the_table_comes_to_what_the_table_states_of_it() {
     for case in &table.cases {
         let (why, found) = match case {
             WorkerExtractionCasesCasesItem::Read(case) => {
-                let outcome = derived(committed(&table, &case.fixture)).await;
+                let document = committed(&table, &case.fixture);
+                let outcome = derived(document, case.language.as_deref()).await;
                 (&case.why, differences(case, &outcome))
             }
             WorkerExtractionCasesCasesItem::FileDeclined(case) => {
-                let outcome = derived(committed(&table, &case.fixture)).await;
+                let document = committed(&table, &case.fixture);
+                let outcome = derived(document, case.language.as_deref()).await;
                 (&case.why, declined_as(case.declined.as_str(), &outcome))
             }
             WorkerExtractionCasesCasesItem::BytesDeclined(case) => {
@@ -189,7 +192,7 @@ async fn every_document_of_the_table_comes_to_what_the_table_states_of_it() {
                         vec![0; usize::try_from(made.length).expect("a length is a size")]
                     }
                 };
-                let outcome = derived(document).await;
+                let outcome = derived(document, None).await;
                 (&case.why, declined_as(case.declined.as_str(), &outcome))
             }
         };
@@ -206,6 +209,14 @@ async fn every_document_of_the_table_comes_to_what_the_table_states_of_it() {
     );
 }
 
+/// The text of a document that has one.
+fn extracted(outcome: ExtractionOutcome) -> ExtractedText {
+    match outcome {
+        ExtractionOutcome::ExtractedText(read) => read,
+        declined => panic!("declined: {declined:?}"),
+    }
+}
+
 /// Where an outcome is not the document declined by the name `stated`.
 fn declined_as(stated: &str, outcome: &ExtractionOutcome) -> Vec<String> {
     match outcome {
@@ -219,7 +230,7 @@ fn declined_as(stated: &str, outcome: &ExtractionOutcome) -> Vec<String> {
 #[test]
 fn every_committed_fixture_has_a_case_in_the_table_or_beside_it() {
     let table = table();
-    let mut made: Vec<String> = std::fs::read_dir(fixtures(&table))
+    let made: BTreeSet<String> = std::fs::read_dir(fixtures(&table))
         .expect("the fixtures directory reads")
         .map(|entry| {
             entry
@@ -230,8 +241,8 @@ fn every_committed_fixture_has_a_case_in_the_table_or_beside_it() {
         })
         .filter(|name| name.ends_with(".pdf"))
         .collect();
-    made.sort();
-    let mut stated: Vec<String> = table
+    // A document has a case for each language it is read in.
+    let stated: BTreeSet<String> = table
         .cases
         .iter()
         .filter_map(|case| match case {
@@ -242,16 +253,16 @@ fn every_committed_fixture_has_a_case_in_the_table_or_beside_it() {
         .chain([
             table.held_beside.encrypted.clone(),
             table.held_beside.legible_scan.clone(),
+            table.held_beside.legible_german_scan.clone(),
         ])
         .collect();
-    stated.sort();
     assert_eq!(stated, made);
 }
 
 #[tokio::test]
 async fn a_document_that_asks_for_a_password_is_declined_as_encrypted() {
     let table = table();
-    let outcome = derived(committed(&table, &table.held_beside.encrypted)).await;
+    let outcome = derived(committed(&table, &table.held_beside.encrypted), None).await;
     assert_eq!(
         declined_as(ExtractionDeclinedReason::Encrypted.as_str(), &outcome),
         Vec::<String>::new()
@@ -262,10 +273,8 @@ async fn a_document_that_asks_for_a_password_is_declined_as_encrypted() {
 async fn a_scan_whose_pixels_have_words_is_read_by_the_engine_and_each_word_is_an_item_on_its_page()
 {
     let table = table();
-    let outcome = derived(committed(&table, &table.held_beside.legible_scan)).await;
-    let ExtractionOutcome::ExtractedText(read) = &outcome else {
-        panic!("declined: {outcome:?}");
-    };
+    let scan = committed(&table, &table.held_beside.legible_scan);
+    let read = extracted(derived(scan, None).await);
     assert_eq!(read.pdf_class, Some(PdfClass::B));
     assert_eq!(read.method, ExtractionMethod::Ocr);
     assert_eq!(read.unread_pages, None);
@@ -276,7 +285,7 @@ async fn a_scan_whose_pixels_have_words_is_read_by_the_engine_and_each_word_is_a
             read.text
         );
         assert!(
-            items_having(read, word, 1) > 0,
+            items_having(&read, word, 1) > 0,
             "an item on page 1 that has the word {word}"
         );
     }
@@ -287,4 +296,30 @@ async fn a_scan_whose_pixels_have_words_is_read_by_the_engine_and_each_word_is_a
         .as_ref()
         .expect("how sure the engine was is stated");
     assert_eq!(confidence.total_words, read.items.len() as u64);
+}
+
+#[tokio::test]
+async fn a_scan_in_german_is_read_with_german_s_letters_and_by_a_reader_of_english_is_not() {
+    let table = table();
+    let scan = committed(&table, &table.held_beside.legible_german_scan);
+    let words = ["Grüße", "aus", "Köln", "Die", "Straße", "führt"];
+    let read = extracted(derived(scan.clone(), Some("de-CH")).await);
+    assert_eq!(read.pdf_class, Some(PdfClass::B));
+    assert_eq!(read.text, "Grüße aus Köln\nDie Straße führt");
+    for word in words {
+        assert_eq!(items_having(&read, word, 1), 1, "{word}");
+    }
+    // Were the language not gone by, this would read the same.
+    let in_english = extracted(derived(scan, None).await);
+    assert!(!in_english.text.contains("Straße"), "{:?}", in_english.text);
+}
+
+#[tokio::test]
+async fn a_scan_in_a_language_that_nobody_here_has_data_for_is_declined() {
+    let table = table();
+    let scan = committed(&table, &table.held_beside.legible_scan);
+    assert_eq!(
+        declined_as("language-not-taken", &derived(scan, Some("qaa")).await),
+        Vec::<String>::new()
+    );
 }

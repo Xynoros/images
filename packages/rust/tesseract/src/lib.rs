@@ -6,12 +6,17 @@
 //!
 //! **How it is asked.** `tesseract stdin stdout --oem 1 --psm 3 -c
 //! textord_tabfind_vertical_text_ratio=0.9 -c tessedit_create_txt=1 -l eng
-//! tsv`, with the image as a PNG on its standard input: the English data, the
-//! neural engine alone (`--oem 1`), and the layout of the page found by the
-//! program itself (`--psm 3`). The engine is named because the program's own
-//! choice follows the data it finds: given data that holds its older engine
-//! as well, it runs the two together, and reads other words out of the same
-//! pixels.
+//! tsv`, with the image as a PNG on its standard input: the data of the
+//! image's language, here English, the neural engine alone (`--oem 1`), and
+//! the layout of the page found by the program itself (`--psm 3`). The engine
+//! is named because the program's own choice follows the data it finds: given
+//! data that holds its older engine as well, it runs the two together, and
+//! reads other words out of the same pixels.
+//!
+//! **Which data it reads with** is what `languages.json` states of the
+//! language, in the order it states it: `-l jpn+jpn_vert` for Japanese, whose
+//! lines can run down the page. Chinese in traditional characters has data of
+//! its own. A language that file has not is read with none.
 //!
 //! The first setting is of the layout. A page on which more than that part of
 //! the lines look as if they run down it is read as one whose lines do. The
@@ -50,15 +55,17 @@
 //! itself: it warns there of an image that states no resolution, as these do
 //! not. A caller who stops waiting for an image ends the program reading it.
 //!
-//! **Its version** is the program's, which is the first line
-//! `tesseract --version` prints, less the program's name, and the first eight
-//! characters of the SHA-256 of the English data it reads. The data is the
-//! file `eng.traineddata` in the directory `tesseract --list-langs` names in
-//! the first line it prints (`List of available languages in "..." (2):`). It
-//! is asked once.
+//! **Its version** is the first line `tesseract --version` prints, less the
+//! program's name. With the data of a language it is that and, for each file
+//! of the data, its name and the first eight characters of its SHA-256:
+//! `5.5.1+eng-7d4322bd`. `jpn` is the file `jpn.traineddata` in the directory
+//! `tesseract --list-langs` names in the first line it prints (`List of
+//! available languages in "..." (2):`). The program is asked each once, and a
+//! file is read for its digest once.
 
 #![forbid(unsafe_code)]
 
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -67,6 +74,7 @@ use std::time::Duration;
 use tokio::sync::{OnceCell, Semaphore};
 use xynolog::timing::READER_TIMEOUT;
 use xynolog_bounded_program::{Asked, Input, Limits, Program};
+use xynolog_pdf_text::language::Language;
 use xynolog_pdf_text::ocr_engine::{OcrEngine, OcrLine, OcrParagraph, OcrRead, OcrWord, Rect};
 use xynolog_pdf_text::pdf_reader::Pixels;
 use xynolog_pdf_text::png::png;
@@ -74,25 +82,33 @@ use xynolog_pdf_text::program::{DocumentTime, Installed, ProgramFailed};
 
 /// The program, as it is named in what fails.
 const PROGRAM: &str = "tesseract";
-const LANGUAGE: &str = "eng";
 
-/// What the program is run with to read one image: see the crate's
-/// documentation.
-const READ: [&str; 13] = [
-    "stdin",
-    "stdout",
-    "--oem",
-    "1",
-    "--psm",
-    "3",
-    "-c",
-    "textord_tabfind_vertical_text_ratio=0.9",
-    "-c",
-    "tessedit_create_txt=1",
-    "-l",
-    LANGUAGE,
-    "tsv",
-];
+/// Which data each language is read with, by the language's code: see its own
+/// `$comment`.
+const LANGUAGES: &str = include_str!("../languages.json");
+
+/// What `languages.json` calls Chinese in traditional characters.
+const TRADITIONAL_CHINESE: &str = "zh-Hant";
+
+/// What the program is run with to read one image in the language of `data`: see
+/// the crate's documentation.
+fn read_with(data: &str) -> [&str; 13] {
+    [
+        "stdin",
+        "stdout",
+        "--oem",
+        "1",
+        "--psm",
+        "3",
+        "-c",
+        "textord_tabfind_vertical_text_ratio=0.9",
+        "-c",
+        "tessedit_create_txt=1",
+        "-l",
+        data,
+        "tsv",
+    ]
+}
 
 /// The first row of the table the program prints.
 const COLUMNS: [&str; 12] = [
@@ -135,10 +151,42 @@ const QUOTED: usize = 400;
 /// The numbers of a line's page, block and paragraph, and its own.
 type LineKey = (i64, i64, i64, i64);
 
+/// The data that the images in one language are read with.
+pub struct LanguageData {
+    /// The names of its files, in the order the program is told them.
+    names: Vec<String>,
+    /// Each of its files, by its name and the start of its SHA-256, once it was
+    /// asked for.
+    stamp: OnceCell<String>,
+}
+
+impl LanguageData {
+    /// The names of its files, as the program is told them.
+    fn named(&self) -> String {
+        self.names.join("+")
+    }
+}
+
+/// What `languages.json` states of each language, by what it calls it.
+fn languages() -> HashMap<String, LanguageData> {
+    let mut pin: Value = serde_json::from_str(LANGUAGES).expect("languages.json is JSON");
+    let stated: HashMap<String, Vec<String>> = serde_json::from_value(pin["languages"].take())
+        .expect("languages.json names each language's data");
+    let data = |(language, names)| {
+        let stamp = OnceCell::new();
+        (language, LanguageData { names, stamp })
+    };
+    stated.into_iter().map(data).collect()
+}
+
 /// Reads images with the `tesseract` program. See the crate's documentation.
 pub struct TesseractEngine {
     program: Program,
-    installed: OnceCell<Installed>,
+    languages: HashMap<String, LanguageData>,
+    /// The number of the program's version.
+    number: OnceCell<String>,
+    /// The directory of the language data.
+    directory: OnceCell<PathBuf>,
 }
 
 impl TesseractEngine {
@@ -147,7 +195,9 @@ impl TesseractEngine {
     pub fn running(path: PathBuf, turns: Arc<Semaphore>) -> TesseractEngine {
         TesseractEngine {
             program: program(path, turns),
-            installed: OnceCell::new(),
+            languages: languages(),
+            number: OnceCell::new(),
+            directory: OnceCell::new(),
         }
     }
 }
@@ -174,31 +224,56 @@ fn program(path: PathBuf, turns: Arc<Semaphore>) -> Program {
 }
 
 impl OcrEngine for TesseractEngine {
+    type Data = LanguageData;
+
     fn name(&self) -> &'static str {
         PROGRAM
     }
 
+    fn data_for(&self, language: Language) -> Option<&LanguageData> {
+        self.languages.get(if language.is_traditional_chinese() {
+            TRADITIONAL_CHINESE
+        } else {
+            language.code()
+        })
+    }
+
     async fn installed(&self) -> Result<Installed, ProgramFailed> {
-        let asked = self.installed.get_or_try_init(async || {
-            Ok(Installed {
-                name: PROGRAM,
-                version: version(&self.program).await?,
-            })
-        });
-        asked.await.cloned()
+        let number = self.number.get_or_try_init(|| number(&self.program));
+        Ok(Installed {
+            name: PROGRAM,
+            version: number.await?.clone(),
+        })
+    }
+
+    async fn installed_with(&self, data: &LanguageData) -> Result<Installed, ProgramFailed> {
+        let Installed { name, version } = self.installed().await?;
+        let directory = self.directory.get_or_try_init(|| directory(&self.program));
+        let directory = directory.await?;
+        let stamp = data.stamp.get_or_try_init(|| stamp(directory, &data.names));
+        Ok(Installed {
+            name,
+            version: format!("{version}+{}", stamp.await?),
+        })
     }
 
     fn longest_run(&self) -> Duration {
         READER_TIMEOUT
     }
 
-    async fn read(&self, image: Pixels, time: &DocumentTime) -> Result<OcrRead, ProgramFailed> {
+    async fn read(
+        &self,
+        image: Pixels,
+        data: &LanguageData,
+        time: &DocumentTime,
+    ) -> Result<OcrRead, ProgramFailed> {
         // Deflating an image is work for a processor, and is done off the
         // task's thread.
         let encoded = tokio::task::spawn_blocking(move || png(&image))
             .await
             .expect("deflating an image does not panic");
-        read(&printed(&self.program, &READ, encoded, time).await?)
+        let data = data.named();
+        read(&printed(&self.program, &read_with(&data), encoded, time).await?)
     }
 }
 
@@ -393,23 +468,30 @@ fn first_line(printed: &str) -> &str {
     printed.split_once('\n').map_or(printed, |(first, _)| first)
 }
 
-/// The version of the program that is installed, and of the data it reads.
-async fn version(program: &Program) -> Result<String, ProgramFailed> {
-    // It is asked of no document, and has no document's time.
-    let time = DocumentTime::of(READER_TIMEOUT * 2);
-    let printed_version = printed(program, &["--version"], Vec::new(), &time).await?;
-    let named = first_line(&printed_version);
-    let number = match named.split_once(' ') {
-        Some((PROGRAM, number)) if !number.is_empty() => number,
-        _ => {
-            return Err(ProgramFailed::Ended(format!(
-                "`{PROGRAM} --version` did not begin with the program's name and its version: {named:?}"
-            )));
-        }
-    };
-    let printed_languages = printed(program, &["--list-langs"], Vec::new(), &time).await?;
-    let listed = first_line(&printed_languages);
-    let data = listed
+/// What the program prints of itself, asked by `asked`. It is asked of no
+/// document, and has no document's time.
+async fn said(program: &Program, asked: &str) -> Result<String, ProgramFailed> {
+    let time = DocumentTime::of(READER_TIMEOUT);
+    printed(program, &[asked], Vec::new(), &time).await
+}
+
+/// The number of the version of the program that is installed.
+async fn number(program: &Program) -> Result<String, ProgramFailed> {
+    let printed = said(program, "--version").await?;
+    let named = first_line(&printed);
+    match named.split_once(' ') {
+        Some((PROGRAM, number)) if !number.is_empty() => Ok(number.to_owned()),
+        _ => Err(ProgramFailed::Ended(format!(
+            "`{PROGRAM} --version` did not begin with the program's name and its version: {named:?}"
+        ))),
+    }
+}
+
+/// The directory of the program's language data.
+async fn directory(program: &Program) -> Result<PathBuf, ProgramFailed> {
+    let printed = said(program, "--list-langs").await?;
+    let listed = first_line(&printed);
+    listed
         .strip_prefix(LISTED.0)
         .and_then(|rest| rest.strip_suffix(LISTED.1))
         .and_then(|rest| rest.rsplit_once("\" ("))
@@ -418,18 +500,28 @@ async fn version(program: &Program) -> Result<String, ProgramFailed> {
                 && !count.is_empty()
                 && count.bytes().all(|byte| byte.is_ascii_digit())
         })
-        .map(|(directory, _)| Path::new(directory).join(format!("{LANGUAGE}.traineddata")))
+        .map(|(directory, _)| PathBuf::from(directory))
         .ok_or_else(|| {
             ProgramFailed::Ended(format!(
                 "`{PROGRAM} --list-langs` did not begin by naming the directory of its language data: {listed:?}"
             ))
-        })?;
-    // Hashing the data is reading a file of some twenty megabytes, and is done
-    // off the task's thread.
-    let digest = tokio::task::spawn_blocking(move || sha256(&data))
-        .await
-        .expect("hashing the language data does not panic")?;
-    Ok(format!("{number}+{LANGUAGE}-{}", &digest[..8]))
+        })
+}
+
+/// The data of these `names` that is in `directory`, each by its name and the
+/// first eight characters of its SHA-256.
+async fn stamp(directory: &Path, names: &[String]) -> Result<String, ProgramFailed> {
+    let mut stamped = Vec::new();
+    for name in names {
+        let file = directory.join(format!("{name}.traineddata"));
+        // Hashing the data is reading a file of some megabytes, and is done off
+        // the task's thread.
+        let digest = tokio::task::spawn_blocking(move || sha256(&file))
+            .await
+            .expect("hashing the language data does not panic")?;
+        stamped.push(format!("{name}-{}", &digest[..8]));
+    }
+    Ok(stamped.join("+"))
 }
 
 fn sha256(data: &Path) -> Result<String, ProgramFailed> {

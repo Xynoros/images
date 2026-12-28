@@ -12,6 +12,7 @@
 //! No type of an engine's library appears here, and no engine reaches the
 //! network: its language data is installed with it.
 
+use crate::language::Language;
 use crate::pdf_reader::Pixels;
 use crate::program::{DocumentTime, Installed, ProgramFailed};
 use std::time::Duration;
@@ -62,22 +63,36 @@ pub struct OcrRead {
 
 /// What reads images. Every engine has these members and no others.
 pub trait OcrEngine: Send + Sync {
+    /// What it reads the images of one language with.
+    type Data: Send + Sync;
+
     /// What its program is called.
     fn name(&self) -> &'static str;
 
-    /// Its program, as it says it is, asked the first time this is. The
-    /// version is its language data's too: other data reads other text out of
-    /// the same pixels.
+    /// What it reads an image in `language` with. None where it has no data for
+    /// that: with another language's it would read other characters.
+    fn data_for(&self, language: Language) -> Option<&Self::Data>;
+
+    /// Its program, as it says it is, asked the first time this is. It says
+    /// nothing of any language's data.
     fn installed(&self) -> impl Future<Output = Result<Installed, ProgramFailed>> + Send;
+
+    /// Its program and `data`, asked the first time this is. The version is that
+    /// of both: other data reads other text out of the same pixels.
+    fn installed_with(
+        &self,
+        data: &Self::Data,
+    ) -> impl Future<Output = Result<Installed, ProgramFailed>> + Send;
 
     /// The most time one run of it takes.
     fn longest_run(&self) -> Duration;
 
-    /// What is read of one image, in the document's `time`. Decoded, an image
-    /// can be 144 MB, so an engine is never handed two at once.
+    /// What is read of one image with `data`, in the document's `time`. Decoded,
+    /// an image can be 144 MB, so an engine is never handed two at once.
     fn read(
         &self,
         image: Pixels,
+        data: &Self::Data,
         time: &DocumentTime,
     ) -> impl Future<Output = Result<OcrRead, ProgramFailed>> + Send;
 }

@@ -164,6 +164,7 @@ pub(crate) fn declined_as(reason: ExtractionDeclinedReason) -> JobDeclinedReason
         ExtractionDeclinedReason::Encrypted => JobDeclinedReason::Encrypted,
         ExtractionDeclinedReason::Corrupt => JobDeclinedReason::Corrupt,
         ExtractionDeclinedReason::TooLarge => JobDeclinedReason::TooLarge,
+        ExtractionDeclinedReason::LanguageNotTaken => JobDeclinedReason::LanguageNotTaken,
     }
 }
 

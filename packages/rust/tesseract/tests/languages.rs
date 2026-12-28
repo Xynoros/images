@@ -3,8 +3,14 @@
 
 use serde_json::Value;
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::process::Command;
+use std::sync::Arc;
+use tokio::sync::Semaphore;
 use xynolog::locales::LOCALES;
+use xynolog_pdf_text::language::Language;
+use xynolog_pdf_text::ocr_engine::OcrEngine;
+use xynolog_tesseract::TesseractEngine;
 
 /// Chinese in traditional characters: the one language with data of its own
 /// that is no language of the SDK's.
@@ -40,6 +46,13 @@ fn every_language_the_sdk_knows_has_data_and_no_other_has() {
         .collect();
     known.insert(TRADITIONAL_CHINESE.to_owned());
     assert_eq!(keys(&pin()["languages"]), known);
+    // And the engine finds it by a tag that names the language.
+    let turns = Arc::new(Semaphore::new(1));
+    let engine = TesseractEngine::running(PathBuf::from("/usr/bin/tesseract"), turns);
+    for tag in &known {
+        let language = Language::named(tag).unwrap_or_else(|| panic!("{tag} names none"));
+        assert!(engine.data_for(language).is_some(), "{tag}");
+    }
 }
 
 #[test]

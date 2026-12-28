@@ -91,7 +91,7 @@ COPY packages/rust/steward/Cargo.toml packages/rust/steward/
 COPY packages/rust/steward/src packages/rust/steward/src
 COPY packages/rust/supervisor/Cargo.toml packages/rust/supervisor/
 COPY packages/rust/supervisor/src packages/rust/supervisor/src
-COPY packages/rust/tesseract/Cargo.toml packages/rust/tesseract/
+COPY packages/rust/tesseract/Cargo.toml packages/rust/tesseract/languages.json packages/rust/tesseract/
 COPY packages/rust/tesseract/src packages/rust/tesseract/src
 COPY packages/rust/text/Cargo.toml packages/rust/text/
 COPY packages/rust/text/src packages/rust/text/src

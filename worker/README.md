@@ -43,9 +43,11 @@ made it gives its text there and then.
 
 A job for a text reads the PDF its resource displays, and adds the text to the resource: the
 words, and where on its page each is. A page that has no words of its own is a picture of one, so
-its images are read. A PDF that has no text to give, being encrypted, too large, or a form, is
-added as declined, with the reason, so that nobody asks again. A job that finds the text already
-there, or the PDF since replaced, ends well and adds nothing.
+its images are read, in the language that the resource states, and in English where it states
+none. A PDF that has no text to give, being encrypted, too large, or a scan in a language that
+`tesseract` has no data for here, is added as declined, with the reason, so that nobody asks
+again. A job that finds the text already there, or the PDF since replaced, ends well and adds
+nothing.
 
 A PDF is somebody else's file, and may crash what opens it, or have it run without end. So:
 

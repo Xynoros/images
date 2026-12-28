@@ -81,6 +81,17 @@ fn image() -> Pixels {
     Pixels::new(1, 1, vec![0xFF; 3]).expect("one pixel")
 }
 
+/// The data an image in the language `tag` names is read with.
+fn data<'a>(engine: &'a TesseractEngine, tag: &str) -> &'a LanguageData {
+    let language = Language::named(tag).unwrap_or_else(|| panic!("{tag} names no language"));
+    let data = engine.data_for(language);
+    data.unwrap_or_else(|| panic!("{tag} has no data"))
+}
+
+fn english(engine: &TesseractEngine) -> &LanguageData {
+    data(engine, "en")
+}
+
 /// Time enough for whatever a test runs.
 fn ample() -> DocumentTime {
     DocumentTime::of(Duration::from_secs(600))
@@ -114,7 +125,7 @@ async fn a_program_that_is_not_installed_fails_by_its_name() {
         why.contains("`tesseract` program is not installed"),
         "{why}"
     );
-    let why = unstarted(engine.read(image(), &ample()).await);
+    let why = unstarted(engine.read(image(), english(&engine), &ample()).await);
     assert!(
         why.contains("`tesseract` program is not installed"),
         "{why}"
@@ -125,7 +136,7 @@ async fn a_program_that_is_not_installed_fails_by_its_name() {
 async fn a_program_that_exits_with_a_failure_fails_with_what_it_said() {
     let stand_in = StandIn::new("exits").await;
     let engine = stand_in.engine(&format!("{TAKES_ALL}\necho 'no such language' >&2\nexit 3"));
-    let why = failure(engine.read(image(), &ample()).await);
+    let why = failure(engine.read(image(), english(&engine), &ample()).await);
     assert_eq!(
         why,
         "`tesseract stdin stdout --oem 1 --psm 3 -c textord_tabfind_vertical_text_ratio=0.9 \
@@ -138,7 +149,7 @@ async fn the_program_is_told_to_work_on_one_thread() {
     let stand_in = StandIn::new("one-thread").await;
     let says = "echo \"its threads: $OMP_THREAD_LIMIT\" >&2\nexit 3";
     let engine = stand_in.engine(&format!("{TAKES_ALL}\n{says}"));
-    let why = failure(engine.read(image(), &ample()).await);
+    let why = failure(engine.read(image(), english(&engine), &ample()).await);
     assert!(why.ends_with("exited with 3: its threads: 1"), "{why}");
 }
 
@@ -190,7 +201,8 @@ async fn a_program_that_prints_what_is_no_table_with_its_text_fails_by_its_name(
                 + "\nprintf 'level\\tpage_num\\tblock_num\\tpar_num\\tline_num\\tword_num\\tleft\\ttop\\twidth\\theight\\tconf\\ttext'",
         ),
     ] {
-        let why = failure(stand_in.engine(&script).read(image(), &ample()).await);
+        let engine = stand_in.engine(&script);
+        let why = failure(engine.read(image(), english(&engine), &ample()).await);
         assert!(
             why.contains("`tesseract` program printed what is no TSV"),
             "{what}: {why}"
@@ -249,7 +261,7 @@ async fn a_table_is_read_as_its_paragraphs_of_lines_of_words() {
         }],
     };
     assert_eq!(
-        engine.read(image(), &ample()).await,
+        engine.read(image(), english(&engine), &ample()).await,
         Ok(OcrRead {
             paragraphs: vec![first, second]
         })
@@ -281,7 +293,7 @@ async fn characters_the_program_hands_over_one_by_one_are_after_a_space_where_it
     ];
     let engine = stand_in.engine(&printing(&rows, "대한민국은 민주공화국이다.\n"));
     let read = engine
-        .read(image(), &ample())
+        .read(image(), english(&engine), &ample())
         .await
         .expect("the image is read");
     let words = &read.paragraphs[0].lines[0].words;
@@ -295,45 +307,79 @@ async fn characters_the_program_hands_over_one_by_one_are_after_a_space_where_it
 }
 
 /// A stand-in that answers `--version` and `--list-langs` as the program
-/// does, with English data of `data` in the test's directory.
-fn installed(stand_in: &StandIn, version: &str, listed: &str, data: &[u8]) -> PathBuf {
-    std::fs::write(stand_in.directory.join("eng.traineddata"), data).expect("the data is written");
+/// does, with these files of data in the test's directory, each by its name.
+fn installed(stand_in: &StandIn, version: &str, listed: &str, files: &[(&str, &str)]) -> PathBuf {
+    for (name, content) in files {
+        let file = stand_in.directory.join(format!("{name}.traineddata"));
+        std::fs::write(file, content).expect("the data is written");
+    }
     stand_in.installed(&format!(
         "case \"$1\" in\n--version) printf '{version}\\n leptonica-1.85.0\\n' ;;\n--list-langs) printf '{listed}\\neng\\n' ;;\nesac"
     ))
 }
 
-#[tokio::test]
-async fn its_version_is_the_program_s_and_the_first_of_its_english_data_s_sha256() {
-    let stand_in = StandIn::new("version").await;
-    let listed = format!(
-        "List of available languages in \"{}/\" (1):",
+/// What the program prints first of the languages in the test's directory.
+fn listing(stand_in: &StandIn) -> String {
+    format!(
+        "List of available languages in \"{}/\" (3):",
         stand_in.directory.display()
-    );
-    let program = installed(&stand_in, "tesseract 5.5.1", &listed, b"english");
+    )
+}
+
+#[tokio::test]
+async fn its_version_is_the_program_s_and_of_a_language_the_first_of_each_file_s_sha256_too() {
+    let stand_in = StandIn::new("version").await;
+    let files = [
+        ("eng", "english"),
+        ("jpn", "across"),
+        ("jpn_vert", "down the page"),
+    ];
+    let program = installed(&stand_in, "tesseract 5.5.1", &listing(&stand_in), &files);
     let engine = TesseractEngine::running(program, Arc::new(Semaphore::new(1)));
-    // sha256("english") is f5c0d6...
-    let digest: String = Sha256::digest(b"english")
-        .iter()
-        .take(4)
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    assert_eq!(
-        engine.installed().await,
+    let of = |version: &str| {
         Ok(Installed {
             name: "tesseract",
-            version: format!("5.5.1+eng-{digest}"),
+            version: version.to_owned(),
         })
+    };
+    // Whoever asks for the program alone is told of no data, and none has to be there.
+    assert_eq!(engine.installed().await, of("5.5.1"));
+    assert_eq!(
+        engine.installed_with(english(&engine)).await,
+        of("5.5.1+eng-b6234d2e")
     );
+    assert_eq!(
+        engine.installed_with(data(&engine, "ja-JP")).await,
+        of("5.5.1+jpn-deb538b5+jpn_vert-e2e2e03a")
+    );
+}
+
+#[tokio::test]
+async fn an_image_is_read_with_the_data_of_its_language() {
+    let stand_in = StandIn::new("told").await;
+    let engine = stand_in.engine(&format!("{TAKES_ALL}\necho \"$*\" >&2\nexit 3"));
+    for (tag, told) in [
+        ("en-US", "-l eng tsv"),
+        ("de-CH", "-l deu tsv"),
+        ("nb", "-l nor tsv"),
+        ("ja", "-l jpn+jpn_vert tsv"),
+        ("zh", "-l chi_sim+chi_sim_vert tsv"),
+        ("zh-TW", "-l chi_tra+chi_tra_vert tsv"),
+    ] {
+        let why = failure(engine.read(image(), data(&engine, tag), &ample()).await);
+        assert!(why.ends_with(told), "{tag}: {why}");
+    }
 }
 
 #[tokio::test]
 async fn a_program_that_does_not_say_its_version_or_where_its_data_is_fails() {
     let stand_in = StandIn::new("unversioned").await;
-    let listed = format!(
-        "List of available languages in \"{}/\" (1):",
-        stand_in.directory.display()
-    );
+    let listed = listing(&stand_in);
+    let with_english = async |version: &str, listed: &str| {
+        let program = installed(&stand_in, version, listed, &[("eng", "english")]);
+        let engine = TesseractEngine::running(program, Arc::new(Semaphore::new(1)));
+        failure(engine.installed_with(english(&engine)).await)
+    };
     for (version, listed, said) in [
         (
             "Tesseract Open Source OCR Engine",
@@ -348,26 +394,12 @@ async fn a_program_that_does_not_say_its_version_or_where_its_data_is_fails() {
             "--list-langs` did not begin",
         ),
     ] {
-        let program = installed(&stand_in, version, listed, b"english");
-        let why = failure(
-            TesseractEngine::running(program, Arc::new(Semaphore::new(1)))
-                .installed()
-                .await,
-        );
+        let why = with_english(version, listed).await;
         assert!(why.contains(said), "{version} {listed}: {why}");
     }
     // The data is not where the program says it is.
-    let program = installed(
-        &stand_in,
-        "tesseract 5.5.1",
-        "List of available languages in \"/nowhere/\" (1):",
-        b"english",
-    );
-    let why = failure(
-        TesseractEngine::running(program, Arc::new(Semaphore::new(1)))
-            .installed()
-            .await,
-    );
+    let nowhere = "List of available languages in \"/nowhere/\" (1):";
+    let why = with_english("tesseract 5.5.1", nowhere).await;
     assert!(
         why.contains("/nowhere/eng.traineddata does not read"),
         "{why}"

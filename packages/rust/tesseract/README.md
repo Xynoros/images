@@ -11,7 +11,8 @@ none of the service's keys and at no network
 `scripts/check-dependency-boundaries.sh` holds that, and that this crate links
 no library of Tesseract's, no PDF reader and no network crate.
 
-- **What it asks for** is the English data, the neural engine alone, and a
+- **What it asks for** is the data of the image's language, as
+  [`languages.json`](languages.json) names it, the neural engine alone, and a
   table of the words found, each with its box and how sure the program was. It
   asks for their text as well, which alone says where the image has a space.
 - **How a page is laid out** the program finds by itself, with one setting that
@@ -27,9 +28,12 @@ no library of Tesseract's, no PDF reader and no network crate.
   its own time, and `LARGEST_MEMORY`. One that uses more, or crashes, is a
   `ProgramFailed` too, and ends nothing but itself.
 - **A caller who stops waiting** ends the program reading its image.
-- **Its version** is the program's, and the first eight characters of the
-  SHA-256 of the English data it reads. The program is asked when it is first
-  wanted, and once.
+- **A language it has no data for** is read with none: `data_for` answers so
+  before any image is decoded, and an image can't be read without what it answers.
+- **Its version** is the program's. With a language's data it is that and, for each
+  file of the data, its name and the first eight characters of its SHA-256:
+  `5.5.5+jpn-1f5de923+jpn_vert-bf1e2640`. Each is asked for when it is first
+  wanted, and once. A start asks for the program's alone.
 
 ## The language data
 
