@@ -255,27 +255,29 @@ fn text_to_be_written_in_english_is_asked_for_in_no_words() {
     // English is what a model writes when it is told nothing.
     for kind in ["commenting-plain", "assessing-plain"] {
         let plain = case(kind);
-        let mut stated = plain.params.clone();
-        stated["language"] = json!("en");
-        assert_eq!(asked(&plain.piece, &stated), plain.prompt, "{kind}");
+        for tag in ["en", "en-US"] {
+            let mut stated = plain.params.clone();
+            stated["language"] = json!(tag);
+            assert_eq!(asked(&plain.piece, &stated), plain.prompt, "{kind}, {tag}");
+        }
     }
 }
 
 #[test]
-fn a_language_is_found_by_its_tag_in_whatever_case_and_one_the_registry_lacks_is_said_as_its_tag() {
+fn a_language_is_found_by_its_tag_in_whatever_case_and_said_with_what_more_the_tag_says() {
     let dense = case("highlighting-dense");
     let in_language = |tag: &str| {
         let stated = json!({"motivation": "highlighting", "density": 5, "sourceLanguage": tag});
         asked(&dense.piece, &stated)
     };
     assert_eq!(in_language("DE"), dense.prompt);
-    for tag in ["tlh", "de-CH"] {
+    for (tag, said) in [("tlh", "tlh"), ("de-CH", "German (de-CH)")] {
         assert_eq!(
             in_language(tag),
             with(
                 &dense,
                 "Source text language: German.",
-                &format!("Source text language: {tag}.")
+                &format!("Source text language: {said}.")
             )
         );
     }
