@@ -95,7 +95,9 @@ async fn while_a_piece_is_counted_the_job_says_again_where_it_stands() {
     rig.ran(markers(), &model).await.result();
 
     let reports = rig.reports();
-    let counted = reports.iter().position(|said| said["entitiesExpected"] == 1);
+    let counted = reports
+        .iter()
+        .position(|said| said["entitiesExpected"] == 1);
     let before = &reports[..counted.expect("the count is said")];
     // Begun, and awaited at fifteen seconds and at thirty: as it was read, and as it was counted.
     let standing: Vec<&Value> = before

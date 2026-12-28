@@ -9,8 +9,8 @@ use crate::clock::now;
 use crate::room::{has_room_for_progress, units_of};
 use xynolog::types::{
     FailureClass, Job, JobAttempt, JobCancelled, JobComplete, JobError, JobFailed, JobLastAttempt,
-    JobMade, JobMetadata, JobPending, JobProgress, JobResult, JobRunning, JobStopRequested, JobStoredProgress,
-    JobWorkerId, UserId,
+    JobMade, JobMetadata, JobPending, JobProgress, JobResult, JobRunning, JobStopRequested,
+    JobStoredProgress, JobWorkerId, UserId,
 };
 use xynolog_core::jobs::{metadata_of, params_of};
 

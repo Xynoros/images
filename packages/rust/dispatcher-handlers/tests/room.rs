@@ -119,13 +119,17 @@ impl Held {
     async fn reports(&self, progress: &Value) -> bool {
         sleep(PROGRESS_EVERY + Duration::from_millis(1)).await;
         let report = json!({ "attempt": 1, "progress": progress });
-        self.w.tells(BOB, "job:report-progress", report_of(self, report)).await;
+        self.w
+            .tells(BOB, "job:report-progress", report_of(self, report))
+            .await;
         self.job().await["progress"] == *progress
     }
 
     async fn checkpoints(&self, units: &[String], cursors: &Value) {
         let of = json!({ "attempt": 1, "completedUnits": units, "unitCursors": cursors });
-        self.w.tells(BOB, "job:checkpoint", report_of(self, of)).await;
+        self.w
+            .tells(BOB, "job:checkpoint", report_of(self, of))
+            .await;
     }
 
     /// Every message that carries the job as it stands can be sent.
@@ -140,7 +144,10 @@ impl Held {
             job: Some(job),
             ..JobAnnouncement::new(as_id(&self.id))
         };
-        assert!(Reply::announcing(&announced).fits(self.largest), "announced after {after}");
+        assert!(
+            Reply::announcing(&announced).fits(self.largest),
+            "announced after {after}"
+        );
     }
 }
 
@@ -157,7 +164,9 @@ fn cursor() -> Value {
 /// The most the Worker says of its progress: every unit finished and
 /// under-reported, and the longest in hand.
 fn whole_progress(units: &[String]) -> Value {
-    let longest = units.iter().max_by_key(|unit| json!(unit).to_string().len());
+    let longest = units
+        .iter()
+        .max_by_key(|unit| json!(unit).to_string().len());
     let finished: Vec<Value> = units
         .iter()
         .map(|unit| {
@@ -180,7 +189,10 @@ fn whole_progress(units: &[String]) -> Value {
 
 /// The most a mark job's result says: how much was found for each unit.
 fn whole_result(units: &[String]) -> Value {
-    let found: Map<String, Value> = units.iter().map(|unit| (unit.clone(), json!(MOST))).collect();
+    let found: Map<String, Value> = units
+        .iter()
+        .map(|unit| (unit.clone(), json!(MOST)))
+        .collect();
     json!({
         "found": MOST, "errors": MOST, "byCategory": found,
         "underReportedPieces": MOST, "uncheckedPieces": MOST,
@@ -225,7 +237,8 @@ async fn a_job_that_was_admitted_can_be_told_of_whatever_its_holder_says() {
             held.checkpoints(&named, &json!(theirs)).await;
             held.is_told_of("a checkpoint").await;
 
-            let longest = longest_taken(async |length| held.reports(&way("x".repeat(length))).await).await;
+            let longest =
+                longest_taken(async |length| held.reports(&way("x".repeat(length))).await).await;
             assert!(held.reports(&way("x".repeat(longest))).await);
             held.is_told_of("a report").await;
 
@@ -264,18 +277,24 @@ async fn a_job_that_was_admitted_can_be_told_of_whatever_its_holder_says() {
 async fn a_job_that_failed_once_and_is_had_again_can_be_told_of() {
     for (record, units) in jobs() {
         let held = Held::of(&record).await;
-        let cursors: Map<String, Value> = units.iter().map(|unit| (unit.clone(), cursor())).collect();
+        let cursors: Map<String, Value> =
+            units.iter().map(|unit| (unit.clone(), cursor())).collect();
         let failed = json!({
             "attempt": 1, "outcome": "failed", "error": "\u{1}".repeat(2000),
             "completedUnits": units, "unitCursors": cursors,
         });
         held.sent("job:settle", failed).await;
         held.is_told_of("a failure").await;
-        assert_eq!(held.job().await["metadata"].get("completedUnits"), (!units.is_empty()).then_some(&json!(units)));
+        assert_eq!(
+            held.job().await["metadata"].get("completedUnits"),
+            (!units.is_empty()).then_some(&json!(units))
+        );
 
         held.sent("job:take", json!({ "lastAttempt": 1 })).await;
         let again = json!({ "attempt": 2, "progress": whole_progress(&units) });
-        held.w.tells(BOB, "job:report-progress", report_of(&held, again)).await;
+        held.w
+            .tells(BOB, "job:report-progress", report_of(&held, again))
+            .await;
         assert_eq!(held.job().await["progress"], whole_progress(&units));
         held.is_told_of("the next attempt's report").await;
     }
@@ -286,7 +305,8 @@ async fn a_job_that_failed_once_and_is_had_again_can_be_told_of() {
 async fn all_that_there_is_to_say_of_a_jobs_own_units_is_kept() {
     for (record, units) in jobs() {
         let held = Held::of(&record).await;
-        let cursors: Map<String, Value> = units.iter().map(|unit| (unit.clone(), cursor())).collect();
+        let cursors: Map<String, Value> =
+            units.iter().map(|unit| (unit.clone(), cursor())).collect();
         held.checkpoints(&units, &json!(cursors)).await;
         assert!(held.reports(&whole_progress(&units)).await);
         held.is_told_of("all of it").await;
@@ -295,7 +315,8 @@ async fn all_that_there_is_to_say_of_a_jobs_own_units_is_kept() {
         if !units.is_empty() {
             assert_eq!(job["metadata"]["completedUnits"], json!(units));
             assert_eq!(job["metadata"]["unitCursors"], json!(cursors));
-            let done = json!({ "attempt": 1, "outcome": "completed", "result": whole_result(&units) });
+            let done =
+                json!({ "attempt": 1, "outcome": "completed", "result": whole_result(&units) });
             held.sent("job:settle", done).await;
             assert_eq!(held.job().await["result"], whole_result(&units));
             held.is_told_of("its end").await;
@@ -312,7 +333,10 @@ async fn a_result_larger_than_the_job_has_room_for_is_refused_and_ends_nothing()
     let done = |result: Value| json!({ "attempt": 1, "outcome": "completed", "result": result });
     let too_large = json!({ "found": 1, "byCategory": { "x".repeat(20_000): 1 } });
     let refused = held.sent("job:settle", done(too_large)).await.payload;
-    assert_eq!(refused["message"], dispatcher_messages_refusals_job_too_large());
+    assert_eq!(
+        refused["message"],
+        dispatcher_messages_refusals_job_too_large()
+    );
     assert_eq!(held.job().await["status"], "running");
     assert_eq!(held.w.records.log_of(&held.id), ["job:assigned"]);
 
@@ -327,9 +351,14 @@ async fn a_report_larger_than_the_job_has_room_for_is_not_recorded_with_the_end_
     let (record, _) = jobs().remove(0);
     let held = Held::of(&record).await;
     assert!(held.reports(&json!({ "percentage": 1 })).await);
-    let too_large = json!({ "percentage": 2, "current": { "kind": "category", "value": "x".repeat(20_000) } });
+    let too_large =
+        json!({ "percentage": 2, "current": { "kind": "category", "value": "x".repeat(20_000) } });
     let report = report_of(&held, json!({ "attempt": 1, "progress": too_large }));
     held.w.tells(BOB, "job:report-progress", report).await;
-    held.sent("job:settle", json!({ "attempt": 1, "outcome": "completed" })).await;
+    held.sent(
+        "job:settle",
+        json!({ "attempt": 1, "outcome": "completed" }),
+    )
+    .await;
     assert_eq!(held.job().await["progress"], json!({ "percentage": 1 }));
 }

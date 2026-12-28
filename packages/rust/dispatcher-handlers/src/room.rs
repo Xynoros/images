@@ -6,7 +6,8 @@ use crate::message::{message, written};
 use xynolog::channels::{Channel, JobTake, Request, Response};
 use xynolog::job_description::{JobRequest, job_description};
 use xynolog::types::{
-    Job, JobProgress, JobRecord, JobResult, JobRunning, JobTakeReply, MarkJobParams, YieldJobRequest,
+    Job, JobProgress, JobRecord, JobResult, JobRunning, JobTakeReply, MarkJobParams,
+    YieldJobRequest,
 };
 
 /// How many bytes a job can gain by its end, but for what is said of each of

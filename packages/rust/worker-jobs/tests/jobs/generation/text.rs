@@ -156,7 +156,13 @@ async fn a_job_whose_model_is_writing_says_again_that_it_is_generating() {
     let making = generating();
     assert_eq!(
         rig.reports(),
-        [making.clone(), making.clone(), making, creating(), complete(false)]
+        [
+            making.clone(),
+            making.clone(),
+            making,
+            creating(),
+            complete(false)
+        ]
     );
 }
 

@@ -27,16 +27,15 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 use xynolog::service_texts::{
     dispatcher_messages_refusals_job_not_found, dispatcher_messages_refusals_job_too_large,
-    dispatcher_messages_refusals_no_answer_in_time,
-    dispatcher_messages_refusals_none_pending, dispatcher_messages_refusals_not_registered,
-    dispatcher_messages_refusals_result_of_another,
+    dispatcher_messages_refusals_no_answer_in_time, dispatcher_messages_refusals_none_pending,
+    dispatcher_messages_refusals_not_registered, dispatcher_messages_refusals_result_of_another,
 };
 use xynolog::types::{
     CommandErrorCode, Job, JobAppendCommand, JobAppendEvent, JobAttempt, JobCancelRequest,
     JobCheckpointCommand, JobClaimCommand, JobClaimReply, JobError, JobId, JobMade, JobRecord,
     JobRegisterWorkersCommand, JobRegisterWorkersResultResponse, JobReply,
-    JobReportProgressCommand, JobRunning, JobSettleCommand, JobTakeCommand,
-    JobTakeReply, JobWorkersOfAccount, JobWorkersRecord, TraceCarrier, UserId,
+    JobReportProgressCommand, JobRunning, JobSettleCommand, JobTakeCommand, JobTakeReply,
+    JobWorkersOfAccount, JobWorkersRecord, TraceCarrier, UserId,
 };
 use xynolog_core::jobs::{ended_at, metadata_of, params_of};
 
