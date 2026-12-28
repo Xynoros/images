@@ -35,7 +35,7 @@ jobs:
   # SDK bundle, the artifact `sdk-artifacts`: the image builds install from it,
   # the crates job resolves against it, and E2E type-checks against it.
   sdk:
-    uses: xynolog/sdk/.github/workflows/upstream.yml@fc0066dcc699e4a729c94d148f800cbe0140bace
+    uses: xynolog/sdk/.github/workflows/upstream.yml@debde96fb204a70c56cbd634c6c7522a021afa83
     with:
       languages: typescript python rust
       release: false
