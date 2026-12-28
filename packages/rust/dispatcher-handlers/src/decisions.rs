@@ -6,6 +6,7 @@
 use crate::checkpoint::Checkpoint;
 use crate::log::Heard;
 use crate::record::yields_of;
+use crate::room::has_room_for_result;
 use crate::transitions as becomes;
 use std::sync::LazyLock;
 use xynolog::service_tables::dispatcher_messages;
@@ -15,7 +16,7 @@ use xynolog::types::{
     Instrument, Job, JobAppendEvent, JobAssignedPayload, JobAttempt, JobCancelAcceptedPayload,
     JobCancelledPayload, JobCompletedPayload, JobError, JobFailedPayload, JobId, JobMade,
     JobPending, JobProgress, JobReleasedPayload, JobResult, JobRunning, JobSettleCommand,
-    JobStopRequested, JobStoredProgress, JobType, JobWorkerId, JobYield, ReleasedJobAppend, UserId,
+    JobStopRequested, JobType, JobWorkerId, JobYield, ReleasedJobAppend, UserId,
 };
 use xynolog_core::jobs::{metadata_of, params_of};
 
@@ -41,13 +42,18 @@ pub enum Step {
     ByTheLog,
     /// This becomes of the job, once the log has the event.
     Becomes(Box<Becoming>),
-    /// What is asked for cannot be, for this reason.
-    Refuse(ResultOfAnother),
+    /// The job cannot be completed with this result, for this reason.
+    Refuse(Unfit),
 }
 
-/// The result is one of another kind of job.
+/// Why a result is none that the job can have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ResultOfAnother;
+pub enum Unfit {
+    /// It is one of another kind of job.
+    OfAnother,
+    /// The job has no room for it.
+    TooLarge,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Becoming {
@@ -153,18 +159,18 @@ pub fn settled(
     if held.holder != *by || held.attempt != attempt {
         return ended_so(stood, by, attempt, command);
     }
-    let held = match progress {
-        Some(progress) => {
-            becomes::progressed(held, JobStoredProgress::JobProgress(progress.clone()))
-        }
-        None => held.clone(),
-    };
+    let held = progress
+        .and_then(|progress| becomes::progressed(held, progress))
+        .unwrap_or_else(|| held.clone());
     match command {
         JobSettleCommand::CompletedJobSettleCommand(done) => {
-            if let Some(result) = &done.result
-                && !is_of(result, &held)
-            {
-                return Step::Refuse(ResultOfAnother);
+            if let Some(result) = &done.result {
+                if !is_of(result, &held) {
+                    return Step::Refuse(Unfit::OfAnother);
+                }
+                if !has_room_for_result(&held, result) {
+                    return Step::Refuse(Unfit::TooLarge);
+                }
             }
             let event = JobCompletedPayload {
                 yields: yields_of(&held.params),

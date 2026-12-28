@@ -6,9 +6,10 @@
 
 use crate::checkpoint::{self, Checkpoint};
 use crate::clock::now;
+use crate::room::{has_room_for_progress, units_of};
 use xynolog::types::{
     FailureClass, Job, JobAttempt, JobCancelled, JobComplete, JobError, JobFailed, JobLastAttempt,
-    JobMade, JobMetadata, JobPending, JobResult, JobRunning, JobStopRequested, JobStoredProgress,
+    JobMade, JobMetadata, JobPending, JobProgress, JobResult, JobRunning, JobStopRequested, JobStoredProgress,
     JobWorkerId, UserId,
 };
 use xynolog_core::jobs::{metadata_of, params_of};
@@ -60,19 +61,19 @@ pub fn assigned(
 }
 
 /// How far the holder of the job says they are, in place of what they last
-/// said.
-pub fn progressed(job: &JobRunning, progress: JobStoredProgress) -> JobRunning {
-    JobRunning {
-        progress,
+/// said, where the job has room for it.
+pub fn progressed(job: &JobRunning, progress: &JobProgress) -> Option<JobRunning> {
+    has_room_for_progress(job, progress).then(|| JobRunning {
+        progress: JobStoredProgress::JobProgress(progress.clone()),
         heard_at: now(),
         ..job.clone()
-    }
+    })
 }
 
 /// How much of the job is done, merged into what was.
 pub fn checkpointed(job: &JobRunning, checkpoint: &Checkpoint) -> JobRunning {
     JobRunning {
-        metadata: checkpoint::merged(&job.metadata, checkpoint),
+        metadata: checkpoint::merged(&job.metadata, &units_of(&job.clone().into()), checkpoint),
         heard_at: now(),
         ..job.clone()
     }

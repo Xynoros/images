@@ -290,6 +290,13 @@ impl Records {
         events.into_iter().flatten().map(of_type).collect()
     }
 
+    /// Something was made for a job.
+    pub fn has_made(&self, id: &str, made: Value) {
+        let made = serde_json::from_value(made).expect("what was made");
+        let mut kept = locked(&self.0);
+        kept.logs.entry(as_id(id)).or_default().made = Some(made);
+    }
+
     fn append(&self, command: &JobAppendCommand) -> JobAppendOkResponse {
         let mut kept = locked(&self.0);
         let log = kept.logs.entry(command.job_id.clone()).or_default();
@@ -402,6 +409,11 @@ pub struct World {
 
 impl World {
     pub fn new() -> World {
+        World::carrying(LARGEST_MESSAGE)
+    }
+
+    /// One whose messages may be `largest` bytes.
+    pub fn carrying(largest: usize) -> World {
         let (queue, records) = (Arc::new(InMemory::default()), Arc::new(Records::new()));
         let (in_line, asked) = unbounded_channel();
         let times = Times {
@@ -414,7 +426,7 @@ impl World {
             records.clone(),
             in_line,
             ANSWERED_WITHIN,
-            LARGEST_MESSAGE,
+            largest,
         ));
         World {
             queue,
