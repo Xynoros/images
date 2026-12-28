@@ -145,7 +145,8 @@ enum Cites {
 impl<Model: InferenceClient> Generating<'_, Model> {
     /// Does it, and with that makes no more reports.
     async fn done(self) -> Result<Ended<YieldJobResult>, WorkError> {
-        // A generation is one call with nothing to measure inside it: it is said to begin, and to be done.
+        // A generation is one call with nothing to measure inside it: it is said to begin, again while it is awaited, and
+        // to be done.
         self.say(
             5.0,
             JobProgressMessage::JobProgressGeneratingResource(JobProgressGeneratingResource::new()),
@@ -211,7 +212,10 @@ impl<Model: InferenceClient> Generating<'_, Model> {
     /// The document the model writes, or none where the job was to stop by the
     /// time it answered.
     async fn document(&self, repair: Option<&Repair>) -> Result<Option<Document>, WorkError> {
-        let written = document::written(self.at, self.params, self.written_as, repair).await?;
+        let written = document::written(self.at, self.params, self.written_as, repair, || {
+            self.reports.say_again();
+        })
+        .await?;
         if self.cancelled() {
             return Ok(None);
         }

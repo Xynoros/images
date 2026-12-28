@@ -1,6 +1,8 @@
 //! The count a linking job asks of a provider that verifies yield, after
 //! each piece it reads (K5, K6), and what a job logs of its extractions.
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
 use xynolog_inference::client::StructuredResponse;
 use xynolog_inference::error::{InferenceError, ProviderStatusError};
@@ -80,6 +82,28 @@ async fn each_piece_is_counted_after_it_is_read_in_thirty_two_tokens_and_at_no_t
     let last = rig.reports().pop().expect("a report");
     assert_eq!(last["entitiesExpected"], cuts.len());
     assert_eq!(ran.result(), json!({ "found": cuts.len() }));
+}
+
+#[tokio::test(start_paused = true)]
+async fn while_a_piece_is_counted_the_job_says_again_where_it_stands() {
+    // F9, as while it is read.
+    let rig = Rig::of(&short_text());
+    let model = with_room(600, Model::saying(vec![vec![marker("marker 001")]]))
+        .counting(|_| count_of(1))
+        .with(|model| model.takes = Duration::from_secs(35));
+
+    rig.ran(markers(), &model).await.result();
+
+    let reports = rig.reports();
+    let counted = reports.iter().position(|said| said["entitiesExpected"] == 1);
+    let before = &reports[..counted.expect("the count is said")];
+    // Begun, and awaited at fifteen seconds and at thirty: as it was read, and as it was counted.
+    let standing: Vec<&Value> = before
+        .iter()
+        .filter(|said| said["message"]["code"] == "detecting-entities")
+        .collect();
+    assert_eq!(standing.len(), 5);
+    assert!(standing.iter().all(|said| *said == standing[0]));
 }
 
 #[tokio::test(start_paused = true)]
