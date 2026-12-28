@@ -447,7 +447,7 @@ impl<'a, Model: InferenceClient> Unit<'a, Model> {
                     COUNT_MAX_TOKENS,
                     DETECTION_TEMPERATURE,
                     AnswerFormat::Count.element(),
-                    || {},
+                    || tell(stands_at(chunk)),
                 )
                 .await;
                 Some(held_to_count(asked, &piece, &response.items)?)

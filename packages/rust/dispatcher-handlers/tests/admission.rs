@@ -22,9 +22,10 @@ use xynolog::testing::as_id;
 use xynolog::types::{
     Job, JobAppendCommand, JobAppendOkResponse, JobParams, JobPending, JobRecord, TagSchema,
 };
-use xynolog_dispatcher_handlers::admission::{admit, admit_asked, at_its_largest, job_id};
+use xynolog_dispatcher_handlers::admission::{admit, admit_asked, job_id};
 use xynolog_dispatcher_handlers::archivist::{Archivist, Unrecorded};
 use xynolog_dispatcher_handlers::refusal::Refusal;
+use xynolog_dispatcher_handlers::room::at_its_largest;
 use xynolog_protocol_data::jobs_id_cases;
 
 /// A knowledge base that registers two entity types and one tag schema.

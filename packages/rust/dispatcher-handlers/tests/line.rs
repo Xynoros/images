@@ -8,7 +8,7 @@ mod support;
 use serde_json::{Value, json};
 use std::time::Duration;
 use support::{
-    ALICE, BOB, CAROL, Manner, PROGRESS_EVERY, Said, WAITED_FOR, World, failure, status,
+    ALICE, BOB, CAROL, Manner, PROGRESS_EVERY, Said, WAITED_FOR, Word, World, failure, status,
 };
 use tokio::time::{Instant, sleep};
 use xynolog::service_texts::dispatcher_messages_refusals_no_answer_in_time;
@@ -101,6 +101,29 @@ async fn a_job_whose_assignment_was_not_recorded_lets_those_that_waited_already_
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_worker_is_given_the_job_that_was_written_as_its_own_though_that_was_heard_of_late() {
+    for word in [Word::NotThere, Word::Lost] {
+        let w = World::new();
+        w.registered(BOB).await;
+        let first = w.created_at("res-1", "2026-10-01T00:00:00.000Z").await;
+        let second = w.created_at("res-2", "2026-10-01T00:00:00.001Z").await;
+        w.queue.says_of_the_next(word);
+        let mut claimed = w.claims(BOB).await;
+        if word == Word::Lost {
+            assert_eq!(
+                claimed,
+                failure("the broker is away", Some("peer-unavailable"))
+            );
+            claimed = w.claims(BOB).await;
+        }
+        let claimed = claimed.expect("a job waits");
+        assert_eq!(claimed["job"]["metadata"]["id"], first, "{word:?}");
+        assert_eq!(w.records.log_of(&first), ["job:assigned"], "{word:?}");
+        assert_eq!(status_of(&w, &second), "pending", "{word:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_job_whose_resource_the_record_does_not_hold_ends_in_the_records_words() {
     let w = World::new();
     let id = w.created("res-1").await;
@@ -160,7 +183,7 @@ async fn a_report_or_a_checkpoint_of_an_attempt_that_is_not_the_senders_changes_
     let id = w.created("res-1").await;
     w.takes(BOB, &id, 0).await.expect("it is his");
     let held = w.queue.record(&id);
-    let units = |attempt: u64| json!({ "jobId": id, "attempt": attempt, "completedUnits": ["a"] });
+    let units = |attempt: u64| json!({ "jobId": id, "attempt": attempt, "completedUnits": ["highlighting"] });
     let next = |mut report: Value| {
         report["attempt"] = json!(2);
         report
@@ -177,7 +200,7 @@ async fn a_report_or_a_checkpoint_of_an_attempt_that_is_not_the_senders_changes_
     w.tells(BOB, "job:checkpoint", units(1)).await;
     assert_eq!(
         json!(w.queue.record(&id).job)["metadata"]["completedUnits"],
-        json!(["a"])
+        json!(["highlighting"])
     );
     assert_eq!(w.queue.said(), [], "nobody is told of a checkpoint");
 }

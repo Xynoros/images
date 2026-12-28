@@ -40,7 +40,8 @@ pub(crate) fn temperature_asked(params: &GenerationJobParams) -> f64 {
 /// The document `params` describes, as `at`'s model writes it in `written_as`.
 ///
 /// The call is one generation of text, at the job's temperature or 0.7,
-/// bounded as every call to a model is.
+/// bounded as every call to a model is, and `on_heartbeat` is called while it
+/// is awaited as it is for every one.
 ///
 /// It is refused as deterministic, with nothing asked of the model, where the
 /// provider's one window holds both prompt and answer and the prompt and the
@@ -52,6 +53,7 @@ pub(super) async fn written<Model: InferenceClient>(
     params: &GenerationJobParams,
     written_as: SupportedMediaType,
     repair: Option<&Repair>,
+    on_heartbeat: impl FnMut(),
 ) -> Result<Written, WorkError> {
     let max_tokens = tokens_asked(params);
     let temperature = temperature_asked(params);
@@ -79,8 +81,7 @@ pub(super) async fn written<Model: InferenceClient>(
         &prompt,
         max_tokens,
         temperature,
-        // There is nothing of a generation to measure until it is done, so it says nothing while it is awaited.
-        || (),
+        on_heartbeat,
     )
     .await?;
     said::answered(&answer);

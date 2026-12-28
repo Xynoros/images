@@ -144,6 +144,28 @@ async fn a_job_focused_on_a_resource_names_it_in_its_upload_and_commits_nothing(
     assert_eq!(rig.commits(), []);
 }
 
+/// F9. All there is to say of it is that the model has not answered yet.
+#[tokio::test(start_paused = true)]
+async fn a_job_whose_model_is_writing_says_again_that_it_is_generating() {
+    let rig = Rig::for_a_job();
+    let writer = Writer::writing(&["Body."])
+        .with(|writer| writer.takes = 2 * INFERENCE_HEARTBEAT + Duration::from_secs(1));
+
+    rig.written(job(json!({})), &writer).await.result();
+
+    let making = generating();
+    assert_eq!(
+        rig.reports(),
+        [
+            making.clone(),
+            making.clone(),
+            making,
+            creating(),
+            complete(false)
+        ]
+    );
+}
+
 /// F16. A generation has said all it has to say before it commits.
 #[tokio::test(start_paused = true)]
 async fn a_job_whose_citations_wait_for_the_record_says_again_that_its_document_is_made() {
