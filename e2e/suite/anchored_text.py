@@ -1,13 +1,18 @@
 """A PDF's anchored text: what a worker read of it, and what a rectangle on one of its pages selects."""
 
 import pytest
-from xynolog.anchored_text import anchored_text_checksum, text_under
+from xynolog.anchored_text import text_under
 from xynolog.annotations import pdf_fragment, pdf_rectangle, target_selector
+from xynolog.client import XynologClient
 from xynolog.identifiers import ResourceId
+from xynolog.transport import Transport
 from xynolog.types import (
     AnchoredText,
+    AnchoredTextAbsent,
     AnchoredTextAnswer,
     Annotation,
+    CacheStateFailed,
+    CacheStateReady,
     ExtractedText,
     FragmentSelector,
     PdfCoordinate,
@@ -16,26 +21,33 @@ from xynolog.types import (
 )
 
 from suite.sign_in import Client
-from suite.waiting import shows
+from suite.waiting import within
 
 __all__ = ["extracted_text", "rectangles_of", "selectors_at", "settled_text"]
 
 
-async def settled_text(client: Client, resource_id: ResourceId) -> AnchoredTextAnswer:
+async def settled_text(client: XynologClient[Transport], resource_id: ResourceId) -> AnchoredTextAnswer:
     """What a worker made of a PDF, once it has read it: its text, or why it has none.
 
-    The resource's description says when one is there, and an event brings it
-    to a client that shows the resource. A job that finds none yet waits for
-    it, so a spec that limits how long one takes on a PDF it has just uploaded
-    asks for this first.
+    The text is one of the resource's files, so an event changes the resource's
+    description as a worker adds it. It is asked for as the description is
+    first shown and at each change, and never in between. A job that finds none
+    yet waits for it, so a spec that limits how long one takes on a PDF it has
+    just uploaded asks for this first.
     """
-    await shows(
-        client.browse.resource(resource_id),
-        lambda described: isinstance(anchored_text_checksum(described), str),
-        "what a worker read of its PDF",
-        seconds=90,
-    )
-    return await client.browse.resource_anchored_text(resource_id)
+    not_yet = AnchoredTextAbsent(kind="not-yet")
+    async with within(90, lambda: "after 90 s no worker has read the PDF"), client.browse.resource(resource_id) as descriptions:
+        async for description in descriptions:
+            match description:
+                case CacheStateReady():
+                    answer = await client.browse.resource_anchored_text(resource_id)
+                    if answer != not_yet:
+                        return answer
+                case CacheStateFailed(error=error):
+                    raise error
+                case _:
+                    pass
+    pytest.fail("the client closed before a worker had read the PDF")
 
 
 async def extracted_text(client: Client, resource_id: ResourceId) -> ExtractedText:
