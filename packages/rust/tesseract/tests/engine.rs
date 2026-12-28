@@ -93,7 +93,7 @@ fn engine() -> TesseractEngine {
 }
 
 #[tokio::test]
-async fn the_words_of_an_image_are_read_in_their_lines_and_each_is_inside_the_image() {
+async fn the_words_of_an_image_are_read_in_their_lines_with_its_spaces_and_each_is_inside_it() {
     let image = legible().await;
     let (width, height) = (f64::from(image.width()), f64::from(image.height()));
     let read = engine().read(image, &ample()).await;
@@ -104,6 +104,10 @@ async fn the_words_of_an_image_are_read_in_their_lines_and_each_is_inside_the_im
         .iter()
         .flat_map(|paragraph| &paragraph.lines)
     {
+        assert!(
+            line.words.iter().skip(1).all(|word| word.after_space),
+            "{line:?}"
+        );
         for rect in std::iter::once(&line.rect).chain(line.words.iter().map(|word| &word.rect)) {
             assert!(
                 0.0 <= rect.x0 && rect.x0 < rect.x1 && rect.x1 <= width,

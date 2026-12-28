@@ -4,13 +4,19 @@
 //! environment, but to work on one thread, and reads the language data
 //! installed with it.
 //!
-//! **How it is asked.** `tesseract stdin stdout --oem 1 --psm 3 -l eng tsv`,
-//! with the image as a PNG on its standard input: the English data, the
+//! **How it is asked.** `tesseract stdin stdout --oem 1 --psm 3 -c
+//! textord_tabfind_vertical_text_ratio=0.9 -c tessedit_create_txt=1 -l eng
+//! tsv`, with the image as a PNG on its standard input: the English data, the
 //! neural engine alone (`--oem 1`), and the layout of the page found by the
 //! program itself (`--psm 3`). The engine is named because the program's own
 //! choice follows the data it finds: given data that holds its older engine
 //! as well, it runs the two together, and reads other words out of the same
 //! pixels.
+//!
+//! The first setting is of the layout. A page on which more than that part of
+//! the lines look as if they run down it is read as one whose lines do. The
+//! program's own part is a half, which an ordinary page of Korean can pass.
+//! The second has it print a text after the table.
 //!
 //! **What it prints.** A table, with a tab between two columns and a line feed
 //! after each row (TSV). The first row names the columns: `level`,
@@ -22,18 +28,24 @@
 //! sure the program was of a word, from 0 to 100, and -1 on every other row.
 //! `text` is a word's text, and is empty on every other row.
 //!
+//! After the table comes the text of the image: the same words in the same
+//! order, with a space between two where the image has one, and a line feed at
+//! the end of a line. It has no tab in it.
+//!
 //! **What is read of it.** Each line's row gives a line and its box, and each
 //! word's row a word of its line. A paragraph is the lines that share a page,
 //! a block and a paragraph number, in the order printed. Every word the
 //! program printed is handed over, one of blank text too: which words count is
-//! not the engine's to say. An image with nothing legible in it prints the
-//! page's row alone, and is read as nothing.
+//! not the engine's to say. The table says nothing of spaces, so each word is
+//! found again in the text, right after the one before it, and is after a
+//! space where white space is between the two. An image with nothing legible in
+//! it prints the page's row alone and no text, and is read as nothing.
 //!
 //! **What fails.** A program that is not installed could not be started. One
 //! that exits with a failure, that is not done in [`READER_TIMEOUT`], or
-//! that prints anything other than that table ended before its answer was
-//! whole, and what is said of that names the program and says what it
-//! printed. One that asks for more than [`LARGEST_MEMORY`] exits with a
+//! that prints anything other than that table and its words' text ended before
+//! its answer was whole, and what is said of that names the program and says
+//! what it printed. One that asks for more than [`LARGEST_MEMORY`] exits with a
 //! failure. What the program says on its standard error is not a failure by
 //! itself: it warns there of an image that states no resolution, as these do
 //! not. A caller who stops waiting for an image ends the program reading it.
@@ -66,8 +78,20 @@ const LANGUAGE: &str = "eng";
 
 /// What the program is run with to read one image: see the crate's
 /// documentation.
-const READ: [&str; 9] = [
-    "stdin", "stdout", "--oem", "1", "--psm", "3", "-l", LANGUAGE, "tsv",
+const READ: [&str; 13] = [
+    "stdin",
+    "stdout",
+    "--oem",
+    "1",
+    "--psm",
+    "3",
+    "-c",
+    "textord_tabfind_vertical_text_ratio=0.9",
+    "-c",
+    "tessedit_create_txt=1",
+    "-l",
+    LANGUAGE,
+    "tsv",
 ];
 
 /// The first row of the table the program prints.
@@ -101,9 +125,9 @@ const LISTED: (&str, &str) = ("List of available languages in \"", "):");
 /// that is decoded is read in it (`tests/engine.rs`).
 pub const LARGEST_MEMORY: u64 = 1536 * 1024 * 1024;
 
-/// The largest table the program may print, in bytes: a row for each of half a
-/// million words.
-const LARGEST_TABLE: u64 = 32 * 1024 * 1024;
+/// The most the program may print of an image, in bytes: a row for each of
+/// some half a million words, and their text.
+const LARGEST_ANSWER: u64 = 32 * 1024 * 1024;
 
 /// How many characters of what the program printed a failure quotes.
 const QUOTED: usize = 400;
@@ -142,7 +166,7 @@ fn program(path: PathBuf, turns: Arc<Semaphore>) -> Program {
         limits: Limits {
             time: READER_TIMEOUT,
             memory: LARGEST_MEMORY,
-            output: LARGEST_TABLE,
+            output: LARGEST_ANSWER,
         },
         locked_down: true,
         turns,
@@ -214,12 +238,26 @@ async fn printed(
 }
 
 /// The failure of a program that printed something other than the table of
-/// what it read.
-fn no_table(why: &str, printed: &str) -> ProgramFailed {
+/// what it read, and its text.
+fn unreadable(why: &str, printed: &str) -> ProgramFailed {
     let quoted: String = printed.chars().take(QUOTED).collect();
     ProgramFailed::Ended(format!(
-        "the `{PROGRAM}` program printed what is no TSV of what it read ({why}): {quoted:?}"
+        "the `{PROGRAM}` program printed what is no TSV of what it read, and its text ({why}): {quoted:?}"
     ))
+}
+
+/// The rows of the table at the start of what the program printed, and the
+/// text after them. Every row has a tab in it and a line feed after it.
+fn parted(printed: &str) -> (Vec<&str>, &str) {
+    let mut rows = Vec::new();
+    let mut rest = printed;
+    while let Some((row, after)) = rest.split_once('\n')
+        && row.contains('\t')
+    {
+        rows.push(row);
+        rest = after;
+    }
+    (rows, rest)
 }
 
 /// A box of the table, from its left and top edges and its size.
@@ -232,19 +270,19 @@ fn rect(left: i64, top: i64, width: i64, height: i64) -> Rect {
     }
 }
 
-/// What the program read of one image, from the table it printed. Anything
-/// that is no such table fails.
+/// What the program read of one image, from the table and the text it
+/// printed. Anything else fails.
 fn read(printed: &str) -> Result<OcrRead, ProgramFailed> {
-    let rows: Vec<&str> = printed.split('\n').collect();
-    if rows[0] != COLUMNS.join("\t") {
-        return Err(no_table("its first row does not name the columns", printed));
-    }
-    let [_, body @ .., last] = rows.as_slice() else {
-        return Err(no_table("its last row has no end", printed));
+    let (rows, mut unread) = parted(printed);
+    let Some((_, body)) = rows
+        .split_first()
+        .filter(|(columns, _)| **columns == COLUMNS.join("\t"))
+    else {
+        return Err(unreadable(
+            "its first row does not name the columns",
+            printed,
+        ));
     };
-    if !last.is_empty() {
-        return Err(no_table("its last row has no end", printed));
-    }
     let mut lines: HashMap<LineKey, (Rect, Vec<OcrWord>)> = HashMap::new();
     // Each paragraph, in the order printed, with its lines in the order
     // printed.
@@ -252,14 +290,14 @@ fn read(printed: &str) -> Result<OcrRead, ProgramFailed> {
     for row in body {
         let cells: Vec<&str> = row.split('\t').collect();
         if cells.len() != COLUMNS.len() {
-            return Err(no_table(
+            return Err(unreadable(
                 &format!("the row {row:?} has {} columns", cells.len()),
                 printed,
             ));
         }
         let numbers: Result<Vec<i64>, _> = cells[..10].iter().map(|cell| cell.parse()).collect();
         let (Ok(numbers), Ok(confidence)) = (numbers, cells[10].parse::<f64>()) else {
-            return Err(no_table(
+            return Err(unreadable(
                 &format!("the row {row:?} has something else where a number belongs"),
                 printed,
             ));
@@ -283,7 +321,7 @@ fn read(printed: &str) -> Result<OcrRead, ProgramFailed> {
         match level {
             LINE => {
                 if lines.contains_key(&key) {
-                    return Err(no_table(
+                    return Err(unreadable(
                         &format!("the row {row:?} is the second of its line"),
                         printed,
                     ));
@@ -297,25 +335,41 @@ fn read(printed: &str) -> Result<OcrRead, ProgramFailed> {
             }
             WORD => {
                 let Some((_, words)) = lines.get_mut(&key) else {
-                    return Err(no_table(
+                    return Err(unreadable(
                         &format!("the word of the row {row:?} has no line before it"),
                         printed,
                     ));
                 };
+                let text = cells[11];
+                let ahead = unread.trim_start();
+                let after_space = ahead.len() < unread.len();
+                unread = ahead.strip_prefix(text.trim()).ok_or_else(|| {
+                    unreadable(
+                        &format!("the word of the row {row:?} is not next in the text"),
+                        printed,
+                    )
+                })?;
                 words.push(OcrWord {
-                    text: cells[11].to_owned(),
+                    text: text.to_owned(),
                     confidence,
                     rect: rect(left, top, width, height),
+                    after_space,
                 });
             }
             PAGE | BLOCK | PARAGRAPH => {}
             _ => {
-                return Err(no_table(
+                return Err(unreadable(
                     &format!("the row {row:?} is of no level the program has"),
                     printed,
                 ));
             }
         }
+    }
+    if !unread.trim().is_empty() {
+        return Err(unreadable(
+            "its text has more in it than the table's words",
+            printed,
+        ));
     }
     Ok(OcrRead {
         paragraphs: paragraphs

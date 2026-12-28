@@ -66,13 +66,14 @@ impl Drop for StandIn {
 const TAKES_ALL: &str = "while read -r _; do :; done";
 
 /// A shell script that takes what it is given and prints `rows` as the
-/// program prints its table. `|` stands for a tab.
-fn printing(rows: &[&str]) -> String {
+/// program prints its table, and `text` after it. `|` stands for a tab.
+fn printing(rows: &[&str], text: &str) -> String {
     let table: String = rows
         .iter()
         .map(|row| format!("{}\\n", row.replace('|', "\\t")))
         .collect();
-    format!("{TAKES_ALL}\nprintf '{table}'")
+    let text = text.replace('\n', "\\n");
+    format!("{TAKES_ALL}\nprintf '{table}{text}'")
 }
 
 /// An image of one white pixel, which no stand-in looks at.
@@ -127,7 +128,8 @@ async fn a_program_that_exits_with_a_failure_fails_with_what_it_said() {
     let why = failure(engine.read(image(), &ample()).await);
     assert_eq!(
         why,
-        "`tesseract stdin stdout --oem 1 --psm 3 -l eng tsv` exited with 3: no such language"
+        "`tesseract stdin stdout --oem 1 --psm 3 -c textord_tabfind_vertical_text_ratio=0.9 \
+         -c tessedit_create_txt=1 -l eng tsv` exited with 3: no such language"
     );
 }
 
@@ -141,36 +143,49 @@ async fn the_program_is_told_to_work_on_one_thread() {
 }
 
 #[tokio::test]
-async fn a_program_that_prints_what_is_no_table_fails_by_its_name() {
+async fn a_program_that_prints_what_is_no_table_with_its_text_fails_by_its_name() {
     let stand_in = StandIn::new("no-table").await;
+    let line = "4|1|1|1|1|0|10|10|180|30|-1|";
+    let hello = "5|1|1|1|1|1|10|10|80|30|96.5|Hello";
     for (what, script) in [
         ("no table", format!("{TAKES_ALL}\necho 'Hello world'")),
-        (
-            "a word with no line",
-            printing(&[HEADER, "5|1|1|1|1|1|10|10|80|30|96.5|Hello"]),
-        ),
+        ("a word with no line", printing(&[HEADER, hello], "Hello\n")),
         (
             "a row a column short",
-            printing(&[HEADER, "4|1|1|1|1|0|10|10|180|30|-1"]),
+            printing(&[HEADER, "4|1|1|1|1|0|10|10|180|30|-1"], ""),
         ),
         (
             "a word where a number belongs",
-            printing(&[HEADER, "4|1|1|1|1|0|ten|10|180|30|-1|"]),
+            printing(&[HEADER, "4|1|1|1|1|0|ten|10|180|30|-1|"], ""),
         ),
         (
             "a level the program has not",
-            printing(&[HEADER, "6|1|1|1|1|0|10|10|180|30|-1|"]),
+            printing(&[HEADER, "6|1|1|1|1|0|10|10|180|30|-1|"], ""),
+        ),
+        ("a line twice", printing(&[HEADER, line, line], "")),
+        (
+            "no text after its words",
+            printing(&[HEADER, line, hello], ""),
         ),
         (
-            "a line twice",
-            printing(&[
-                HEADER,
-                "4|1|1|1|1|0|10|10|180|30|-1|",
-                "4|1|1|1|1|0|10|10|180|30|-1|",
-            ]),
+            "a text of another word",
+            printing(&[HEADER, line, hello], "Hallo\n"),
         ),
+        (
+            "a text with a word before the table's",
+            printing(&[HEADER, line, hello], "Oh Hello\n"),
+        ),
+        (
+            "a text with a word after the table's",
+            printing(&[HEADER, line, hello], "Hello world\n"),
+        ),
+        ("a text and no word", printing(&[HEADER, line], "Hello\n")),
         (
             "a last row with no end",
+            printing(&[HEADER], "4\t1\t1\t1\t1\t0\t10\t10\t180\t30\t-1\t"),
+        ),
+        (
+            "a first row with no end",
             TAKES_ALL.to_owned()
                 + "\nprintf 'level\\tpage_num\\tblock_num\\tpar_num\\tline_num\\tword_num\\tleft\\ttop\\twidth\\theight\\tconf\\ttext'",
         ),
@@ -186,7 +201,7 @@ async fn a_program_that_prints_what_is_no_table_fails_by_its_name() {
 #[tokio::test]
 async fn a_table_is_read_as_its_paragraphs_of_lines_of_words() {
     let stand_in = StandIn::new("table").await;
-    let engine = stand_in.engine(&printing(&[
+    let rows = [
         HEADER,
         "1|1|0|0|0|0|0|0|240|140|-1|",
         "2|1|1|0|0|0|10|10|180|30|-1|",
@@ -198,17 +213,20 @@ async fn a_table_is_read_as_its_paragraphs_of_lines_of_words() {
         "3|1|2|1|0|0|10|60|50|20|-1|",
         "4|1|2|1|1|0|10|60|50|20|-1|",
         "5|1|2|1|1|1|10|60|50|20|95| ",
-    ]));
+    ];
+    let engine = stand_in.engine(&printing(&rows, "Hello world\n\n \n"));
     let boxed = |x0: f64, y0: f64, x1: f64, y1: f64| Rect { x0, y0, x1, y1 };
     let hello = OcrWord {
         text: "Hello".to_owned(),
         confidence: 96.5,
         rect: boxed(10.0, 10.0, 90.0, 40.0),
+        after_space: false,
     };
     let world = OcrWord {
         text: "world".to_owned(),
         confidence: 91.25,
         rect: boxed(100.0, 12.0, 190.0, 40.0),
+        after_space: true,
     };
     // A word of blank text is handed over: which words count is not the
     // engine's to say.
@@ -216,6 +234,7 @@ async fn a_table_is_read_as_its_paragraphs_of_lines_of_words() {
         text: " ".to_owned(),
         confidence: 95.0,
         rect: boxed(10.0, 60.0, 60.0, 80.0),
+        after_space: true,
     };
     let first = OcrParagraph {
         lines: vec![OcrLine {
