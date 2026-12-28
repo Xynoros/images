@@ -79,7 +79,8 @@ pub trait JobQueue: Send + Sync + 'static {
     type At: Send + Sync;
 
     /// Store a new job and announce it. Whether it is new: a job the queue has
-    /// under its id is left as it is.
+    /// under its id is left as it is, which is answered without waiting for
+    /// anything that is being announced.
     fn create(&self, record: JobRecord) -> impl Future<Output = Result<bool, QueueError>> + Send;
 
     /// The job's record, if the queue has it: until it has been ended for as

@@ -6,6 +6,8 @@
 //! queue last read or wrote it. So a claim walks the jobs in order and reads
 //! only the one it takes, however many wait.
 
+use crate::record::Version;
+use crate::room::room_for_progress;
 use serde_json::{Value, json};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -21,6 +23,8 @@ pub struct Holding {
     pub attempt: JobAttempt,
     /// The worker that claimed it; none where its holder took it by its id.
     pub worker: Option<JobWorkerId>,
+    /// How many bytes a report of its progress may be.
+    pub room_for_progress: usize,
 }
 
 /// How many jobs the queue holds, by status. The terminal counts are of the
@@ -68,8 +72,7 @@ enum Part {
 /// A job, by what its turn goes by.
 #[derive(Debug, Clone)]
 struct Known {
-    revision: u64,
-    created: String,
+    version: Version,
     asked_of: Option<UserId>,
     is_by_rule: bool,
     part: Part,
@@ -96,8 +99,7 @@ impl Known {
             })
             .ok();
         Known {
-            revision: metadata.revision,
-            created: metadata.created.clone(),
+            version: Version::of(job),
             asked_of: metadata.asked_of.clone(),
             is_by_rule: metadata.rule.is_some(),
             part: asked
@@ -114,6 +116,7 @@ impl Known {
                         holder: job.holder.clone(),
                         attempt: job.attempt,
                         worker: job.worker.clone(),
+                        room_for_progress: room_for_progress(asked.as_ref()),
                     },
                     stop_asked: job.cancel_requested.is_some(),
                 },
@@ -165,7 +168,7 @@ impl Known {
             } else {
                 Asked::ByPeople
             },
-            created: &self.created,
+            created: &self.version.created,
             id,
         }
     }
@@ -229,7 +232,7 @@ impl Turns {
     /// waited for this one, and do no more.
     pub fn take(&mut self, job: &Job) -> Vec<JobId> {
         let id = &metadata_of(job).id;
-        let is_known = |known: &Known| known.revision >= metadata_of(job).revision;
+        let is_known = |known: &Known| known.version >= Version::of(job);
         if self.jobs.get(id).is_some_and(is_known) {
             return Vec::new();
         }
@@ -240,6 +243,7 @@ impl Turns {
             .flat_map(|resource_id| self.waiting_on(resource_id))
             .cloned()
             .collect();
+        self.remove(id);
         self.jobs.insert(id.clone(), known);
         if let Some(resource_id) = makes.clone().or(needs) {
             self.about
@@ -267,8 +271,24 @@ impl Turns {
         stats
     }
 
-    /// The queue has the job no longer.
-    pub fn forget(&mut self, id: &JobId) {
+    /// Which record of the job is known.
+    pub fn version_of(&self, id: &JobId) -> Option<Version> {
+        self.jobs.get(id).map(|known| known.version.clone())
+    }
+
+    /// The queue has the job no longer, and `last` was its last record. One
+    /// that was made again since is known still.
+    pub fn forget(&mut self, id: &JobId, last: &Version) {
+        if self
+            .jobs
+            .get(id)
+            .is_some_and(|known| known.version <= *last)
+        {
+            self.remove(id);
+        }
+    }
+
+    fn remove(&mut self, id: &JobId) {
         let Some(known) = self.jobs.remove(id) else {
             return;
         };
@@ -353,7 +373,7 @@ impl Turns {
             .into_iter()
             .map(|(_, id, known)| Candidate {
                 id: id.clone(),
-                created: known.created.clone(),
+                created: known.version.created.clone(),
             })
             .collect()
     }
@@ -394,10 +414,11 @@ impl Turns {
                             holder,
                             attempt,
                             worker: Some(worker),
+                            ..
                         },
                     ..
                 } if holder == account => Some((
-                    known.created.as_str(),
+                    known.version.created.as_str(),
                     JobHeld {
                         job_id: id.clone(),
                         worker: worker.clone(),
@@ -418,12 +439,12 @@ impl Turns {
     /// for.
     pub fn is_gone_by(&self, id: &JobId) -> bool {
         self.jobs.get(id).is_some_and(|known| {
-            let asked = (&known.created, id);
+            let asked = (&known.version.created, id);
             known.makes().is_some_and(|resource_id| {
                 self.about(resource_id).any(|(id, earlier)| {
                     earlier.makes().is_some()
                         && !matches!(earlier.stands, Stands::Ended(_))
-                        && (&earlier.created, id) < asked
+                        && (&earlier.version.created, id) < asked
                 })
             })
         })

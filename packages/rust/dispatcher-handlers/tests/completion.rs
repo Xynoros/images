@@ -7,7 +7,10 @@ mod support;
 
 use serde_json::json;
 use support::{ALICE, BOB, CAROL, Manner, World, failure, status};
+use xynolog::service_tables::dispatcher_messages;
 use xynolog::service_texts::dispatcher_messages_refusals_no_answer_in_time;
+use xynolog::types::FailureClass;
+use xynolog_dispatcher_handlers::record::metadata_mut;
 
 const ENDS: [(&str, &str, &str); 3] = [
     ("completed", "job:completed", "complete"),
@@ -200,4 +203,39 @@ async fn a_job_given_back_once_made_was_given_back_though_it_failed() {
     w.ends(BOB, &id, 1, "released").await.expect("answered");
     assert_eq!(status_of(&w, &id), "failed");
     is_answered_as_it_ended(&w, &id, "released", "once made").await;
+}
+
+/// A holder may say in those same words that it failed.
+#[tokio::test(start_paused = true)]
+async fn a_job_that_failed_in_the_words_of_one_given_back_once_made_failed_all_the_same() {
+    let row = dispatcher_messages()
+        .expect("the table reads")
+        .errors
+        .into_iter()
+        .find(|row| row.name == "given-back-once-made")
+        .expect("the row");
+    let made = json!({ "resourceId": "res-made", "resourceName": "Ouranos" });
+    assert_ne!(row.failure_class, FailureClass::Withheld);
+    for (is_made, class, case) in [
+        (false, row.failure_class, "nothing was made"),
+        (true, FailureClass::Withheld, "of another class"),
+    ] {
+        let w = World::new();
+        let id = held(&w).await;
+        if is_made {
+            w.records.has_made(&id, made.clone());
+        }
+        // Its budget is spent, so that the failure is its end.
+        let mut record = w.queue.record(&id);
+        let metadata = metadata_mut(&mut record.job);
+        metadata.max_retries = 0;
+        metadata.revision += 1;
+        w.queue.has(record);
+        let failed = json!({
+            "jobId": id, "attempt": 1, "outcome": "failed", "error": row.error, "failureClass": class,
+        });
+        w.sends(BOB, "job:settle", failed).await.expect("answered");
+        assert_eq!(status_of(&w, &id), "failed", "{case}");
+        is_answered_as_it_ended(&w, &id, "failed", case).await;
+    }
 }

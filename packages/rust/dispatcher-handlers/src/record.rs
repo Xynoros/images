@@ -17,6 +17,26 @@ pub fn metadata_mut(job: &mut Job) -> &mut JobMetadata {
     }
 }
 
+/// Which record of a job this is, where the later is the greater: of a job
+/// that was made again under its id, once the one before was kept no longer,
+/// each is later than any of that one. How often a job was written is counted
+/// from its making.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version {
+    pub created: String,
+    pub revision: u64,
+}
+
+impl Version {
+    pub fn of(job: &Job) -> Version {
+        let metadata = metadata_of(job);
+        Version {
+            created: metadata.created.clone(),
+            revision: metadata.revision,
+        }
+    }
+}
+
 /// What a `yield` job yields; nothing of any other.
 pub fn yields_of(params: &JobParams) -> Option<JobYield> {
     let yields = params.rest.get("yields")?;

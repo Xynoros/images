@@ -14,8 +14,8 @@ use xynolog::types::{
     AssignedJobAppend, CancelAcceptedJobAppend, CancelledJobAppend, CompletedJobAppend,
     DispatcherMessagesErrorsItem, FailedJobAppend, FailedJobSettleCommand, FailureClass,
     Instrument, Job, JobAppendEvent, JobAssignedPayload, JobAttempt, JobCancelAcceptedPayload,
-    JobCancelledPayload, JobCompletedPayload, JobError, JobFailedPayload, JobId, JobMade,
-    JobPending, JobProgress, JobReleasedPayload, JobResult, JobRunning, JobSettleCommand,
+    JobCancelledPayload, JobCompletedPayload, JobError, JobFailed, JobFailedPayload, JobId,
+    JobMade, JobPending, JobProgress, JobReleasedPayload, JobResult, JobRunning, JobSettleCommand,
     JobStopRequested, JobType, JobWorkerId, JobYield, ReleasedJobAppend, UserId,
 };
 use xynolog_core::jobs::{metadata_of, params_of};
@@ -161,9 +161,10 @@ pub fn settled(
     if held.holder != *by || held.attempt != attempt {
         return ended_so(stood, by, attempt, command);
     }
-    let held = progress
-        .and_then(|progress| becomes::progressed(held, progress))
-        .unwrap_or_else(|| held.clone());
+    let held = progress.map_or_else(
+        || held.clone(),
+        |progress| becomes::progressed(held, progress),
+    );
     match command {
         JobSettleCommand::CompletedJobSettleCommand(done) => {
             if let Some(result) = &done.result {
@@ -292,7 +293,7 @@ fn last_over(job: &Job) -> Option<Over<'_>> {
     let (attempt, holder, how) = match job {
         Job::JobComplete(job) => (job.attempt, &job.holder, How::Done),
         Job::JobFailed(job) => {
-            let was_let_go = job.error.0 == given_back_once_made().error;
+            let was_let_go = was_given_back_once_made(job);
             let how = if was_let_go { How::LetGo } else { How::Failed };
             (job.attempt?, job.holder.as_ref()?, how)
         }
@@ -415,6 +416,15 @@ pub fn stopped(stood: &Stood, by: &UserId, instrument: &Instruments) -> Step {
         Job::JobRunning(_) | Job::JobCancelled(_) => SO_ALREADY,
         Job::JobComplete(_) | Job::JobFailed(_) => NOT_SO,
     }
+}
+
+/// Whether the job's holder gave it back once its resource was made, by all
+/// that is said of one that was.
+fn was_given_back_once_made(job: &JobFailed) -> bool {
+    let row = given_back_once_made();
+    job.error.0 == row.error
+        && job.failure_class == Some(row.failure_class)
+        && becomes::is_resource(job.made.as_ref())
 }
 
 /// What is said of a job given back once its resource was made, and what kind

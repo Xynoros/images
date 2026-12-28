@@ -155,9 +155,8 @@ said each refusal already.
 
 ## Nothing wedges, nothing restarts from zero
 
-Each call to the model is given **ten minutes**. A `mark` job reports where it stands every
-fifteen seconds while the model finds passages in its text, and any job does while a commit waits
-for the record. A held job that stalls fails, and its knowledge base is started again, loudly.
+Each call to the model is given **ten minutes**. A job reports where it stands every fifteen
+seconds while it waits for its model, and while a commit waits for the record. A held job that stalls fails, and its knowledge base is started again, loudly.
 **No clock takes a job back from the worker.** A worker that was killed says at its next start which
 workers it has, is told which jobs they still hold, and fails those, so that each is tried again
 ([JOBS.md](https://github.com/xynolog/protocol/blob/main/contract/JOBS.md)).

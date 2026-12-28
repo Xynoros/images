@@ -12,12 +12,13 @@ use crate::checkpoint::Checkpoint;
 use crate::clock::now;
 use crate::decisions::{self, Step, Stood, Unfit};
 use crate::log::Heard;
+use crate::message::written;
 use crate::progress::{Report, Reports};
 use crate::queue::{JobQueue, QueueError, Read, Told};
 use crate::record::metadata_mut;
 use crate::refusal::Refusal;
 use crate::transitions as becomes;
-use crate::turns::Candidate;
+use crate::turns::{Candidate, Holding};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -32,8 +33,8 @@ use xynolog::service_texts::{
 };
 use xynolog::types::{
     CommandErrorCode, Job, JobAppendCommand, JobAppendEvent, JobAttempt, JobCancelRequest,
-    JobCheckpointCommand, JobClaimCommand, JobClaimReply, JobError, JobId, JobMade, JobRecord,
-    JobRegisterWorkersCommand, JobRegisterWorkersResultResponse, JobReply,
+    JobCheckpointCommand, JobClaimCommand, JobClaimReply, JobError, JobHeld, JobId, JobMade,
+    JobRecord, JobRegisterWorkersCommand, JobRegisterWorkersResultResponse, JobReply,
     JobReportProgressCommand, JobRunning, JobSettleCommand, JobTakeCommand, JobTakeReply,
     JobWorkersOfAccount, JobWorkersRecord, TraceCarrier, UserId,
 };
@@ -253,12 +254,7 @@ impl<Q: JobQueue, A: Archivist> Line<Q, A> {
             ));
         };
 
-        // Whoever has a job is known by what the queue has read.
-        for id in self.unread.clone() {
-            self.queue.read(&id).await.map_err(unstored)?;
-            self.unread.remove(&id);
-        }
-        let held = self.queue.turns(|turns| turns.held_by_workers_of(by));
+        let held = self.held_by_workers_of(by).await?;
         for held in held.into_iter().filter(|held| held.worker == *worker) {
             let has = |stood: &Stood| decisions::given_again(stood, by, worker);
             if let Some(reply) = given(self.settle_on(&held.job_id, since, has).await?) {
@@ -296,6 +292,17 @@ impl<Q: JobQueue, A: Archivist> Line<Q, A> {
                 }
             }
         }
+    }
+
+    /// Every job that one of the account's workers claimed and has. Who has a
+    /// job is known by what was read of it, so those that are not read since an
+    /// assignment of them failed are read first.
+    async fn held_by_workers_of(&mut self, account: &UserId) -> Result<Vec<JobHeld>, Refusal> {
+        for id in self.unread.clone() {
+            self.queue.read(&id).await.map_err(unstored)?;
+            self.unread.remove(&id);
+        }
+        Ok(self.queue.turns(|turns| turns.held_by_workers_of(account)))
     }
 
     /// The first of the jobs whose turn it is. One that could not be recorded
@@ -355,6 +362,7 @@ impl<Q: JobQueue, A: Archivist> Line<Q, A> {
         account: UserId,
         command: JobRegisterWorkersCommand,
     ) -> Result<JobRegisterWorkersResultResponse, Refusal> {
+        let held = self.held_by_workers_of(&account).await?;
         let last = self.queue.workers_of(&account).await.map_err(unstored)?;
         let is_late =
             last.is_some_and(|last| last.client == command.client && last.number > command.number);
@@ -370,16 +378,16 @@ impl<Q: JobQueue, A: Archivist> Line<Q, A> {
             };
             self.queue.set_workers(record).await.map_err(unstored)?;
         }
-        let held = self.queue.turns(|turns| turns.held_by_workers_of(&account));
         Ok(JobRegisterWorkersResultResponse { held })
     }
 
-    /// Whether the attempt at the job is `by`'s, and open.
-    fn is_open(&self, id: &JobId, by: &UserId, attempt: JobAttempt) -> bool {
+    /// Who has the job, where that is `by`, in this attempt at it.
+    fn open_attempt(&self, id: &JobId, by: &UserId, attempt: JobAttempt) -> Option<Holding> {
         self.queue.turns(|turns| {
             turns
                 .holding(id)
-                .is_some_and(|held| held.holder == *by && held.attempt == attempt)
+                .filter(|held| held.holder == *by && held.attempt == attempt)
+                .cloned()
         })
     }
 
@@ -390,8 +398,15 @@ impl<Q: JobQueue, A: Archivist> Line<Q, A> {
             progress,
             ..
         } = command;
-        if !self.is_open(&job_id, &by, attempt) {
+        let Some(held) = self.open_attempt(&job_id, &by, attempt) else {
             return;
+        };
+        let bytes = written(&progress);
+        if bytes > held.room_for_progress {
+            return xynolog_logging::warn(
+                "A report larger than its job has room for was not recorded",
+                json!({ "component": "line", "jobId": job_id, "bytes": bytes, "room": held.room_for_progress }),
+            );
         }
         let report = Report {
             holder: by,
@@ -415,7 +430,8 @@ impl<Q: JobQueue, A: Archivist> Line<Q, A> {
             })
             .await;
         match recorded {
-            Ok(()) => self.reports.recorded(id),
+            Ok(true) => self.reports.recorded(id),
+            Ok(false) => {}
             Err(error) => xynolog_logging::error(
                 "Progress was not recorded",
                 json!({ "component": "line", "jobId": id, "error": error.0 }),
@@ -425,7 +441,7 @@ impl<Q: JobQueue, A: Archivist> Line<Q, A> {
 
     async fn checkpoint(&mut self, by: &UserId, command: JobCheckpointCommand) {
         let id = &command.job_id;
-        if !self.is_open(id, by, command.attempt) {
+        if self.open_attempt(id, by, command.attempt).is_none() {
             return;
         }
         let checkpoint = Checkpoint {
@@ -434,7 +450,7 @@ impl<Q: JobQueue, A: Archivist> Line<Q, A> {
         };
         let recorded = self
             .change_the_open(id, by, command.attempt, Told::Nobody, |job| {
-                Some(becomes::checkpointed(job, &checkpoint))
+                becomes::checkpointed(job, &checkpoint)
             })
             .await;
         if let Err(error) = recorded {
@@ -446,33 +462,31 @@ impl<Q: JobQueue, A: Archivist> Line<Q, A> {
     }
 
     /// Change what the queue alone says of a job, while this attempt at it is
-    /// open. Where `change` makes nothing of it, it stands as it did.
+    /// open: whether it was.
     async fn change_the_open(
         &mut self,
         id: &JobId,
         holder: &UserId,
         attempt: JobAttempt,
         told: Told,
-        change: impl Fn(&JobRunning) -> Option<JobRunning>,
-    ) -> Result<(), QueueError> {
+        change: impl Fn(&JobRunning) -> JobRunning,
+    ) -> Result<bool, QueueError> {
         for _ in 0..ROUNDS {
             let Some(read) = self.queue.read(id).await? else {
-                return Ok(());
+                return Ok(false);
             };
             let job = match &read.record.job {
                 Job::JobRunning(job) if job.holder == *holder && job.attempt == attempt => job,
-                _ => return Ok(()),
+                _ => return Ok(false),
             };
-            let Some(changed) = change(job) else {
-                return Ok(());
-            };
+            let changed = change(job);
             let (events, made) = (read.record.events, &read.record.made);
             if self
                 .write(&read, changed.into(), events, made.clone(), told)
                 .await?
                 .is_some()
             {
-                return Ok(());
+                return Ok(true);
             }
         }
         Err(exhausted(id))
