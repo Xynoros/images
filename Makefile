@@ -90,7 +90,7 @@ test-ollama-live:
 stack-up:
 	@./tests/stack/smoke-stack.sh up "$(SMOKE_TAG)"
 
-## e2e: Run the end-to-end specs against a fresh KB beside the stack, less those marked slow or model
+## e2e: Run the end-to-end specs against a fresh KB beside the stack, less those marked slow, model or workers
 e2e:
 	@./tests/stack/smoke-stack.sh e2e $(if $(strip $(E2E_MODEL)),--model "$(E2E_MODEL)") $(if $(strip $(E2E_ARGS)),-- $(E2E_ARGS))
 

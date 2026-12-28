@@ -21,8 +21,8 @@ names. Set one of them. `make e2e` and `make smoke` set `SDK_REPO` to `../sdk`.
 A published image tag can replace `local`. `up` starts a fresh knowledge base,
 checks service health and identity, and leaves it running. `e2e`
 creates a separate knowledge base and user, then runs the
-[end-to-end specs](../../e2e/README.md) against it: less those marked `slow` and
-those marked `model`, unless the arguments after `--` have a `-m` of their own.
+[end-to-end specs](../../e2e/README.md) against it: less those marked `slow`,
+`model` or `workers`, unless the arguments after `--` have a `-m` of their own.
 It checks the job queue and removes a successful run; a failed run stays available
 for diagnosis until `down` removes it. `down` stops the stack and restores the
 Worker's document, which the launcher keeps for the whole machine.

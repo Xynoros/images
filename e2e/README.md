@@ -150,6 +150,11 @@ how a run behaves, which need no stack.
 
 Tests marked `slow` take many minutes, and run only when a `-m` names them.
 
+Tests marked `workers` need two workers there, and one of them switched off or
+killed in between, which no test can do. So each is run by itself, by name, with
+`-m workers`. [`test_32_two_workers.py`](specs/test_32_two_workers.py) says what
+comes before each.
+
 Tests marked `model` pass or fail on what the inference model returns: a
 delegated job's annotations, a generation, a structured reply. A model too small
 to answer in valid JSON, or too slow on the machine, fails them while every

@@ -29,8 +29,8 @@
 # it has), on the images UP's documents name: its start joins the shared
 # containers UP's left running and gives it a gateway port of its own. It makes
 # a user in that knowledge base's realm with `useradd`, then runs the specs
-# against its gateway in their container (e2e/run.sh): less those marked slow
-# and those marked model, unless the arguments after --, which are pytest's,
+# against its gateway in their container (e2e/run.sh): less those marked slow,
+# model or workers, unless the arguments after --, which are pytest's,
 # have a -m of their own. Then it reads the knowledge base's job queue from
 # `xynolog status` until nothing is pending or running: a job the suite started
 # that no worker claimed, or that none finished, fails the run though every
@@ -99,7 +99,7 @@ esac
 # The model e2e's knowledge base is bound to when init's is not the one, and pytest's arguments: a -m
 # after this one takes its place.
 E2E_KB_MODEL=
-SUITE=(-m "not slow and not model")
+SUITE=(-m "not slow and not model and not workers")
 set -- ${E2E_OPTIONS[@]+"${E2E_OPTIONS[@]}"}
 while [ $# -gt 0 ]; do
   case "$1" in

@@ -67,7 +67,7 @@ elif command in ("stop", "clean", "forget", "useradd", "status"):
 """
 DRAINED = "0 pending · 0 running · 4 completed · 0 failed since worker start"
 # How e2e/run.sh begins the suite, and what the smoke tells it: what a person tells it comes after.
-SPECS = ["/venv/bin/pytest", "-o", "testpaths=specs", "--junit-xml=test-results/report.xml", "-m", "not slow and not model"]
+SPECS = ["/venv/bin/pytest", "-o", "testpaths=specs", "--junit-xml=test-results/report.xml", "-m", "not slow and not model and not workers"]
 
 
 class Init(TypedDict):

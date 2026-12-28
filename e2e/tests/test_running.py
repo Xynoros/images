@@ -245,6 +245,9 @@ def test_of_the_model() -> None: ...
 
 @pytest.mark.slow
 def test_of_many_minutes() -> None: ...
+
+@pytest.mark.workers
+def test_of_two_workers() -> None: ...
 """
 
 
@@ -252,12 +255,13 @@ def test_of_many_minutes() -> None: ...
     ("asked", "of"),
     [
         ([], {"test_of_every_run", "test_of_the_model", "test_of_another_file"}),
-        (["-m", "not slow and not model"], {"test_of_every_run", "test_of_another_file"}),
-        (["-m", "not slow and not model", "-m", "slow"], {"test_of_many_minutes"}),
-        (["-m", "not slow and not model", "specs/test_01_tried.py"], {"test_of_every_run"}),
+        (["-m", "not slow and not model and not workers"], {"test_of_every_run", "test_of_another_file"}),
+        (["-m", "not slow and not model and not workers", "-m", "slow"], {"test_of_many_minutes"}),
+        (["-m", "not slow and not model and not workers", "specs/test_01_tried.py"], {"test_of_every_run"}),
+        (["-m", "workers", "specs/test_01_tried.py::test_of_two_workers"], {"test_of_two_workers"}),
     ],
 )
-def test_a_slow_spec_runs_only_when_asked_for_and_the_last_that_asks_is_heeded(
+def test_a_spec_that_is_slow_or_needs_two_workers_runs_only_when_asked_for_and_the_last_that_asks_is_heeded(
     specs: pytest.Pytester, asked: list[str], of: set[str]
 ) -> None:
     written(specs, EACH_KIND)
