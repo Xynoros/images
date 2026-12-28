@@ -5,15 +5,13 @@
 use crate::message::{message, written};
 use xynolog::channels::{Channel, JobTake, Request, Response};
 use xynolog::job_description::{JobRequest, job_description};
-use xynolog::types::{
-    Job, JobRecord, JobResult, JobRunning, JobTakeReply, MarkJobParams, YieldJobRequest,
-};
+use xynolog::types::{Job, JobRecord, JobResult, JobRunning, JobTakeReply, MarkJobParams};
 
 /// How many bytes a job can gain by its end, but for what is said of each of
-/// its units and for the name of the resource it makes: who holds it and who
-/// had it, when, why its last attempt failed, who asked for it to stop, what
-/// was made, and `SAID` for its progress and again for its result. The longest
-/// `error` alone, each of its characters escaped, is 12,000.
+/// its units: who holds it and who had it, when, why its last attempt failed,
+/// who asked for it to stop, what was made, and `SAID` for its progress and
+/// again for its result. The longest `error` alone, each of its characters
+/// escaped, is 12,000, and the longest name of the resource it makes 6,144.
 const GAINED: usize = 32 * 1024;
 
 /// How many bytes a report of progress may be, or a result, but for what it
@@ -63,18 +61,7 @@ pub fn at_its_largest(record: &JobRecord) -> usize {
         .into_iter()
         .map(|often| said_of(&units, often))
         .sum();
-    carried + GAINED + said + name_to_come(&record.job)
-}
-
-/// How many bytes the name is of the resource the job makes, which is the
-/// title it was asked for under.
-fn name_to_come(job: &Job) -> usize {
-    match job_description(job) {
-        Ok(JobRequest::Yield(YieldJobRequest::GenerationJobRequest(asked))) => {
-            written(&asked.title)
-        }
-        Ok(_) | Err(_) => 0,
-    }
+    carried + GAINED + said
 }
 
 /// The units a job is finished in (JOBS.md § Checkpoints): a linking job's
