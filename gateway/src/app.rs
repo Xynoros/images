@@ -5,6 +5,7 @@
 use crate::archivist::Archivist;
 use crate::composition::{Composition, compose};
 use crate::config::{SignalConfig, read_gateway_config};
+use crate::http::ResponseHeaders;
 use crate::limits::limits;
 use crate::rates::EmitRates;
 use crate::refusals::Refusals;
@@ -35,6 +36,7 @@ pub struct App {
     pub keys: KeyRing,
     pub issuer: IssuerVerifier,
     pub archivist: Archivist,
+    pub response_headers: ResponseHeaders,
     pub bus: Composition,
     pub emit_rates: EmitRates,
     pub refusals: Refusals,
@@ -91,6 +93,7 @@ async fn serve(
     credential: SecretCredential,
 ) -> Result<(), String> {
     let stopping = told_to_stop().map_err(|e| e.to_string())?;
+    let response_headers = ResponseHeaders::read()?;
     let http = program::http_client()?;
     let undeclared = archivist::undeclared_calls();
     if !undeclared.is_empty() {
@@ -172,6 +175,7 @@ async fn serve(
         keys,
         issuer,
         archivist,
+        response_headers,
         bus,
         emit_rates: EmitRates::default(),
         refusals: Refusals::default(),

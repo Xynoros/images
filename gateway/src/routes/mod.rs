@@ -11,6 +11,7 @@ mod tokens;
 use crate::app::App;
 use crate::http::{edge, not_found};
 use axum::Router;
+use axum::middleware::from_fn_with_state;
 use axum::routing::{MethodRouter, get, post, put};
 use std::sync::Arc;
 use xynolog_core::spec::{self, spec};
@@ -62,7 +63,7 @@ pub fn router(app: Arc<App>) -> Router {
     router
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
-        .layer(axum::middleware::from_fn(edge))
+        .layer(from_fn_with_state(app.clone(), edge))
         .with_state(app)
 }
 

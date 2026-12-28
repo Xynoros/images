@@ -76,8 +76,9 @@ broker, and it exits 0 having served nothing.
 
 ## Serving
 
-Every response goes through the edge (`edge` in http.rs): CORS for any origin
-and never credentials, the security headers, an `X-Request-ID`, and a log line
+Every response goes through the edge (`edge` in http.rs): the headers of
+Protocol's `gateway/response-headers.json`, which are CORS for any origin and
+never credentials, the security headers and an `X-Request-ID`, and a log line
 each way. Every error is an `ErrorResponse`. Handlers:
 
 | File | Routes |

@@ -3,6 +3,7 @@
 use crate::app::App;
 use crate::archivist::Archivist;
 use crate::composition::compose;
+use crate::http::ResponseHeaders;
 use crate::limits::limits;
 use crate::rates::EmitRates;
 use crate::refusals::Refusals;
@@ -61,6 +62,7 @@ pub async fn app(plane: Arc<dyn SignalPlane>) -> Arc<App> {
             http,
         )
         .expect("an Archivist client"),
+        response_headers: ResponseHeaders::read().expect("the headers Protocol states"),
         bus: compose(plane).await.expect("the plane composes"),
         emit_rates: EmitRates::default(),
         refusals: Refusals::default(),
