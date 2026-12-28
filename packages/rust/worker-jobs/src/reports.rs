@@ -42,20 +42,17 @@ impl Reports {
         }
     }
 
-    /// Awaits `commit`, a commit of the job's annotations, and says again
-    /// every [`INFERENCE_HEARTBEAT`] what the job last said. A commit may wait
-    /// for the record as long as whoever follows the job waits for word of it
-    /// (WORKER-SERVICE.md, F16).
-    pub(crate) async fn while_committing<Ended>(
-        &self,
-        commit: impl Future<Output = Ended>,
-    ) -> Ended {
-        let mut commit = Box::pin(commit);
+    /// Awaits `slow`, and says again every [`INFERENCE_HEARTBEAT`] what the
+    /// job last said. A commit may wait for the record, and a page take to be
+    /// read, for as long as a job that says nothing is taken to have stalled
+    /// (WORKER-SERVICE.md, F16 and W11).
+    pub(crate) async fn while_awaiting<Ended>(&self, slow: impl Future<Output = Ended>) -> Ended {
+        let mut slow = Box::pin(slow);
         let mut beat = interval_at(Instant::now() + INFERENCE_HEARTBEAT, INFERENCE_HEARTBEAT);
         loop {
             tokio::select! {
                 biased;
-                ended = &mut commit => return ended,
+                ended = &mut slow => return ended,
                 _ = beat.tick() => self.say_again(),
             }
         }

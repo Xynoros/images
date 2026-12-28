@@ -11,7 +11,8 @@ mod store_contract;
 
 use xynolog::types::ResourceId;
 use xynolog_vectors::store::{
-    EmbeddingChunk, SearchOptions, StoreError, VectorReader, VectorSearchResult, VectorStore,
+    EmbeddingChunk, ResourcePayload, SearchOptions, StoreError, VectorReader, VectorSearchResult,
+    VectorStore,
 };
 use xynolog_vectors_drivers::memory::MemoryVectorStore;
 
@@ -23,6 +24,17 @@ async fn the_memory_store_answers_every_case_of_both_tables() {
 
 fn resource(id: &str) -> ResourceId {
     ResourceId::new(id).expect("a resource's id")
+}
+
+/// What the points of a plain text say of it.
+fn plain(id: &str) -> ResourcePayload {
+    ResourcePayload {
+        content_checksum: format!("checksum-of-{id}"),
+        anchored_text_checksum: None,
+        media_type: "text/plain".into(),
+        entity_types: Vec::new(),
+        machine_read: false,
+    }
 }
 
 fn options(limit: usize) -> SearchOptions {
@@ -45,9 +57,8 @@ async fn put(store: &MemoryVectorStore, id: &str, embeddings: &[&[f64]]) {
             embedding: embedding.to_vec(),
         })
         .collect();
-    let checksum = format!("checksum-of-{id}");
     store
-        .upsert_resource_vectors(&resource(id), &chunks, &checksum, "text/plain", &[], false)
+        .upsert_resource_vectors(&resource(id), &chunks, &plain(id))
         .await
         .expect("the put is written");
 }
@@ -171,14 +182,7 @@ async fn two_chunks_of_one_index_are_one_point_the_later() {
         },
     ];
     store
-        .upsert_resource_vectors(
-            &resource("res-a"),
-            &chunks,
-            "checksum-a",
-            "text/plain",
-            &[],
-            false,
-        )
+        .upsert_resource_vectors(&resource("res-a"), &chunks, &plain("res-a"))
         .await
         .expect("the put is written");
     assert_eq!(store.count().await.expect("counted"), 1);

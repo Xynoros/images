@@ -28,9 +28,10 @@ use crate::gathering::{
 use crate::grace::described_if_readable;
 use crate::knowledge_graph::{LEAST_DEPTH, build_knowledge_graph};
 use crate::prompts::{Relationship, ResourceSummary};
-use crate::reads::{AnchoredText, Degraded, Projection, Record, WeaveWaits};
+use crate::reads::{Degraded, Projection, Record, SmeltWaits, WeaveWaits};
 use crate::replies::ask_for_text;
 use crate::resource_text::{has_stored_bytes, text_of};
+use crate::settling::Settling;
 use crate::window::{refuse_window_out_of_bounds, selection_of};
 
 /// How much text is taken on each side of the selection, where the request
@@ -165,14 +166,14 @@ async fn similar_to(
 /// What it only adds to, a linked resource's summary, the relationship
 /// sentence and what is like the selection, is left out where its model or
 /// its index fails, and counted. Anything else that is not there or cannot
-/// be read fails the gather.
+/// be read fails the gather. What it waits for the texts it reads is what is
+/// left of `settling`.
 pub async fn gather(
     request: &GatherAnnotationRequest,
     sources: &Sources<
         '_,
         impl Record,
         impl ContentReads,
-        impl AnchoredText,
         impl GraphReader,
         impl WeaveWaits,
         impl VectorReader,
@@ -180,6 +181,7 @@ pub async fn gather(
         impl Degraded,
     >,
     embedding: &impl EmbeddingProvider,
+    settling: &mut Settling<'_, impl SmeltWaits>,
 ) -> Result<GatheredContext, Ungathered> {
     let options = request.options.as_ref();
     let include_source = options
@@ -223,7 +225,7 @@ pub async fn gather(
                 "Source content not found: no storageUri".to_owned(),
             ));
         }
-        match text_of(&source, sources.content, sources.anchored).await? {
+        match text_of(&source, sources.content, sources.client, settling).await? {
             Some(text) => selection = selection_of(&annotation, &text, window.into())?,
             None => xynolog_logging::warn(
                 "Source context skipped: this resource has no text, or none yet",
@@ -234,7 +236,7 @@ pub async fn gather(
 
     let mut target = None;
     if include_target && let Some(linked) = &linked {
-        let text = text_of(linked, sources.content, sources.anchored).await?;
+        let text = text_of(linked, sources.content, sources.client, settling).await?;
         // A text with nothing in it is no context, and nothing a model can summarize.
         if let Some(text) = text.filter(|text| !text.is_empty()) {
             let most = usize::from(window) * 2;

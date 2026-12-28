@@ -1,12 +1,12 @@
 //! The work a start plans, held to Protocol's
 //! `specs/src/smelter/reconcile-cases.json`.
 //!
-//! It is the table every Smelter runs, so that one index, one catalog and one
-//! anchored-text store come to the same work whoever plans it. A case is run
+//! It is the table every Smelter runs, so that one index and one catalog come
+//! to the same work whoever plans it. A case is run
 //! through the two functions a reconcile plans with and through nothing else
 //! of the Smelter: `classify_embeddable`, which asks what each catalog
-//! resource's media type means, and `plan_reconcile`. There is no bus and no
-//! store here, and none of the work is done.
+//! resource's media type means and which text it has, and `plan_reconcile`.
+//! There is no bus and no index here, and none of the work is done.
 //!
 //! The table states a case's work as a set. Planned and stated work are
 //! compared as lists in one order all the same, so that an item planned
@@ -19,7 +19,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use xynolog::types::{
-    Annotation, AnnotationId, ResourceDescriptor, ResourceId, SmelterReconcileSummary,
+    AnchoredTextFieldsFormat, Annotation, AnnotationId, ResourceDescriptor, ResourceId,
+    SmelterReconcileSummary,
 };
 use xynolog_protocol_data::{
     SmelterReconcileCasesCasesItem as Case, SmelterReconcileCasesCatalogItem as Listed,
@@ -27,10 +28,9 @@ use xynolog_protocol_data::{
     SmelterReconcileCasesEmbedAnnotationKind, SmelterReconcileCasesEmbedKind,
     SmelterReconcileCasesPurge, SmelterReconcileCasesPurgeAnnotation,
     SmelterReconcileCasesPurgeAnnotationKind, SmelterReconcileCasesPurgeKind,
-    SmelterReconcileCasesReanchor, SmelterReconcileCasesReanchorKind, SmelterReconcileCasesRestamp,
-    SmelterReconcileCasesRestampAnnotation, SmelterReconcileCasesRestampAnnotationKind,
-    SmelterReconcileCasesRestampKind, SmelterReconcileCasesWorkItem as Stated,
-    smelter_reconcile_cases,
+    SmelterReconcileCasesRestamp, SmelterReconcileCasesRestampAnnotation,
+    SmelterReconcileCasesRestampAnnotationKind, SmelterReconcileCasesRestampKind,
+    SmelterReconcileCasesWorkItem as Stated, smelter_reconcile_cases,
 };
 use xynolog_smelter_follow::reconcile::{
     Held, Work, classify_embeddable, plan_reconcile, quotes_text,
@@ -50,23 +50,36 @@ fn annotation_id(id: &str) -> AnnotationId {
 }
 
 /// A resource as the catalog answers one. One that has no media type has no
-/// representation, and so no checksum.
+/// display, and so no checksum.
 fn described(
     id: &str,
     media_type: Option<&str>,
     checksum: Option<&str>,
     entity_types: &[String],
 ) -> ResourceDescriptor {
-    let representations = match (media_type, checksum) {
-        (None, None) => json!([]),
+    with_representations(id, display_of(id, media_type, checksum), entity_types)
+}
+
+/// The display of a resource of this media type and checksum: none where it
+/// states no media type.
+fn display_of(id: &str, media_type: Option<&str>, checksum: Option<&str>) -> Vec<Value> {
+    match (media_type, checksum) {
+        (None, None) => Vec::new(),
         (None, Some(_)) => {
             panic!("{id} states a checksum and no media type: a checksum is a representation's")
         }
-        (Some(media_type), None) => json!([{"rel": "display", "mediaType": media_type}]),
+        (Some(media_type), None) => vec![json!({"rel": "display", "mediaType": media_type})],
         (Some(media_type), Some(checksum)) => {
-            json!([{"rel": "display", "mediaType": media_type, "checksum": checksum}])
+            vec![json!({"rel": "display", "mediaType": media_type, "checksum": checksum})]
         }
-    };
+    }
+}
+
+fn with_representations(
+    id: &str,
+    representations: Vec<Value>,
+    entity_types: &[String],
+) -> ResourceDescriptor {
     serde_json::from_value(json!({
         "@context": "https://schema.org",
         "@id": id,
@@ -77,13 +90,24 @@ fn described(
     .unwrap_or_else(|unread| panic!("{id} is not read as a resource: {unread}"))
 }
 
+/// A resource as the table states one, its anchored text listed before its
+/// display: where a representation stands says nothing of it.
 fn descriptor_of(listed: &Listed) -> ResourceDescriptor {
-    described(
+    let anchored = listed.anchored_text.iter().map(|text| {
+        json!({
+            "rel": "anchored-text",
+            "mediaType": AnchoredTextFieldsFormat::ApplicationVndXynologAnchoredTextPlusJson.as_str(),
+            "checksum": text.checksum,
+            "contentChecksum": text.content_checksum,
+        })
+    });
+    let display = display_of(
         &listed.id,
         listed.media_type.as_deref(),
         listed.checksum.as_deref(),
-        &listed.entity_types,
-    )
+    );
+    let representations = anchored.chain(display).collect();
+    with_representations(&listed.id, representations, &listed.entity_types)
 }
 
 /// An annotation as the Archivist answers one, whose body states `tags` as
@@ -121,6 +145,7 @@ fn plan_of(case: &Case) -> Vec<Work> {
             .map(|held| {
                 let stamp = ResourceStamp {
                     content_checksum: held.checksum.clone(),
+                    anchored_text_checksum: held.anchored_text_checksum.clone(),
                     media_type: held.media_type.clone(),
                     entity_types: held.entity_types.clone(),
                     machine_read: false,
@@ -136,6 +161,7 @@ fn plan_of(case: &Case) -> Vec<Work> {
             .map(|remembered| {
                 let declined = Declined {
                     content_checksum: remembered.checksum.clone(),
+                    anchored_text_checksum: remembered.anchored_text_checksum.clone(),
                     media_type: remembered.media_type.clone(),
                     reason: "empty".to_owned(),
                 };
@@ -155,7 +181,6 @@ fn plan_of(case: &Case) -> Vec<Work> {
                 (annotation_id(&point.id), stamp)
             })
             .collect(),
-        anchored: case.anchored.iter().cloned().collect(),
     };
     let catalog: Vec<ResourceDescriptor> = case.catalog.iter().map(descriptor_of).collect();
     let live: Vec<(ResourceId, Annotation)> = case
@@ -182,10 +207,6 @@ fn in_table_words(item: &Work) -> Stated {
         }),
         Work::Restamp(resource) => Stated::Restamp(SmelterReconcileCasesRestamp {
             kind: SmelterReconcileCasesRestampKind::Value,
-            resource: resource.as_str().to_owned(),
-        }),
-        Work::Reanchor(resource) => Stated::Reanchor(SmelterReconcileCasesReanchor {
-            kind: SmelterReconcileCasesReanchorKind::Value,
             resource: resource.as_str().to_owned(),
         }),
         Work::Purge(resource) => Stated::Purge(SmelterReconcileCasesPurge {
@@ -257,7 +278,7 @@ fn table() -> Vec<Case> {
     let table =
         smelter_reconcile_cases(&protocol()).expect("the reconcile table is read as its type");
     assert!(
-        table.cases.len() >= 50,
+        table.cases.len() >= 60,
         "the reconcile table has fewer cases than it did: a gate that runs less passes on silence"
     );
     table.cases
@@ -292,7 +313,6 @@ fn every_list_of_a_case_states_each_thing_once() {
                 .iter()
                 .map(|point| point.id.as_str())
                 .collect(),
-            strs(&case.anchored),
             case.catalog
                 .iter()
                 .map(|listed| listed.id.as_str())
@@ -407,6 +427,7 @@ fn plan_of_points(carried: &[&str], stated: &[&str]) -> Vec<Work> {
             resource("res-1"),
             ResourceStamp {
                 content_checksum: Some(CHECKSUM.to_owned()),
+                anchored_text_checksum: None,
                 media_type: Some("text/markdown".to_owned()),
                 entity_types: tags(carried),
                 machine_read: false,
@@ -433,6 +454,7 @@ fn plan_about(annotation: &Annotation, carrying: Option<&[&str]>) -> Vec<Work> {
             resource("res-1"),
             ResourceStamp {
                 content_checksum: Some(CHECKSUM.to_owned()),
+                anchored_text_checksum: None,
                 media_type: Some("text/markdown".to_owned()),
                 entity_types: Vec::new(),
                 machine_read: false,
@@ -572,7 +594,7 @@ fn a_point_that_carries_its_annotation_s_entity_types_as_a_set_is_not_restamped(
 }
 
 #[test]
-fn a_reconcile_s_summary_is_said_in_the_twelve_members_the_protocol_names_with_the_skipped_counted_by_reason()
+fn a_reconcile_s_summary_is_said_in_the_eleven_members_the_protocol_names_with_the_skipped_counted_by_reason()
  {
     let summary = SmelterReconcileSummary {
         resources_embedded: 1,
@@ -583,13 +605,12 @@ fn a_reconcile_s_summary_is_said_in_the_twelve_members_the_protocol_names_with_t
         resources_unavailable: 4,
         resources_failed: 5,
         resources_restamped: 6,
-        resources_reanchored: 7,
-        resource_vectors_deleted: 8,
-        annotations_embedded: 9,
-        annotations_restamped: 10,
-        annotation_vectors_deleted: 11,
-        resources_eligible: 12,
-        resources_indexed: 13,
+        resource_vectors_deleted: 7,
+        annotations_embedded: 8,
+        annotations_restamped: 9,
+        annotation_vectors_deleted: 10,
+        resources_eligible: 11,
+        resources_indexed: 12,
     };
     let said = serde_json::to_value(&summary).expect("a summary writes as JSON");
     assert_eq!(
@@ -600,13 +621,12 @@ fn a_reconcile_s_summary_is_said_in_the_twelve_members_the_protocol_names_with_t
             "resourcesUnavailable": 4,
             "resourcesFailed": 5,
             "resourcesRestamped": 6,
-            "resourcesReanchored": 7,
-            "resourceVectorsDeleted": 8,
-            "annotationsEmbedded": 9,
-            "annotationsRestamped": 10,
-            "annotationVectorsDeleted": 11,
-            "resourcesEligible": 12,
-            "resourcesIndexed": 13,
+            "resourceVectorsDeleted": 7,
+            "annotationsEmbedded": 8,
+            "annotationsRestamped": 9,
+            "annotationVectorsDeleted": 10,
+            "resourcesEligible": 11,
+            "resourcesIndexed": 12,
         })
     );
     // Nothing skipped is an object with no member, and not a member left out.
@@ -632,7 +652,7 @@ fn a_reconcile_s_summary_is_said_in_the_twelve_members_the_protocol_names_with_t
         .filter_map(|after| after.split_once("`)").map(|(name, _)| name))
         .filter(|name| name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
         .collect();
-    assert_eq!(named.len(), 12, "{named:?}");
+    assert_eq!(named.len(), 11, "{named:?}");
     let written: BTreeSet<&str> = said
         .as_object()
         .expect("a summary is an object")

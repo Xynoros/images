@@ -17,7 +17,7 @@ from contextlib import suppress
 from xynolog.bus import heard
 from xynolog.channels import FRAME_TAG_SCHEMA_ADDED, MARK_ADDED
 from xynolog.transport import Frame
-from xynolog.types import AnnotationTarget, CreateAnnotationRequest, FrameRefusal, TagCategory, TagSchema, TextualBody
+from xynolog.types import AnnotationTarget, FrameRefusal, MarkAnnotationRequest, TagCategory, TagSchema, TextualBody
 
 from suite.documents import PHOTOSYNTHESIS, upload_copy
 from suite.sign_in import Client
@@ -49,7 +49,7 @@ async def test_a_client_that_holds_a_resource_is_told_once_of_a_new_tag_schema(c
 
     async def comment(value: str) -> str:
         made = await other_client.mark.annotation(
-            CreateAnnotationRequest(
+            MarkAnnotationRequest(
                 motivation="commenting",
                 target=AnnotationTarget(source=resource_id),
                 body=[TextualBody(type="TextualBody", value=value, purpose="commenting")],

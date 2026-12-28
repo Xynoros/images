@@ -329,6 +329,10 @@ impl<M: InferenceClient> InferenceClient for AskedModel<M> {
         Box::pin(self.model.limits()).await
     }
 
+    async fn known_limits(&self) -> Limits {
+        Box::pin(self.model.known_limits()).await
+    }
+
     async fn holds_to_a_schema(&self) -> Result<(), InferenceError> {
         Box::pin(self.model.holds_to_a_schema()).await
     }

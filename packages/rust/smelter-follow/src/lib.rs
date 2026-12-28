@@ -4,7 +4,6 @@
 
 #![forbid(unsafe_code)]
 
-pub mod anchored;
 pub mod applied;
 pub mod failed;
 pub mod index_stamp;

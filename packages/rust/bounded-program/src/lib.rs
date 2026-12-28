@@ -54,15 +54,15 @@ mod start;
 use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fs::{DirBuilder, File};
-use std::io::{Error, ErrorKind, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::io::{Error, ErrorKind};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, SemaphorePermit};
 use uuid::Uuid;
 
 pub use lockdown::hide_from_its_user;
@@ -147,18 +147,30 @@ pub enum Unanswered {
     Lost(Error),
 }
 
-impl Program {
+impl Unanswered {
+    /// Whether the program never began.
+    pub fn is_unstarted(&self) -> bool {
+        matches!(self, Unanswered::NoDirectory(_) | Unanswered::NotStarted(_))
+    }
+}
+
+/// A program's turn to be run, once.
+pub struct Turn<'a> {
+    program: &'a Program,
+    held: SemaphorePermit<'a>,
+}
+
+impl Turn<'_> {
     /// What the program prints on its standard output, asked `asked`, where it
-    /// ends well. It is started once it has a turn.
-    pub async fn answer(&self, asked: Asked<'_>) -> Result<Vec<u8>, Unanswered> {
+    /// ends well.
+    pub async fn answer(self, asked: Asked<'_>) -> Result<Vec<u8>, Unanswered> {
         // Let go of last, once the program has ended. Where the caller stops waiting the program has only been told to end by
         // then, and the system may still be taking its memory back as the next one starts.
-        let _turn = self
-            .turns
-            .acquire()
-            .await
-            .expect("the turns are not closed");
-        let mut named = self.path.file_name().unwrap_or_default().to_owned();
+        let Turn {
+            program: this,
+            held: _held,
+        } = self;
+        let mut named = this.path.file_name().unwrap_or_default().to_owned();
         named.push(format!("-{}", Uuid::new_v4()));
         // Let go of after the program, which is dropped first and ended by it.
         let directory = Directory::holding(named, asked.files)
@@ -169,26 +181,26 @@ impl Program {
             Input::Bytes(input) => (Stdio::piped(), input),
             Input::File(file) => (file.into(), Vec::new()),
         };
-        let mut command = Command::new(&self.path);
+        let mut command = Command::new(&this.path);
         command
             .args(asked.arguments)
             .current_dir(&directory.0)
             .env_clear()
-            .envs(self.variables.iter().copied())
+            .envs(this.variables.iter().copied())
             .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(0)
             .kill_on_drop(true);
-        limits::on(&mut command, &self.limits);
+        limits::on(&mut command, &this.limits);
         start::ends_with_its_starter(&mut command);
-        if self.locked_down {
+        if this.locked_down {
             lockdown::on(&mut command).map_err(Unanswered::NotStarted)?;
         }
         let started = start::start(command).await;
         let (mut program, group, _starter) = started.map_err(Unanswered::NotStarted)?;
-        let run = follow(&mut program, input, self.limits.output);
-        let ended = match tokio::time::timeout(self.limits.time, run).await {
+        let run = follow(&mut program, input, this.limits.output);
+        let ended = match tokio::time::timeout(this.limits.time, run).await {
             Ok(ended) => ended,
             Err(_) => Err(Unanswered::OutOfTime),
         };
@@ -205,6 +217,21 @@ impl Program {
             Ok(output)
         } else {
             Err(Unanswered::Failed { status, said })
+        }
+    }
+}
+
+impl Program {
+    /// The program's next turn, once it comes.
+    pub async fn turn(&self) -> Turn<'_> {
+        let held = self
+            .turns
+            .acquire()
+            .await
+            .expect("the turns are not closed");
+        Turn {
+            program: self,
+            held,
         }
     }
 
@@ -304,27 +331,6 @@ async fn printed(from: impl AsyncRead + Unpin, most: u64) -> Result<Vec<u8>, Una
         return Err(Unanswered::TooMuchOutput);
     }
     Ok(all)
-}
-
-/// A file that holds `content` and has no name, open to be read: for
-/// [`Input::File`], where several runs are handed the same input. It is gone
-/// once nothing has it open.
-pub async fn unnamed(content: Vec<u8>) -> Result<File, Error> {
-    let path = std::env::temp_dir().join(format!("handed-over-{}", Uuid::new_v4()));
-    tokio::task::spawn_blocking(move || {
-        let mut writing = File::options()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)?;
-        // Its name is taken from it before anything is in it, so that nothing leaves it behind.
-        let reading = File::open(&path);
-        std::fs::remove_file(&path)?;
-        writing.write_all(&content)?;
-        reading
-    })
-    .await
-    .expect("writing a file does not panic")
 }
 
 /// A directory made for one run. It is removed when this is dropped, and so

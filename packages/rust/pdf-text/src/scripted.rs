@@ -1,18 +1,60 @@
 //! A reader and an engine that read nothing: each answers what a test said,
-//! and keeps what it was asked. For tests.
+//! and keeps what it was asked. And one who waits for a document, and keeps
+//! what they are told. For tests.
 //!
-//! Each is the second implementation of its trait, and what the Smelter's own
+//! Each is the second implementation of its trait, and what this crate's own
 //! rules are tested on: a class, a table, a form, where a word read from
 //! pixels lands. What the real reader and the real engine make of a real file
 //! is held by their own tests.
 
-use crate::ocr_engine::{OcrEngine, OcrFailed, OcrRead};
+use crate::extraction::{Awaiting, Extraction, ExtractionFailed, ReadsPdfs, Unready};
+use crate::ocr_engine::{OcrEngine, OcrRead};
+use crate::pdf_file::PdfFile;
 use crate::pdf_reader::{
     FormField, Matrix, PdfDocument, PdfReader, PdfUnreadable, Pixels, PlacedImage, Run, Unopened,
     Unread,
 };
-use std::collections::HashMap;
+use crate::program::{DocumentTime, Installed, ProgramFailed};
+use std::collections::{HashMap, VecDeque};
+use std::fs::File;
+use std::os::unix::fs::FileExt;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use xynolog::transport::BoxFuture;
+use xynolog::types::ExtractionOutcome;
+
+/// The most time one run of either takes.
+pub const LONGEST_RUN: Duration = Duration::from_secs(100);
+
+/// What the scripted reader's program is, and the scripted engine's.
+pub const READER: &str = "scripted-reader";
+pub const ENGINE: &str = "scripted-engine";
+
+/// Either, as it says it is.
+pub fn installed(name: &'static str) -> Installed {
+    Installed {
+        name,
+        version: "1.0".to_owned(),
+    }
+}
+
+/// A PDF of `length` bytes, none of which are written: for what goes by how
+/// many there are, and reads none.
+pub fn pdf_of(length: usize) -> std::io::Result<PdfFile> {
+    let path = std::env::temp_dir().join(format!("pdf-of-{}", uuid::Uuid::new_v4()));
+    let file = File::create_new(&path)?;
+    std::fs::remove_file(&path)?;
+    file.set_len(length as u64)?;
+    Ok(PdfFile { file, length })
+}
+
+/// The bytes of a PDF, read without moving where a program would read on.
+fn bytes_of(pdf: &PdfFile) -> Vec<u8> {
+    let mut bytes = vec![0; pdf.length];
+    let read = pdf.file.read_exact_at(&mut bytes, 0);
+    read.expect("a PDF's file has all of it");
+    bytes
+}
 
 /// An image a scripted page paints. `pixels` is what it decodes to, and `None`
 /// for one the reader does not decode.
@@ -47,6 +89,9 @@ pub struct ScriptedDocument {
 /// What a reader and the documents it opened were asked.
 #[derive(Default)]
 struct Asked {
+    /// What the questions to come fail with: each entry, once so many have
+    /// been answered since the entry before it.
+    failing: VecDeque<(usize, ProgramFailed)>,
     opened: Vec<Vec<u8>>,
     closed: Vec<ScriptedDocument>,
     decoded: Vec<(u64, usize)>,
@@ -65,8 +110,28 @@ pub struct ScriptedOpened {
     asked: Arc<Mutex<Asked>>,
 }
 
+impl Asked {
+    fn answers(&mut self) -> Result<(), ProgramFailed> {
+        if let Some((answers, _)) = self.failing.front_mut()
+            && *answers > 0
+        {
+            *answers -= 1;
+            return Ok(());
+        }
+        match self.failing.pop_front() {
+            Some((_, failed)) => Err(failed),
+            None => Ok(()),
+        }
+    }
+}
+
 impl ScriptedOpened {
+    fn answers(&self) -> Result<(), Unread> {
+        held(&self.asked).answers().map_err(Unread::Failed)
+    }
+
     fn page(&self, page: u64) -> Result<&ScriptedPage, Unread> {
+        self.answers()?;
         let stated = usize::try_from(page)
             .ok()
             .and_then(|page| page.checked_sub(1))
@@ -95,6 +160,7 @@ impl PdfDocument for ScriptedOpened {
     }
 
     async fn form_fields(&self) -> Result<Vec<FormField>, Unread> {
+        self.answers()?;
         Ok(self.document.fields.clone())
     }
 
@@ -129,21 +195,24 @@ impl PdfDocument for ScriptedOpened {
 /// the same reader.
 #[derive(Clone)]
 pub struct ScriptedPdfReader {
-    stamp: String,
     documents: HashMap<Vec<u8>, Result<ScriptedDocument, Unopened>>,
     asked: Arc<Mutex<Asked>>,
 }
 
 impl ScriptedPdfReader {
     pub fn new(
-        stamp: impl Into<String>,
         documents: impl IntoIterator<Item = (Vec<u8>, Result<ScriptedDocument, Unopened>)>,
     ) -> ScriptedPdfReader {
         ScriptedPdfReader {
-            stamp: stamp.into(),
             documents: documents.into_iter().collect(),
             asked: Arc::default(),
         }
+    }
+
+    /// A question fails with `failed`: the one after `answers` that are
+    /// answered, counted from the last failure stated before this one.
+    pub fn fails_after(&self, answers: usize, failed: ProgramFailed) {
+        held(&self.asked).failing.push_back((answers, failed));
     }
 
     pub fn opened(&self) -> Vec<Vec<u8>> {
@@ -162,14 +231,30 @@ impl ScriptedPdfReader {
 impl PdfReader for ScriptedPdfReader {
     type Document = ScriptedOpened;
 
-    fn stamp(&self) -> &str {
-        &self.stamp
+    fn name(&self) -> &'static str {
+        READER
     }
 
-    async fn open(&self, content: Vec<u8>) -> Result<ScriptedOpened, Unopened> {
-        let stated = self.documents.get(&content).cloned();
-        held(&self.asked).opened.push(content);
-        match stated {
+    async fn installed(&self) -> Result<Installed, ProgramFailed> {
+        Ok(installed(READER))
+    }
+
+    fn longest_run(&self) -> Duration {
+        LONGEST_RUN
+    }
+
+    async fn open(
+        &self,
+        content: &PdfFile,
+        _: Arc<DocumentTime>,
+    ) -> Result<ScriptedOpened, Unopened> {
+        let content = bytes_of(content);
+        {
+            let mut asked = held(&self.asked);
+            asked.opened.push(content.clone());
+            asked.answers().map_err(Unopened::Failed)?;
+        }
+        match self.documents.get(&content).cloned() {
             None => Err(Unopened::Unreadable(PdfUnreadable(
                 "bytes no test said anything of".to_owned(),
             ))),
@@ -188,21 +273,32 @@ impl PdfReader for ScriptedPdfReader {
 /// `reads` gives, for the bytes of some images' pixels, what is read of them.
 /// `asked` is the image of every call, in order.
 pub struct ScriptedOcrEngine {
-    stamp: String,
     reads: HashMap<Vec<u8>, OcrRead>,
+    /// How long it takes over an image.
+    takes: Duration,
+    /// What the next images fail with, one each.
+    failing: Mutex<VecDeque<ProgramFailed>>,
     asked: Mutex<Vec<Pixels>>,
 }
 
 impl ScriptedOcrEngine {
-    pub fn new(
-        stamp: impl Into<String>,
-        reads: impl IntoIterator<Item = (Vec<u8>, OcrRead)>,
-    ) -> ScriptedOcrEngine {
+    pub fn new(reads: impl IntoIterator<Item = (Vec<u8>, OcrRead)>) -> ScriptedOcrEngine {
         ScriptedOcrEngine {
-            stamp: stamp.into(),
             reads: reads.into_iter().collect(),
+            takes: Duration::ZERO,
+            failing: Mutex::default(),
             asked: Mutex::default(),
         }
+    }
+
+    /// The same engine, which takes `takes` over each image.
+    pub fn taking(self, takes: Duration) -> ScriptedOcrEngine {
+        ScriptedOcrEngine { takes, ..self }
+    }
+
+    /// The next image that has not been told to fail fails with `failed`.
+    pub fn fails(&self, failed: ProgramFailed) {
+        held(&self.failing).push_back(failed);
     }
 
     pub fn asked(&self) -> Vec<Pixels> {
@@ -211,13 +307,160 @@ impl ScriptedOcrEngine {
 }
 
 impl OcrEngine for ScriptedOcrEngine {
-    fn stamp(&self) -> &str {
-        &self.stamp
+    fn name(&self) -> &'static str {
+        ENGINE
     }
 
-    async fn read(&self, image: Pixels) -> Result<OcrRead, OcrFailed> {
+    async fn installed(&self) -> Result<Installed, ProgramFailed> {
+        Ok(installed(ENGINE))
+    }
+
+    fn longest_run(&self) -> Duration {
+        LONGEST_RUN
+    }
+
+    async fn read(&self, image: Pixels, time: &DocumentTime) -> Result<OcrRead, ProgramFailed> {
         let read = self.reads.get(image.rgb()).cloned().unwrap_or_default();
         held(&self.asked).push(image);
-        Ok(read)
+        time.spent_on(tokio::time::sleep(self.takes)).await?;
+        match held(&self.failing).pop_front() {
+            Some(failed) => Err(failed),
+            None => Ok(read),
+        }
+    }
+}
+
+/// Reads PDFs with neither: each it is handed comes to what a test stated
+/// next, whatever its bytes are.
+#[derive(Default)]
+pub struct ScriptedTexts {
+    outcomes: Mutex<VecDeque<Result<Extraction, ExtractionFailed>>>,
+    /// How long it takes over a PDF.
+    takes: Duration,
+    handed: Mutex<Vec<PdfFile>>,
+    unready: Option<Unready>,
+}
+
+impl ScriptedTexts {
+    pub fn new(
+        outcomes: impl IntoIterator<Item = Result<Extraction, ExtractionFailed>>,
+    ) -> ScriptedTexts {
+        ScriptedTexts {
+            outcomes: Mutex::new(outcomes.into_iter().collect()),
+            ..ScriptedTexts::default()
+        }
+    }
+
+    /// One whose PDFs come to `outcomes`, each read with the scripted reader
+    /// alone.
+    pub fn of(outcomes: impl IntoIterator<Item = ExtractionOutcome>) -> ScriptedTexts {
+        ScriptedTexts::new(outcomes.into_iter().map(|outcome| {
+            Ok(Extraction::Read {
+                outcome,
+                read_with: vec![installed(READER)],
+            })
+        }))
+    }
+
+    /// The same, which takes `takes` over each PDF.
+    pub fn taking(self, takes: Duration) -> ScriptedTexts {
+        ScriptedTexts { takes, ..self }
+    }
+
+    /// The same, whose `program` cannot be asked what it is, for `why`.
+    pub fn unready(self, program: &'static str, why: ProgramFailed) -> ScriptedTexts {
+        ScriptedTexts {
+            unready: Some(Unready { program, why }),
+            ..self
+        }
+    }
+
+    /// The bytes of each PDF it was handed, in order.
+    pub fn handed(&self) -> Vec<Vec<u8>> {
+        held(&self.handed).iter().map(bytes_of).collect()
+    }
+
+    /// How many bytes each PDF it was handed is, in order.
+    pub fn lengths(&self) -> Vec<usize> {
+        held(&self.handed).iter().map(PdfFile::length).collect()
+    }
+}
+
+impl ReadsPdfs for ScriptedTexts {
+    fn reader(&self) -> &'static str {
+        READER
+    }
+
+    fn extract<'a>(
+        &'a self,
+        content: PdfFile,
+        _: &'a dyn Awaiting,
+    ) -> BoxFuture<'a, Result<Extraction, ExtractionFailed>> {
+        Box::pin(async move {
+            held(&self.handed).push(content);
+            tokio::time::sleep(self.takes).await;
+            held(&self.outcomes)
+                .pop_front()
+                .expect("the test said what this PDF comes to")
+        })
+    }
+
+    fn programs(&self) -> BoxFuture<'_, Result<Vec<Installed>, Unready>> {
+        Box::pin(async {
+            match &self.unready {
+                Some(unready) => Err(unready.clone()),
+                None => Ok(vec![installed(READER), installed(ENGINE)]),
+            }
+        })
+    }
+}
+
+/// One who waits for a document: until it is read, or until so many of its
+/// pages are.
+#[derive(Default)]
+pub struct Waiter {
+    until: Option<u64>,
+    told: Mutex<Told>,
+}
+
+#[derive(Default)]
+struct Told {
+    pages: Vec<(u64, u64)>,
+    ended_early: Vec<(String, String)>,
+}
+
+impl Waiter {
+    /// Who waits until `pages` pages are read.
+    pub fn until(pages: u64) -> Waiter {
+        Waiter {
+            until: Some(pages),
+            ..Waiter::default()
+        }
+    }
+
+    /// How many pages were read, and of how many, each time a page was.
+    pub fn pages_read(&self) -> Vec<(u64, u64)> {
+        held(&self.told).pages.clone()
+    }
+
+    /// Each program that ended early, by its name, and what was said of it.
+    pub fn ended_early(&self) -> Vec<(String, String)> {
+        held(&self.told).ended_early.clone()
+    }
+}
+
+impl Awaiting for Waiter {
+    fn still_waits(&self) -> bool {
+        self.until
+            .is_none_or(|until| (held(&self.told).pages.len() as u64) < until)
+    }
+
+    fn page_read(&self, read: u64, pages: u64) {
+        held(&self.told).pages.push((read, pages));
+    }
+
+    fn ended_early(&self, program: &str, why: &str) {
+        let ended = (program.to_owned(), why.to_owned());
+        held(&self.told).ended_early.push(ended);
     }
 }

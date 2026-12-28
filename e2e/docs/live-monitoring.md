@@ -152,7 +152,7 @@ got console errors." Steps:
 
 5. **Write the e2e spec** that would have caught it before the merge —
    in this case [`specs/test_09_generate_from_reference.py`](../specs/test_09_generate_from_reference.py),
-   which waits for `job:complete`. The spec failing against the buggy
+   which waits for the job to be complete. The spec failing against the buggy
    stack with the same
    error message confirms it's the right regression target.
 

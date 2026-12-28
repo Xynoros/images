@@ -13,15 +13,21 @@ client.
 
 | Module | What it holds |
 |---|---|
-| `handlers` | `Handlers`: the ten `job:*` commands, each frame decoded, acted on through the queue, and answered with the replies it owes |
-| `on_the_bus` | What is said on the bus and how what is heard there is answered: each announcement, each notice, and the replies to each command. One the gateway does not take is logged, and the next is sent |
-| `queue` | `JobQueue`: what a queue must provide, whatever holds it. An atomic claim, safe transitions, abandoned work delivered again, announcements, and the periodic work |
-| `admission` | What `job:create` checks, in order, the record it admits, and what workers are woken with |
-| `vocabulary` | The knowledge base's vocabulary, read from the Archivist over the bus |
-| `transitions` | What each change makes of a job's record, and whether everyone is told of it |
+| `handlers` | `Handlers`: the twelve channels, each frame decoded, acted on, and answered with the reply it owes |
+| `line` | The line that everything which changes a job stands in: one request at a time, in the order they came. Nothing else writes a job |
+| `decisions` | What a request makes of the job it names, by how the job stands |
+| `log` | How a job stands by the log of its resource, as the Archivist answers |
+| `transitions` | What each change makes of a job's record |
+| `turns` | Whose turn it is: which pending job a claim is given, which are passed over, and who holds what. It holds a little of each job, and every implementation of the queue goes by it |
+| `progress` | What holders report of their progress, and how often it is written |
 | `checkpoint` | A checkpoint merged into a record: finished units by union, and a cursor replaced only by one that got further |
-| `conclusion` | The dispatcher's word that it concluded a job itself |
+| `queue` | `JobQueue`: what a queue must provide, whatever holds it. Records written over what was read, each account's workers, abandoned work delivered again, announcements, and retention |
+| `admission` | What `job:create` and `job:ask` check, in order, and the record each admits |
+| `archivist`, `vocabulary` | What the Archivist is asked: to append what becomes of a job, and the knowledge base's vocabulary |
+| `on_the_bus` | What is said on the bus and how what is heard there is answered: each announcement, and the reply to each request. One the gateway does not take is logged, and the next is sent |
+| `refusal` | Why a request is refused, as its failure says it |
 | `record` | A job's record: how long a queue keeps it, and how a client is given it |
+| `message` | How large a message is, as the gateway is sent one |
 | `clock` | The times a record states, and how long ago one was |
 
 What each of them does is in Protocol's
@@ -29,5 +35,6 @@ What each of them does is in Protocol's
 Most tests here are below the bus: what the handlers make of a frame, over a
 queue that records what it is asked, a frame a gateway would have refused
 among them, and what each change writes over a job's record.
+`tests/turns.rs` and `tests/transitions.rs` run Protocol's tables.
 `tests/on_the_bus.rs` and `tests/vocabulary.rs` are over a transport with no
 wire, which can refuse what is sent on it and lose an answer.

@@ -71,6 +71,9 @@ use xynolog::service_texts::{
     worker_messages_logged_proposals_read_fields_elements,
     worker_messages_logged_proposals_read_fields_motivation,
     worker_messages_logged_proposals_read_fields_proposals,
+    worker_messages_logged_reader_ended_fields_job_id,
+    worker_messages_logged_reader_ended_fields_program,
+    worker_messages_logged_reader_ended_fields_resource_id,
     worker_messages_logged_structure_unknown_fields_structure,
     worker_messages_logged_tag_unfound_fields_category,
     worker_messages_logged_tag_unfound_fields_motivation,
@@ -85,7 +88,7 @@ use xynolog::types::{
 };
 use xynolog_inference::client::{InferenceResponse, StructuredResponse};
 use xynolog_inference::said::line;
-use xynolog_logging::{Line, chain, debug};
+use xynolog_logging::{Line, chain, debug, warn};
 use xynolog_text::estimate_tokens;
 
 use crate::chunk_plan::{AdaptiveChunk, DetectionBudget};
@@ -778,6 +781,46 @@ pub(crate) fn no_text_to_cite_in(
                 )),
             ),
             ("reason", json!(reason)),
+        ],
+    )
+}
+
+/// A made PDF that was given no text, where nothing in it was to be cited.
+pub(crate) fn no_text(job_id: &JobId, resource_id: &ResourceId, reason: &str) {
+    warn(
+        "The generated PDF was given no text",
+        json!({ "jobId": job_id, "resourceId": resource_id, "reason": reason }),
+    );
+}
+
+/// `program`, which reads the file of a job, ended as `why` says before its
+/// answer was whole, and is started again.
+pub(crate) fn reader_ended(
+    job_id: &JobId,
+    resource_id: &ResourceId,
+    program: &str,
+    why: &str,
+) -> Line {
+    line(
+        "reader-ended",
+        [
+            (
+                "program",
+                json!(worker_messages_logged_reader_ended_fields_program(program)),
+            ),
+            (
+                "jobId",
+                json!(worker_messages_logged_reader_ended_fields_job_id(
+                    job_id.as_str()
+                )),
+            ),
+            (
+                "resourceId",
+                json!(worker_messages_logged_reader_ended_fields_resource_id(
+                    resource_id.as_str()
+                )),
+            ),
+            ("error", json!(why)),
         ],
     )
 }

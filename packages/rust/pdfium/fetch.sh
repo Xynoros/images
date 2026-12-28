@@ -1,12 +1,12 @@
 #!/bin/sh
 # fetch.sh <archives> <into> — the PDFium pdfium.json (beside this script)
 # pins for this machine's architecture, held to its sha256 and unpacked whole
-# at <into>: the library at <into>/lib/libpdfium.so, the VERSION the reader's
-# stamp reads, and the LICENSE and licenses/ of PDFium and of what is built
+# at <into>: the library at <into>/lib/libpdfium.so, the VERSION that the
+# reader says is its own, and the LICENSE and licenses/ of PDFium and of what is built
 # into it. The archive is kept in <archives>, named for its sha256, and is
 # fetched only when it is not there.
 #
-# The Smelter's image build runs it, and so does the Alpine leg of
+# The Worker's image build runs it, and so does the Alpine leg of
 # scripts/test-rust.sh. It needs curl, jq, sha256sum and tar.
 set -eu
 USAGE="usage: fetch.sh <archives> <into>"

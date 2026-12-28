@@ -78,6 +78,10 @@ impl InferenceClient for Slow {
         Err(StructuredReadError::new("nothing states the limits", "end_turn").into())
     }
 
+    async fn known_limits(&self) -> Limits {
+        unreachable!("nobody waits to know its limits")
+    }
+
     async fn holds_to_a_schema(&self) -> Result<(), InferenceError> {
         Ok(())
     }
@@ -366,6 +370,10 @@ impl InferenceClient for Weighty {
         self.held().await
     }
 
+    async fn known_limits(&self) -> Limits {
+        self.held().await.expect("it waits forever")
+    }
+
     async fn holds_to_a_schema(&self) -> Result<(), InferenceError> {
         self.held().await
     }
@@ -399,6 +407,7 @@ fn what_is_asked_of_a_model_is_no_bigger_for_what_its_client_keeps_while_it_wait
     let asked = AskedModel::new(Weighty, LibrarianHealthActorsItem::Matcher, last);
     let sizes = [
         size_of_val(&asked.limits()),
+        size_of_val(&asked.known_limits()),
         size_of_val(&asked.holds_to_a_schema()),
         size_of_val(&asked.generate_text("p", 100, 0.1)),
         size_of_val(&asked.generate_structured("p", 100, 0.0, &schema)),

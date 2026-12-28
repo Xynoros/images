@@ -7,10 +7,10 @@ import type { ResourceId, XynologClient } from '@xynolog/sdk';
  * Asserts that a generated resource is where its job was told to put it, in
  * the format it was told to write.
  *
- * `job:complete` proves the worker finished; it does not prove what the worker
- * wrote. A worker that makes the filename from the title and discards
+ * That a job is complete proves its worker finished; it does not prove what the
+ * worker wrote. A worker that makes the filename from the title and discards
  * `storageUri` completes its job too. So the resource is read back, by the id
- * the completion gives, over another session than the one that asked for it.
+ * the job was completed with, over another session than the one that asked.
  */
 export async function expectGeneratedAt(
   reader: XynologClient,

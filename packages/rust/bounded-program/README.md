@@ -10,17 +10,17 @@ and nothing else.
 [`xynolog-tesseract`](../tesseract/README.md) and
 [`xynolog-typst`](../typst/README.md) run their programs through it, and
 `scripts/check-dependency-boundaries.sh` holds that no other crate does. The
-Smelter and the Worker, whose programs they are, hide with it from their own
-user. It knows of no document and of no service: what to ask, how an answer is
-read and what a bad end means are its caller's.
+Worker, whose programs they are, hides with it from its own user. It knows of
+no document and of no service: what to ask, how an answer is read and what a
+bad end means are its caller's.
 
 - **`Program::answer`** answers what the program printed, or `Unanswered`: it
   was not started, it failed, or it was ended for its time or its output.
 - **A run is given** a directory of its own, which is removed however the run
   ends, the files and the input its question comes with, and the variables its
   `Program` states. It is told nothing of the service's environment.
-- **An input** is bytes, or a file that is open. `unnamed` makes such a file,
-  for a document that is asked about more than once.
+- **An input** is bytes, or a file that is open, for a document that is large or
+  is asked about more than once.
 - **A run is held to** its `Limits`: a time, the memory it may name, and what it
   may print. The memory is each process's own limit, so a run is also marked as
   the first that the system ends where memory runs out.
@@ -71,7 +71,7 @@ and its answer. A service that lets one program run at a time has none beside it
 
 The tests have a shell in the place of the program, and `make test-rust` runs
 them. `examples/locked_down.rs` is a program that tries what it is kept from, and
-`make test-locked-down` runs it in the Smelter's image, beside a Smelter, on each
+`make test-locked-down` runs it in the Worker's image, beside a Worker, on each
 machine the image is built for. It sees every process of the container, and may
 neither read one nor write in its memory.
 

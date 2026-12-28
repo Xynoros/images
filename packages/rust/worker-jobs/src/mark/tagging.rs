@@ -43,11 +43,14 @@ impl<Model: InferenceClient> Marking<'_, Model> {
         let (mut found, mut errors) = (0, 0);
         let mut by_category: BTreeMap<String, u64> = BTreeMap::new();
         let mut completed: Vec<JobProgressCompletedItemsItem> = Vec::new();
-        // The categories whose walk reached the end of the text: what a cancellation names.
+        // The categories whose walk reached the end of the text: what the end of a job that stops names.
         let mut finished = Vec::new();
 
         let total = params.categories.len();
         for (place, name) in params.categories.iter().enumerate() {
+            if self.cancelled() {
+                return Ok(Ended::Released(finished));
+            }
             // Between 30 and 60, by the categories done and how far through this one the job is.
             let say = |share: f64| {
                 let at = percentage(30, 30, (place as f64 + share) / total as f64);
@@ -100,12 +103,10 @@ impl<Model: InferenceClient> Marking<'_, Model> {
                 self.reports.say(report(60.0, message));
                 self.commit(name, piece.annotations, piece.cursor).await?;
             }
-            if unit.is_finished() {
-                finished.push(name.clone());
+            if !unit.is_finished() {
+                return Ok(Ended::Released(finished));
             }
-            if self.cancelled() {
-                return Ok(Ended::Cancelled(finished));
-            }
+            finished.push(name.clone());
             found += unit.counts.found;
             errors += unit.counts.errors;
             completed.push(JobProgressCompletedItemsItem::new(name, unit.counts.found));
@@ -117,7 +118,7 @@ impl<Model: InferenceClient> Marking<'_, Model> {
         Ok(Ended::Completed(MarkJobDone {
             errors: any(errors),
             by_category: Some(by_category),
-            ..MarkJobDone::new(found, created)
+            ..MarkJobDone::new(found)
         }))
     }
 }

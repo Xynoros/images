@@ -73,7 +73,7 @@ async fn a_tag_s_body_is_its_category_and_the_schema_it_is_a_category_of() {
         // D15: a tagging job adds the annotations committed for each category that has any.
         assert_eq!(
             ran.result(),
-            json!({ "found": 3, "persisted": 3, "byCategory": { "catA": 2, "catB": 1 } })
+            json!({ "found": 3, "byCategory": { "catA": 2, "catB": 1 } })
         );
     }
 }
@@ -154,7 +154,7 @@ async fn a_tagging_job_reports_as_d19_says_and_checkpoints_each_category_under_i
     // A category with no annotation is not among the counts by category.
     assert_eq!(
         ran.result(),
-        json!({ "found": 1, "persisted": 1, "byCategory": { "catA": 1 } })
+        json!({ "found": 1, "byCategory": { "catA": 1 } })
     );
 }
 
@@ -162,10 +162,7 @@ async fn a_tagging_job_reports_as_d19_says_and_checkpoints_each_category_under_i
 async fn a_tagging_job_that_made_nothing_states_no_category() {
     let rig = Rig::of("content");
     let ran = rig.ran(tagging(&["catA"]), &Model::finding_nothing()).await;
-    assert_eq!(
-        ran.result(),
-        json!({ "found": 0, "persisted": 0, "byCategory": {} })
-    );
+    assert_eq!(ran.result(), json!({ "found": 0, "byCategory": {} }));
 }
 
 #[tokio::test(start_paused = true)]
@@ -238,7 +235,7 @@ async fn two_tags_alike_are_one_annotation_and_are_counted_once_for_their_catego
     );
     assert_eq!(
         ran.result(),
-        json!({ "found": 2, "persisted": 1, "byCategory": { "Issue": 1 } })
+        json!({ "found": 2, "byCategory": { "Issue": 1 } })
     );
 
     // A category the job names twice is walked twice, and what it finds again is a repeat.
@@ -252,7 +249,7 @@ async fn two_tags_alike_are_one_annotation_and_are_counted_once_for_their_catego
     assert_eq!(rig.committed().len(), 1);
     assert_eq!(
         ran.result(),
-        json!({ "found": 2, "persisted": 1, "byCategory": { "Issue": 1 } })
+        json!({ "found": 2, "byCategory": { "Issue": 1 } })
     );
 }
 
@@ -274,7 +271,7 @@ async fn a_resumed_tagging_job_counts_by_category_what_an_earlier_attempt_commit
     assert_eq!(
         ran.result(),
         json!({
-            "found": 5, "persisted": 3, "errors": 2, "byCategory": { "catA": 2, "catB": 1 },
+            "found": 5, "errors": 2, "byCategory": { "catA": 2, "catB": 1 },
         })
     );
     assert_eq!(
@@ -299,11 +296,7 @@ async fn what_an_earlier_attempt_committed_is_counted_once_for_a_category_the_jo
         .await;
 
     assert!(model.asked().is_empty());
-    let result = ran.result();
-    assert_eq!(
-        (&result["persisted"], &result["byCategory"]),
-        (&json!(2), &json!({ "catA": 2 }))
-    );
+    assert_eq!(ran.result()["byCategory"], json!({ "catA": 2 }));
 }
 
 // ── a job that cannot be run ────────────────────────────────────────────

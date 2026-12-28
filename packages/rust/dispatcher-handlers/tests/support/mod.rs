@@ -1,167 +1,327 @@
-//! What the handlers' tests below the bus share: a queue that records what
-//! it was asked, a knowledge base with no vocabulary, and a frame handled
-//! over them.
+//! What the handlers' tests share: a job queue held in memory, an Archivist
+//! that keeps the log of each job, and the dispatcher's handlers over the two.
+//! Each of the two can be told to fail as the real one can.
 
-use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
+#![allow(dead_code, reason = "each test takes what it needs of this")]
+
+use serde_json::{Map, Value, json};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use tokio::sync::mpsc::unbounded_channel;
+use xynolog::testing::as_id;
 use xynolog::transport::Frame;
 use xynolog::types::{
-    BusFrame, FailureClass, Job, JobCancelled, JobFilter, JobId, JobPending, JobRunning,
-    JobStoredProgress, JobStoredResult, TagSchema, UserId,
+    BusFrame, Job, JobAppendCommand, JobAppendEvent, JobAppendOkResponse, JobId, JobMade,
+    JobRecord, JobWorkersRecord, TagSchema, UserId,
 };
-use xynolog_dispatcher_handlers::admission::{Refusal, Vocabulary};
-use xynolog_dispatcher_handlers::clock::now;
+use xynolog_core::jobs::metadata_of;
+use xynolog_dispatcher_handlers::archivist::{Archivist, Unrecorded};
 use xynolog_dispatcher_handlers::handlers::{Handlers, Reply};
-use xynolog_dispatcher_handlers::queue::{
-    CancelRequest, Checkpoint, Claim, FailOutcome, JobQueue, QueueError, Stats,
-};
-use xynolog_dispatcher_handlers::record::metadata_of;
-use xynolog_dispatcher_handlers::transitions::{self, Transition};
+use xynolog_dispatcher_handlers::line::{Line, Times};
+use xynolog_dispatcher_handlers::queue::{JobQueue, QueueError, Read, Told};
+use xynolog_dispatcher_handlers::record::metadata_mut;
+use xynolog_dispatcher_handlers::refusal::Refusal;
+use xynolog_dispatcher_handlers::turns::Turns;
 
 /// The most bytes a frame the handlers answer with may be.
-pub const LARGEST_MESSAGE: usize = 4096;
+pub const LARGEST_MESSAGE: usize = 1 << 20;
+/// How long after a request came the Archivist is waited for.
+pub const WAITED_FOR: Duration = Duration::from_secs(8);
+/// How long after a request came it is answered at the latest.
+pub const ANSWERED_WITHIN: Duration = Duration::from_secs(9);
+/// How long passes between two records of a job's progress.
+pub const PROGRESS_EVERY: Duration = Duration::from_secs(5);
 
-/// The jobs a queue holds, or what it says when they cannot be read.
-pub type Held = Result<Vec<Job>, &'static str>;
+pub const ALICE: &str = "did:web:example.org:users:alice";
+pub const BOB: &str = "did:web:example.org:users:bob";
+pub const CAROL: &str = "did:web:example.org:users:carol";
 
-/// A queue that records what it was asked. It answers with what a transition
-/// makes of the job it holds, and goes on holding the job as it was.
-pub struct AskedQueue {
-    held: Held,
-    asked: Mutex<Vec<String>>,
+fn locked<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
+    held.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-impl AskedQueue {
-    fn note(&self, asked: String) {
-        self.asked.lock().unwrap().push(asked);
-    }
+// ── The queue ─────────────────────────────────────────────────────────────
 
-    fn held(&self) -> Result<Vec<Job>, QueueError> {
-        self.held
-            .clone()
-            .map_err(|error| QueueError(error.to_owned()))
-    }
+/// What a queue announced.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Said {
+    /// The job's status, and its revision.
+    Stands(JobId, &'static str, u64),
+    /// That the queue has no such job.
+    Gone(JobId),
+}
 
-    fn job(&self, id: &JobId) -> Result<Option<Job>, QueueError> {
-        Ok(self
-            .held()?
-            .into_iter()
-            .find(|job| metadata_of(job).id == *id))
-    }
+#[derive(Default)]
+struct Held {
+    records: HashMap<JobId, (u64, JobRecord)>,
+    turns: Turns,
+    workers: HashMap<UserId, JobWorkersRecord>,
+    said: Vec<Said>,
+    /// What it says in place of doing anything.
+    is_away: Option<&'static str>,
+    /// It is away from the write after this many.
+    away_after: Option<usize>,
+    /// How many of the next writes something else is quicker than.
+    overtaken: usize,
+}
 
-    /// What `transition` answers for the job `id` names, and `missing` when
-    /// none is held.
-    fn answered<T>(
-        &self,
-        id: &JobId,
-        missing: T,
-        transition: impl FnOnce(&Job) -> Transition<T>,
-    ) -> Result<T, QueueError> {
-        Ok(match self.job(id)?.as_ref().map(transition) {
-            Some(
-                Transition::Write(_, answer)
-                | Transition::Note(_, answer)
-                | Transition::Checkpoint(_, answer)
-                | Transition::Keep(answer),
-            ) => answer,
-            None => missing,
-        })
+/// A queue that keeps its jobs as long as it lives.
+#[derive(Default)]
+pub struct InMemory(Mutex<Held>);
+
+/// How a job stands, in a word.
+pub fn status(job: &Job) -> &'static str {
+    match job {
+        Job::JobPending(_) => "pending",
+        Job::JobRunning(_) => "running",
+        Job::JobComplete(_) => "complete",
+        Job::JobFailed(_) => "failed",
+        Job::JobCancelled(_) => "cancelled",
     }
 }
 
-impl JobQueue for AskedQueue {
-    async fn create_job(&self, job: JobPending) -> Result<(), QueueError> {
-        self.note(format!("create for {}", job.params.resource_id));
-        Ok(())
+impl Held {
+    fn there(&self) -> Result<(), QueueError> {
+        match self.is_away {
+            Some(why) => Err(QueueError(why.to_owned())),
+            None => Ok(()),
+        }
     }
 
-    async fn get_job(&self, id: &JobId) -> Result<Option<Job>, QueueError> {
-        self.note(format!("get {id}"));
-        self.job(id)
+    fn write(&mut self, record: JobRecord, told: Told) {
+        let metadata = metadata_of(&record.job);
+        let (id, revision) = (metadata.id.clone(), metadata.revision);
+        let waited = self.turns.take(&record.job);
+        if told == Told::Everyone {
+            let stands = status(&record.job);
+            self.said.push(Said::Stands(id.clone(), stands, revision));
+        }
+        for id in waited {
+            self.say(&id);
+        }
+        let sequence = self
+            .records
+            .get(&id)
+            .map_or(1, |(sequence, _)| sequence + 1);
+        self.records.insert(id, (sequence, record));
     }
 
-    /// Whatever a claim accepts, it is given the first pending job held.
-    async fn claim_next_job(&self, accepts: &[JobFilter]) -> Result<Claim, QueueError> {
-        self.note(format!("claim {}", json!(accepts)));
-        let pending = self.held()?.into_iter().find_map(|job| match job {
-            Job::JobPending(job) => Some(job),
-            _ => None,
-        });
-        Ok(match pending {
-            Some(job) => Claim::Claimed(Box::new(JobRunning::new(
-                job.metadata,
-                job.params,
-                now(),
-                JobStoredProgress::Empty(Default::default()),
-            ))),
-            None => Claim::Declined,
-        })
+    fn say(&mut self, id: &JobId) {
+        let (_, record) = &self.records[id];
+        let revision = metadata_of(&record.job).revision;
+        self.said
+            .push(Said::Stands(id.clone(), status(&record.job), revision));
+    }
+}
+
+impl InMemory {
+    /// It is away, and says `why`; or it is back.
+    pub fn is_away(&self, why: Option<&'static str>) {
+        locked(&self.0).is_away = why;
     }
 
-    async fn complete_job(&self, id: &JobId, result: JobStoredResult) -> Result<bool, QueueError> {
-        self.note(format!("complete {id} with {}", json!(result)));
+    /// It takes this many writes more, and is away then.
+    pub fn is_away_after(&self, writes: usize) {
+        locked(&self.0).away_after = Some(writes);
+    }
+
+    /// Something else writes to the job before each of the next `times`.
+    pub fn overtaken(&self, times: usize) {
+        locked(&self.0).overtaken = times;
+    }
+
+    pub fn has(&self, record: JobRecord) {
+        locked(&self.0).write(record, Told::Nobody);
+    }
+
+    pub fn record(&self, id: &str) -> JobRecord {
+        locked(&self.0).records[&as_id::<JobId>(id)].1.clone()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        locked(&self.0).records.is_empty()
+    }
+
+    /// What it announced since this was last asked.
+    pub fn said(&self) -> Vec<Said> {
+        std::mem::take(&mut locked(&self.0).said)
+    }
+}
+
+impl JobQueue for InMemory {
+    type At = u64;
+
+    async fn create(&self, record: JobRecord) -> Result<bool, QueueError> {
+        let mut held = locked(&self.0);
+        held.there()?;
+        let is_new = !held.records.contains_key(&metadata_of(&record.job).id);
+        if is_new {
+            held.write(record, Told::Everyone);
+        }
+        Ok(is_new)
+    }
+
+    async fn read(&self, id: &JobId) -> Result<Option<Read<u64>>, QueueError> {
+        let held = locked(&self.0);
+        held.there()?;
+        Ok(held.records.get(id).map(|(at, record)| Read {
+            record: record.clone(),
+            at: *at,
+        }))
+    }
+
+    async fn write(&self, at: &u64, record: JobRecord, told: Told) -> Result<bool, QueueError> {
+        let mut held = locked(&self.0);
+        match &mut held.away_after {
+            Some(0) => {
+                held.away_after = None;
+                held.is_away = Some("the broker is away");
+            }
+            Some(writes) => *writes -= 1,
+            None => {}
+        }
+        held.there()?;
+        let id = metadata_of(&record.job).id.clone();
+        if held.overtaken > 0 {
+            held.overtaken -= 1;
+            held.records.get_mut(&id).expect("it was read").0 += 1;
+        }
+        if held.records[&id].0 != *at {
+            return Ok(false);
+        }
+        held.write(record, told);
         Ok(true)
     }
 
-    async fn fail_job(
-        &self,
-        id: &JobId,
-        _error: String,
-        _checkpoint: Checkpoint,
-        _failure_class: Option<FailureClass>,
-    ) -> Result<Option<FailOutcome>, QueueError> {
-        self.note(format!("fail {id}"));
-        Ok(Some(FailOutcome::Failed))
+    fn say_again(&self, id: &JobId) {
+        locked(&self.0).say(id);
     }
 
-    async fn checkpoint_units(
-        &self,
-        id: &JobId,
-        _checkpoint: Checkpoint,
-    ) -> Result<(), QueueError> {
-        self.note(format!("checkpoint {id}"));
-        Ok(())
+    fn say_gone(&self, id: &JobId) {
+        locked(&self.0).said.push(Said::Gone(id.clone()));
     }
 
-    async fn record_progress(
-        &self,
-        id: &JobId,
-        _progress: JobStoredProgress,
-    ) -> Result<(), QueueError> {
-        self.note(format!("progress {id}"));
-        Ok(())
-    }
-
-    async fn request_cancel(&self, id: &JobId, by: &UserId) -> Result<CancelRequest, QueueError> {
-        self.note(format!("cancel {id} for {by}"));
-        self.answered(id, CancelRequest::NotOpen, |job| {
-            transitions::cancel_requested(job, by)
-        })
-    }
-
-    async fn cancel_job(&self, id: &JobId) -> Result<Option<Box<JobCancelled>>, QueueError> {
-        self.note(format!("cancel {id}"));
-        self.answered(id, None, transitions::cancelled)
+    fn turns<T>(&self, read: impl FnOnce(&Turns) -> T) -> T {
+        read(&locked(&self.0).turns)
     }
 
     async fn jobs<T: Send>(
         &self,
         keep: impl FnMut(Job) -> Option<T> + Send,
     ) -> Result<Vec<T>, QueueError> {
-        self.note("the jobs".to_owned());
-        Ok(self.held()?.into_iter().filter_map(keep).collect())
+        let held = locked(&self.0);
+        held.there()?;
+        let jobs = held.records.values().map(|(_, record)| record.job.clone());
+        Ok(jobs.filter_map(keep).collect())
     }
 
-    async fn stats(&self) -> Result<Stats, QueueError> {
-        self.note("stats".to_owned());
-        Ok(Stats::default())
+    async fn workers_of(&self, account: &UserId) -> Result<Option<JobWorkersRecord>, QueueError> {
+        let held = locked(&self.0);
+        held.there()?;
+        Ok(held.workers.get(account).cloned())
+    }
+
+    async fn workers(&self) -> Result<Vec<JobWorkersRecord>, QueueError> {
+        let held = locked(&self.0);
+        held.there()?;
+        Ok(held.workers.values().cloned().collect())
+    }
+
+    async fn set_workers(&self, record: JobWorkersRecord) -> Result<(), QueueError> {
+        let mut held = locked(&self.0);
+        held.there()?;
+        held.workers.insert(record.said.account.clone(), record);
+        Ok(())
     }
 }
 
-/// A knowledge base with no vocabulary; none of these jobs reads it.
-pub struct NoVocabulary;
+// ── The Archivist ─────────────────────────────────────────────────────────
 
-impl Vocabulary for NoVocabulary {
+/// How the Archivist answers a `job:append`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Manner {
+    /// As it should.
+    Answers,
+    /// Not at all, and it has written nothing.
+    Silent,
+    /// Not at all, though it has written what it was sent.
+    SilentOnceWritten,
+    Refuses(&'static str),
+    /// It holds no such resource.
+    HoldsNone,
+}
+
+/// What the log has of one job.
+#[derive(Debug, Clone, Default)]
+struct Log {
+    events: Vec<JobAppendEvent>,
+    made: Option<JobMade>,
+}
+
+struct Kept {
+    manner: Manner,
+    logs: HashMap<JobId, Log>,
+}
+
+/// An Archivist that keeps the log of each job. It registers no vocabulary.
+pub struct Records(Mutex<Kept>);
+
+impl Records {
+    fn new() -> Records {
+        Records(Mutex::new(Kept {
+            manner: Manner::Answers,
+            logs: HashMap::new(),
+        }))
+    }
+
+    pub fn is(&self, manner: Manner) {
+        locked(&self.0).manner = manner;
+    }
+
+    /// The types of the events the log has of a job, the earliest first.
+    pub fn log_of(&self, id: &str) -> Vec<String> {
+        let kept = locked(&self.0);
+        let events = kept.logs.get(&as_id::<JobId>(id)).map(|log| &log.events);
+        let of_type = |event: &JobAppendEvent| {
+            let event = json!(event);
+            event["type"].as_str().expect("its type").to_owned()
+        };
+        events.into_iter().flatten().map(of_type).collect()
+    }
+
+    fn append(&self, command: &JobAppendCommand) -> JobAppendOkResponse {
+        let mut kept = locked(&self.0);
+        let log = kept.logs.entry(command.job_id.clone()).or_default();
+        if let Some(event) = &command.event
+            && command.after == log.events.len() as u64
+        {
+            log.events.push(event.clone());
+        }
+        let is_first =
+            |event: &JobAppendEvent| matches!(event, JobAppendEvent::AssignedJobAppend(_));
+        let from = log.events.iter().rposition(is_first).unwrap_or(0);
+        let stored = log.events[from..].iter().zip(1..).map(|(event, number)| {
+            let event = json!(event);
+            serde_json::from_value(json!({
+                "id": format!("event-{number}"),
+                "type": event["type"],
+                "timestamp": "2026-10-02T00:00:00.000Z",
+                "userId": ALICE,
+                "version": 1,
+                "payload": event["payload"],
+                "metadata": { "sequenceNumber": number },
+            }))
+            .expect("a stored event")
+        });
+        JobAppendOkResponse {
+            made: log.made.clone(),
+            ..JobAppendOkResponse::new(log.events.len() as u64, stored.collect())
+        }
+    }
+}
+
+impl Archivist for Records {
     async fn entity_types(&self) -> Result<Vec<String>, Refusal> {
         Ok(Vec::new())
     }
@@ -169,17 +329,38 @@ impl Vocabulary for NoVocabulary {
     async fn tag_schemas(&self) -> Result<Vec<TagSchema>, Refusal> {
         Ok(Vec::new())
     }
+
+    async fn append(
+        &self,
+        command: &JobAppendCommand,
+        within: Duration,
+    ) -> Result<JobAppendOkResponse, Unrecorded> {
+        let manner = locked(&self.0).manner;
+        match manner {
+            Manner::Answers => return Ok(Records::append(self, command)),
+            Manner::Refuses(why) => return Err(Unrecorded::Refused(why.to_owned())),
+            Manner::HoldsNone => {
+                return Err(Unrecorded::NoSuchResource("Resource not found".to_owned()));
+            }
+            Manner::SilentOnceWritten => drop(Records::append(self, command)),
+            Manner::Silent => {}
+        }
+        tokio::time::sleep(within).await;
+        Err(Unrecorded::NoAnswer)
+    }
 }
 
+// ── The dispatcher over them ──────────────────────────────────────────────
+
 /// A frame of `payload` on `channel`, as the bus delivers a request.
-pub fn frame(channel: &str, correlation_id: &str, payload: Value) -> Frame {
+pub fn frame(channel: &str, payload: Value) -> Frame {
     let Value::Object(payload) = payload else {
         panic!("a payload is an object");
     };
     Frame {
         bus_frame: BusFrame {
             channel: channel.to_owned(),
-            correlation_id: Some(correlation_id.to_owned()),
+            correlation_id: Some("c1".to_owned()),
             payload,
             scope: None,
         },
@@ -188,21 +369,162 @@ pub fn frame(channel: &str, correlation_id: &str, payload: Value) -> Frame {
     }
 }
 
-/// The handlers over a queue holding `held`, and that queue.
-pub fn over(held: Held) -> (Handlers<AskedQueue, NoVocabulary>, Arc<AskedQueue>) {
-    let queue = Arc::new(AskedQueue {
-        held,
-        asked: Mutex::new(Vec::new()),
-    });
-    let handlers = Handlers::new(queue.clone(), Arc::new(NoVocabulary), LARGEST_MESSAGE);
-    (handlers, queue)
+/// What came of a request: what it answers, or its failure.
+pub type Outcome = Result<Value, Map<String, Value>>;
+
+pub fn outcome(reply: Option<Reply>) -> Outcome {
+    let mut reply = reply.expect("a request is answered");
+    match reply.payload.remove("response") {
+        Some(response) => Ok(response),
+        None => Err(reply.payload),
+    }
 }
 
-/// What the handlers answer to `payload` on `channel` over a queue holding
-/// `held`, and what they asked that queue.
-pub async fn handled(held: Held, channel: &str, payload: Value) -> (Vec<Reply>, Vec<String>) {
-    let (handlers, queue) = over(held);
-    let replies = handlers.handle(frame(channel, "c1", payload)).await;
-    let asked = queue.asked.lock().unwrap().clone();
-    (replies, asked)
+/// A failure of `message`, with `code` where it has one.
+pub fn failure(message: &str, code: Option<&str>) -> Outcome {
+    let mut failure = json!({ "message": message });
+    if let Some(code) = code {
+        failure["code"] = json!(code);
+    }
+    let Value::Object(failure) = failure else {
+        unreachable!("it is an object")
+    };
+    Err(failure)
+}
+
+/// The dispatcher's handlers and the line behind them, over a queue and an
+/// Archivist of a test's own.
+pub struct World {
+    pub queue: Arc<InMemory>,
+    pub records: Arc<Records>,
+    pub handlers: Arc<Handlers<InMemory, Records>>,
+}
+
+impl World {
+    pub fn new() -> World {
+        let (queue, records) = (Arc::new(InMemory::default()), Arc::new(Records::new()));
+        let (in_line, asked) = unbounded_channel();
+        let times = Times {
+            waited_for: WAITED_FOR,
+            progress_every: PROGRESS_EVERY,
+        };
+        tokio::spawn(Line::new(queue.clone(), records.clone(), times).run(asked));
+        let handlers = Arc::new(Handlers::new(
+            queue.clone(),
+            records.clone(),
+            in_line,
+            ANSWERED_WITHIN,
+            LARGEST_MESSAGE,
+        ));
+        World {
+            queue,
+            records,
+            handlers,
+        }
+    }
+
+    /// Send a request as `by`. It has its place in the line when this returns.
+    pub fn sends(
+        &self,
+        by: &str,
+        channel: &str,
+        mut payload: Value,
+    ) -> impl Future<Output = Outcome> + use<> {
+        payload["_userId"] = json!(by);
+        let owed = self.handlers.take_in(frame(channel, payload));
+        async move { outcome(owed.await) }
+    }
+
+    /// Send a command, and have it dealt with.
+    pub async fn tells(&self, by: &str, channel: &str, mut payload: Value) {
+        payload["_userId"] = json!(by);
+        assert!(
+            self.handlers
+                .take_in(frame(channel, payload))
+                .await
+                .is_none(),
+            "a command is answered"
+        );
+        // What stands before this in the line is done when it is answered.
+        let _ = self
+            .sends(by, "job:cancel-requested", json!({ "jobId": "job-none" }))
+            .await;
+        locked(&self.queue.0)
+            .said
+            .retain(|said| *said != Said::Gone(as_id("job-none")));
+    }
+
+    /// Have Alice ask for a `mark` job on `resource_id`: its id.
+    pub async fn created(&self, resource_id: &str) -> String {
+        let job = self
+            .sends(
+                ALICE,
+                "job:create",
+                json!({ "key": format!("for-{resource_id}"), "job": {
+                    "jobType": "mark", "resourceId": resource_id,
+                    "params": { "motivation": "highlighting" },
+                } }),
+            )
+            .await
+            .expect("the job is admitted");
+        job["metadata"]["id"].as_str().expect("its id").to_owned()
+    }
+
+    /// Have Alice ask for one, which is as old as that.
+    pub async fn created_at(&self, resource_id: &str, created: &str) -> String {
+        let id = self.created(resource_id).await;
+        let mut record = self.queue.record(&id);
+        let metadata = metadata_mut(&mut record.job);
+        metadata.created = created.to_owned();
+        metadata.revision += 1;
+        self.queue.has(record);
+        id
+    }
+
+    /// Take a job by its id.
+    pub fn takes(
+        &self,
+        by: &str,
+        id: &str,
+        last_attempt: u64,
+    ) -> impl Future<Output = Outcome> + use<> {
+        self.sends(
+            by,
+            "job:take",
+            json!({ "jobId": id, "lastAttempt": last_attempt }),
+        )
+    }
+
+    /// End an attempt at a job.
+    pub fn ends(
+        &self,
+        by: &str,
+        id: &str,
+        attempt: u64,
+        outcome: &str,
+    ) -> impl Future<Output = Outcome> + use<> {
+        let mut end = json!({ "jobId": id, "attempt": attempt, "outcome": outcome });
+        if outcome == "failed" {
+            end["error"] = json!("it broke");
+        }
+        self.sends(by, "job:settle", end)
+    }
+
+    /// Have `by` register one worker, `one`, that highlights.
+    pub async fn registered(&self, by: &str) {
+        self.sends(
+            by,
+            "job:register-workers",
+            json!({ "client": "a-client", "number": 1, "workers": [{
+                "id": "one",
+                "accepts": [{ "jobType": "mark", "params": { "motivation": "highlighting" } }],
+            }] }),
+        )
+        .await
+        .expect("it is registered");
+    }
+
+    pub fn claims(&self, by: &str) -> impl Future<Output = Outcome> + use<> {
+        self.sends(by, "job:claim", json!({ "worker": "one" }))
+    }
 }

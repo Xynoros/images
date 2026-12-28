@@ -1,13 +1,15 @@
 //! What a job's work is done with, how it ends, and where it stands while it
 //! is done. The work is done on the held job itself: it commits, checkpoints
-//! and reports through it. Starting the job and settling it are its
-//! caller's.
+//! and reports through it. Ending the attempt is its caller's.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 
+use tokio_util::sync::CancellationToken;
 use xynolog::client::XynologClient;
-use xynolog::types::{HeldJobRecord, Instrument, JobCheckpoint, JobReached, KbDid, UnitCursor};
+use xynolog::types::{
+    HeldJobRecord, Instrument, JobCheckpoint, JobReached, KbDid, UnitCursor, YieldJobParams,
+};
 
 /// Whom a job is done for, and with what.
 pub struct AtWork<'a, Model> {
@@ -16,19 +18,32 @@ pub struct AtWork<'a, Model> {
     /// That knowledge base, which what is measured of the job names.
     pub kb: &'a KbDid,
     pub model: &'a Model,
-    /// What the job is done with, as its start, what it makes, and its
-    /// completion or its work's failure state it.
+    /// What the job is done with, as what it makes and the end of its attempt
+    /// state it.
     pub instrument: &'a [Instrument],
+    /// Cancelled when the service is told to stop. Its caller ends the work of
+    /// a job then, but for one that [has sent](Stood::has_sent) what it made:
+    /// that one ends itself.
+    pub stopping: &'a CancellationToken,
+}
+
+/// What a `yield` job yields, as its description states it.
+pub fn yields_of(description: &YieldJobParams) -> &'static str {
+    match description {
+        YieldJobParams::GenerationJobParams(params) => params.yields.as_str(),
+        YieldJobParams::AnchoredTextJobParams(params) => params.yields.as_str(),
+    }
 }
 
 /// How a job's work ended, where nothing failed.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ended<Done> {
     Completed(Done),
-    /// A cancellation stopped it: the units it had finished by then, which is
-    /// what `job:cancel` names. A unit it was partway through is not among
-    /// them, and neither is one an earlier attempt finished.
-    Cancelled(Vec<String>),
+    /// The job is let go of with something of it not done: somebody asked for
+    /// it to be stopped, or it is to wait for its resource's text. The units it
+    /// had finished by then. A unit it was partway through is not among them,
+    /// and neither is one an earlier attempt finished.
+    Released(Vec<String>),
 }
 
 /// Where a job stands, as this attempt has stated it to the gateway: what its
@@ -49,6 +64,8 @@ struct Standing {
     cursors: BTreeMap<String, UnitCursor>,
     /// Whether this attempt has stated any of it.
     stated: bool,
+    /// Whether what the job makes is on its way to the record.
+    sent: bool,
 }
 
 impl Standing {
@@ -72,7 +89,20 @@ impl Stood {
             finished: Vec::new(),
             cursors: record.unit_cursors.clone(),
             stated: false,
+            sent: false,
         }))
+    }
+
+    /// What the job makes is sent from here on, and may be the record's
+    /// whatever becomes of the job's own work.
+    pub(crate) fn sending(&self) {
+        self.standing().sent = true;
+    }
+
+    /// Whether the job has sent what it makes. It is done then: what is left
+    /// is the record's answer.
+    pub fn has_sent(&self) -> bool {
+        self.standing().sent
     }
 
     /// What this attempt has stated: the units it finished, where it

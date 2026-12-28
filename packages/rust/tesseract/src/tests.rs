@@ -1,5 +1,5 @@
 //! How the engine reads what the program prints, what it makes of a program
-//! that fails, and how it measures its stamp, held with a program of this
+//! that fails, and how it reads its version, held with a program of this
 //! file's own in the place of the one that is installed: a shell script that
 //! prints what a test states. The limits of a run are one process's, so a
 //! script does with what the shell has.
@@ -49,13 +49,10 @@ impl StandIn {
         program
     }
 
-    /// An engine that runs `script`, with no stamp measured: what is held
+    /// An engine that runs `script`: what is held
     /// with it is how it reads images.
     fn engine(&self, script: &str) -> TesseractEngine {
-        TesseractEngine {
-            program: program(self.installed(script), Arc::new(Semaphore::new(1))),
-            stamp: String::new(),
-        }
+        TesseractEngine::running(self.installed(script), Arc::new(Semaphore::new(1)))
     }
 }
 
@@ -83,10 +80,26 @@ fn image() -> Pixels {
     Pixels::new(1, 1, vec![0xFF; 3]).expect("one pixel")
 }
 
-fn failure<T>(result: Result<T, OcrFailed>) -> String {
+/// Time enough for whatever a test runs.
+fn ample() -> DocumentTime {
+    DocumentTime::of(Duration::from_secs(600))
+}
+
+/// Why a program that was started came to no answer.
+fn failure<T>(result: Result<T, ProgramFailed>) -> String {
     match result {
+        Err(ProgramFailed::Ended(why)) => why,
+        Err(other) => panic!("it failed otherwise: {other:?}"),
         Ok(_) => panic!("it did not fail"),
-        Err(OcrFailed(why)) => why,
+    }
+}
+
+/// Why a program was not started.
+fn unstarted<T>(result: Result<T, ProgramFailed>) -> String {
+    match result {
+        Err(ProgramFailed::Unstarted(why)) => why,
+        Err(other) => panic!("it failed otherwise: {other:?}"),
+        Ok(_) => panic!("it did not fail"),
     }
 }
 
@@ -94,16 +107,13 @@ fn failure<T>(result: Result<T, OcrFailed>) -> String {
 async fn a_program_that_is_not_installed_fails_by_its_name() {
     let stand_in = StandIn::new("not-installed").await;
     let missing = stand_in.directory.join(PROGRAM);
-    let why = failure(TesseractEngine::running(missing.clone(), Arc::new(Semaphore::new(1))).await);
+    let engine = TesseractEngine::running(missing, Arc::new(Semaphore::new(1)));
+    let why = unstarted(engine.installed().await);
     assert!(
         why.contains("`tesseract` program is not installed"),
         "{why}"
     );
-    let engine = TesseractEngine {
-        program: program(missing, Arc::new(Semaphore::new(1))),
-        stamp: String::new(),
-    };
-    let why = failure(engine.read(image()).await);
+    let why = unstarted(engine.read(image(), &ample()).await);
     assert!(
         why.contains("`tesseract` program is not installed"),
         "{why}"
@@ -114,7 +124,7 @@ async fn a_program_that_is_not_installed_fails_by_its_name() {
 async fn a_program_that_exits_with_a_failure_fails_with_what_it_said() {
     let stand_in = StandIn::new("exits").await;
     let engine = stand_in.engine(&format!("{TAKES_ALL}\necho 'no such language' >&2\nexit 3"));
-    let why = failure(engine.read(image()).await);
+    let why = failure(engine.read(image(), &ample()).await);
     assert_eq!(
         why,
         "`tesseract stdin stdout --oem 1 --psm 3 -l eng tsv` exited with 3: no such language"
@@ -126,7 +136,7 @@ async fn the_program_is_told_to_work_on_one_thread() {
     let stand_in = StandIn::new("one-thread").await;
     let says = "echo \"its threads: $OMP_THREAD_LIMIT\" >&2\nexit 3";
     let engine = stand_in.engine(&format!("{TAKES_ALL}\n{says}"));
-    let why = failure(engine.read(image()).await);
+    let why = failure(engine.read(image(), &ample()).await);
     assert!(why.ends_with("exited with 3: its threads: 1"), "{why}");
 }
 
@@ -165,7 +175,7 @@ async fn a_program_that_prints_what_is_no_table_fails_by_its_name() {
                 + "\nprintf 'level\\tpage_num\\tblock_num\\tpar_num\\tline_num\\tword_num\\tleft\\ttop\\twidth\\theight\\tconf\\ttext'",
         ),
     ] {
-        let why = failure(stand_in.engine(&script).read(image()).await);
+        let why = failure(stand_in.engine(&script).read(image(), &ample()).await);
         assert!(
             why.contains("`tesseract` program printed what is no TSV"),
             "{what}: {why}"
@@ -220,7 +230,7 @@ async fn a_table_is_read_as_its_paragraphs_of_lines_of_words() {
         }],
     };
     assert_eq!(
-        engine.read(image()).await,
+        engine.read(image(), &ample()).await,
         Ok(OcrRead {
             paragraphs: vec![first, second]
         })
@@ -237,28 +247,32 @@ fn installed(stand_in: &StandIn, version: &str, listed: &str, data: &[u8]) -> Pa
 }
 
 #[tokio::test]
-async fn the_stamp_is_the_program_s_version_and_the_first_of_its_english_data_s_sha256() {
-    let stand_in = StandIn::new("stamp").await;
+async fn its_version_is_the_program_s_and_the_first_of_its_english_data_s_sha256() {
+    let stand_in = StandIn::new("version").await;
     let listed = format!(
         "List of available languages in \"{}/\" (1):",
         stand_in.directory.display()
     );
     let program = installed(&stand_in, "tesseract 5.5.1", &listed, b"english");
-    let engine = TesseractEngine::running(program, Arc::new(Semaphore::new(1)))
-        .await
-        .expect("the stamp is measured");
+    let engine = TesseractEngine::running(program, Arc::new(Semaphore::new(1)));
     // sha256("english") is f5c0d6...
     let digest: String = Sha256::digest(b"english")
         .iter()
         .take(4)
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    assert_eq!(engine.stamp(), format!("tesseract-5.5.1+eng-{digest}"));
+    assert_eq!(
+        engine.installed().await,
+        Ok(Installed {
+            name: "tesseract",
+            version: format!("5.5.1+eng-{digest}"),
+        })
+    );
 }
 
 #[tokio::test]
 async fn a_program_that_does_not_say_its_version_or_where_its_data_is_fails() {
-    let stand_in = StandIn::new("unstamped").await;
+    let stand_in = StandIn::new("unversioned").await;
     let listed = format!(
         "List of available languages in \"{}/\" (1):",
         stand_in.directory.display()
@@ -278,7 +292,11 @@ async fn a_program_that_does_not_say_its_version_or_where_its_data_is_fails() {
         ),
     ] {
         let program = installed(&stand_in, version, listed, b"english");
-        let why = failure(TesseractEngine::running(program, Arc::new(Semaphore::new(1))).await);
+        let why = failure(
+            TesseractEngine::running(program, Arc::new(Semaphore::new(1)))
+                .installed()
+                .await,
+        );
         assert!(why.contains(said), "{version} {listed}: {why}");
     }
     // The data is not where the program says it is.
@@ -288,7 +306,11 @@ async fn a_program_that_does_not_say_its_version_or_where_its_data_is_fails() {
         "List of available languages in \"/nowhere/\" (1):",
         b"english",
     );
-    let why = failure(TesseractEngine::running(program, Arc::new(Semaphore::new(1))).await);
+    let why = failure(
+        TesseractEngine::running(program, Arc::new(Semaphore::new(1)))
+            .installed()
+            .await,
+    );
     assert!(
         why.contains("/nowhere/eng.traineddata does not read"),
         "{why}"
@@ -309,13 +331,20 @@ async fn a_run_that_ends_badly_ends_itself_alone() {
     let mut hurried = tesseract.clone();
     hurried.limits.time = Duration::from_secs(2);
     let itself = std::process::id();
-    let does = async |what: &str| printed(&tesseract, &[what], b"an image".to_vec()).await;
+    let time = ample();
+    let does =
+        async |what: &str| printed(&tesseract, &[what], b"an image".to_vec(), &ample()).await;
     let doubled = "x=0123456789abcdef; x=$x$x$x$x; x=$x$x$x$x; x=$x$x$x$x; x=$x$x$x$x";
     let prints = format!("{doubled}; while :; do echo $x; done");
     let (crashed, endless, hungry, loud, behind) = tokio::join!(
         // The system ends it with a signal: a file it writes is larger than it may be. It could send itself none.
         does("ulimit -f 0; echo more > large"),
-        printed(&hurried, &["while :; do :; done"], b"an image".to_vec()),
+        printed(
+            &hurried,
+            &["while :; do :; done"],
+            b"an image".to_vec(),
+            &time
+        ),
         does("x=0123456789abcdef; while :; do x=$x$x; done"),
         does(&prints),
         does("echo behind"),

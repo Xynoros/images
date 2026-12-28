@@ -1,60 +1,70 @@
-//! One held job, from its claim to its settle.
+//! One held job, from its claim to the end of its attempt.
 
-use std::future::pending;
-use std::ops::ControlFlow;
-use std::pin::pin;
+use std::sync::Arc;
 
 use serde_json::{Value, json};
-use tokio::sync::watch;
-use xynolog::errors::{TransportError, TransportErrorCode};
+use tokio_util::sync::CancellationToken;
+use xynolog::claims::Worker;
 use xynolog::prelude::JobNamespace;
-use xynolog::service_texts::{worker_messages_errors_not_served, worker_messages_job_mark};
-use xynolog::types::ClaimOptions;
+use xynolog::service_texts::{
+    worker_messages_errors_base_in_trouble, worker_messages_errors_not_served,
+    worker_messages_job_mark, worker_messages_job_yield,
+};
 use xynolog_logging::testing::logging;
-use xynolog_worker_jobs::testing::{JOB, Rig, SOURCE, instrument};
-use xynolog_worker_jobs::work::AtWork;
+use xynolog_worker_jobs::testing::{JOB, PDF, Rig, SOURCE, source, waiting};
 
 use crate::agent::channels;
+use crate::engine::{DoesWith, There};
 use crate::held_job::hold;
+use crate::interruptions::Interruptions;
 use crate::tests::{
-    Model, TEXT, a_little_passes, before_long, generating, jobs_of, knowledge_base, marking, marks,
-    no_compiler, said, saying, sequence,
+    Model, TEXT, a_little_passes, asking, at, before_long, ends, generating, generations,
+    giving_text, jobs_of, knowledge_base, marking, marks, reading, said, saying, sequence, texts,
 };
 
 const PASSAGE: &str = "the first program";
 
-/// Hold the job the dispatcher has, until it is settled or `interrupted`
-/// answers.
-async fn held<Why>(
+/// What a job to mark a resource is said to be done with here.
+fn instrument() -> Value {
+    json!([{ "name": "a-model", "provider": "ollama", "settings": { "temperature": 0 } }])
+}
+
+/// Hold the job the dispatcher has with an engine that has `model`, until its
+/// attempt is over.
+async fn held(rig: &Rig, model: &Arc<Model>) {
+    before_long(held_until(
+        rig,
+        &at(rig),
+        &asking(model),
+        &CancellationToken::new(),
+    ))
+    .await;
+}
+
+/// The same `there`, with an engine that does its jobs `with` that, where the
+/// service is told to stop once `stopping` is cancelled. It claims jobs of
+/// each kind: what it is handed is the test's to say.
+async fn held_until(
     rig: &Rig,
-    model: &Model,
-    interrupted: impl Future<Output = Why>,
-) -> ControlFlow<Why> {
+    there: &There,
+    with: &DoesWith<Model>,
+    stopping: &CancellationToken,
+) {
     let every_job = serde_json::from_value(json!([
-        { "jobType": "yield" },
+        generations(),
+        texts(),
         marks("highlighting"),
         marks("commenting"),
     ]))
     .expect("what is claimed");
-    let claims = rig.client.job.claim(ClaimOptions::new(every_job));
+    let worker = Worker::new(every_job, None, None);
+    let claims = rig.client.job.claim(&worker, None);
+    let mut interruptions = Interruptions::of(there, &claims, stopping);
     let handed = before_long(claims.next()).await;
     let Some(Ok(job)) = handed else {
         panic!("no job was handed over")
     };
-    let instrument = instrument();
-    let at = AtWork {
-        client: &rig.client,
-        kb: &rig.kb,
-        model,
-        instrument: &instrument,
-    };
-    hold(&at, &no_compiler(), &claims, job, pin!(interrupted)).await
-}
-
-/// The same, where nothing interrupts it.
-async fn held_to_its_end(rig: &Rig, model: &Model) {
-    let left = before_long(held(rig, model, pending::<()>())).await;
-    assert_eq!(left, ControlFlow::Continue(()));
+    hold(there, with, job, &mut interruptions).await;
 }
 
 /// A knowledge base whose dispatcher has one job, to highlight its resource.
@@ -64,46 +74,58 @@ fn with_a_job() -> Rig {
     rig
 }
 
-/// Holds that the one message of the job sent on each of `channels` says what
-/// it was done with.
-fn says_what_it_was_done_with(rig: &Rig, channels: &[&str]) {
-    for channel in channels {
-        assert_eq!(rig.instruments(channel), [json!(instrument())], "{channel}");
-    }
+/// One whose job is to highlight a text that is asked about in more than one
+/// piece, with a passage in the first and in the last.
+fn with_a_long_job() -> Rig {
+    let rig = with_a_job();
+    let between = "Nothing here is worth a mark. ".repeat(400);
+    let text = format!("{TEXT}\n\n{between}\n\nShe did not write the last program.");
+    rig.text("text/markdown", &text);
+    rig
 }
 
-fn refused(status: u16, said: &str) -> TransportError {
-    TransportError::of_status(said, status, None)
+/// The one end of the job's attempt.
+fn the_end(rig: &Rig) -> Value {
+    let said = rig.sent("job:settle");
+    let [end] = &said[..] else {
+        panic!("its attempt ends once: {said:?}")
+    };
+    end.clone()
 }
+
+fn not_known() -> Value {
+    json!({ "code": "not-found", "message": "Job not found" })
+}
+
+// ── a job that is done ──────────────────────────────────────────────────
 
 #[tokio::test(start_paused = true)]
-async fn a_mark_job_is_started_read_committed_checkpointed_and_completed_in_that_order() {
+async fn a_mark_job_is_read_committed_checkpointed_and_completed_in_that_order() {
     let rig = with_a_job();
-    held_to_its_end(&rig, &Model::finding(&[PASSAGE])).await;
+    held(&rig, &Model::finding(&[PASSAGE])).await;
 
     assert_eq!(
-        sequence(&rig),
+        sequence(&rig)[..6],
         [
+            "job:register-workers",
             "job:claim",
-            "job:start",
             "browse:resource-requested",
             "mark:commit",
             "job:checkpoint",
-            "job:complete",
+            "job:settle",
         ]
     );
     assert_eq!(
-        rig.sent("job:complete"),
-        [json!({
-            "resourceId": SOURCE,
+        the_end(&rig),
+        json!({
             "jobId": JOB,
-            "jobType": "mark",
             "attempt": 1,
-            "result": { "found": 1, "persisted": 1 },
+            "outcome": "completed",
+            "result": { "found": 1 },
             "instrument": instrument(),
-        })]
+        })
     );
-    says_what_it_was_done_with(&rig, &["job:start", "mark:commit"]);
+    assert_eq!(rig.instruments("mark:commit"), [instrument()]);
     // Where the job stands says nothing of what it is done with.
     for channel in ["job:checkpoint", "job:report-progress"] {
         let said = rig.instruments(channel);
@@ -117,38 +139,41 @@ async fn a_mark_job_is_started_read_committed_checkpointed_and_completed_in_that
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_yield_job_is_started_and_completes_with_the_resource_it_made() {
+async fn a_yield_job_completes_with_what_it_says_of_the_resource_it_made() {
     let rig = knowledge_base();
     rig.queue(generating(JOB));
-    held_to_its_end(&rig, &Model::finding(&[])).await;
+    held(&rig, &Model::finding(&[])).await;
 
     assert_eq!(
-        sequence(&rig),
-        ["job:claim", "job:start", "mark:commit", "job:complete"]
+        sequence(&rig)[..3],
+        ["job:register-workers", "job:claim", "job:settle"]
     );
-    let completions = rig.sent("job:complete");
-    let [completion] = &completions[..] else {
-        panic!("it completes once")
-    };
-    assert_eq!(completion["jobType"], "yield");
-    assert_eq!(completion["result"]["resourceName"], "Generated");
-    says_what_it_was_done_with(&rig, &["job:start", "mark:commit", "job:complete"]);
+    let end = the_end(&rig);
+    assert_eq!(end["outcome"], "completed");
+    assert_eq!(
+        end["result"],
+        json!({ "truncated": false, "citations": 0, "citationsDropped": 0 })
+    );
+    // It says the settings it was made with, which are the job's own.
+    let settings = &end["instrument"][0]["settings"];
+    assert!(settings["maxTokens"].is_number(), "{settings}");
 }
 
-/// What the gateway refuses is the settle: the job is released all the same,
-/// and there is nothing more to say of it.
+// ── an end that is not taken ────────────────────────────────────────────
+
+/// There is nothing more to say of it, and the engine goes on.
 #[tokio::test(start_paused = true)]
-async fn a_completion_the_gateway_does_not_take_is_not_followed_by_a_failure() {
+async fn a_completion_the_dispatcher_refuses_is_not_followed_by_a_failure() {
     logging();
     let rig = with_a_job();
-    rig.refuse("job:complete", refused(400, "/bus/emit 400: refused"));
-    held_to_its_end(&rig, &Model::finding(&[PASSAGE])).await;
-    assert_eq!(rig.sent("job:fail"), [] as [Value; 0]);
+    rig.refuse_ends(not_known());
+    held(&rig, &Model::finding(&[PASSAGE])).await;
+    assert_eq!(the_end(&rig)["outcome"], "completed");
 }
 
 #[test]
-fn a_completion_the_gateway_does_not_take_is_said_in_the_log() {
-    let test = "held_job::a_completion_the_gateway_does_not_take_is_not_followed_by_a_failure";
+fn a_completion_the_dispatcher_refuses_is_said_in_the_log_as_a_failure_and_as_unsent() {
+    let test = "held_job::a_completion_the_dispatcher_refuses_is_not_followed_by_a_failure";
     assert_eq!(
         saying(test, "Processing job"),
         [json!({ "level": "info", "jobId": JOB, "type": "mark", "resourceId": SOURCE })]
@@ -156,32 +181,61 @@ fn a_completion_the_gateway_does_not_take_is_said_in_the_log() {
     assert_eq!(
         said(test, "job-failed"),
         [json!({
-            "level": "error", "jobId": JOB, "error": "/bus/emit 400: refused", "failureClass": "deterministic",
+            "level": "error", "jobId": JOB, "error": "Job not found", "failureClass": null,
         })]
     );
-    assert_eq!(said(test, "failure-unsent"), [] as [Value; 0]);
+    assert_eq!(
+        said(test, "failure-unsent"),
+        [json!({ "level": "error", "jobId": JOB, "error": "Job not found" })]
+    );
 }
 
+/// The dispatcher answers, and says how the job stands.
 #[tokio::test(start_paused = true)]
-async fn a_failure_the_gateway_does_not_take_ends_nothing() {
+async fn logging_a_completion_that_comes_after_the_attempt_was_over() {
     logging();
-    // The record does not have the resource: the job fails once it is started.
-    let rig = Rig::naming(&channels());
-    rig.queue(marking(JOB, "highlighting"));
-    rig.refuse(
-        "job:fail",
-        TransportError::without_response("/bus/emit got no answer", TransportErrorCode::Error),
-    );
-    held_to_its_end(&rig, &Model::finding(&[PASSAGE])).await;
-    assert_eq!(
-        sequence(&rig),
-        ["job:claim", "job:start", "browse:resource-requested"]
-    );
+    let rig = with_a_job();
+    let (there, model) = (at(&rig), Model::silent());
+    let (with, never) = (asking(&model), CancellationToken::new());
+    let ending = async {
+        model.asked(1).await;
+        rig.over_at_the_queue();
+        model.answer();
+    };
+    before_long(async { tokio::join!(held_until(&rig, &there, &with, &never), ending) }).await;
+    assert_eq!(the_end(&rig)["outcome"], "completed");
 }
 
 #[test]
-fn a_failure_the_gateway_does_not_take_is_said_in_the_log_after_the_job_s() {
-    let test = "held_job::a_failure_the_gateway_does_not_take_ends_nothing";
+fn an_end_that_comes_after_the_attempt_was_over_is_logged_with_how_the_job_stands() {
+    let test = "held_job::logging_a_completion_that_comes_after_the_attempt_was_over";
+    let why = "the attempt was over before: the job is cancelled by now";
+    assert_eq!(
+        said(test, "job-failed"),
+        [json!({
+            "level": "error", "jobId": JOB, "error": why, "failureClass": "transient",
+        })]
+    );
+    assert_eq!(
+        said(test, "failure-unsent"),
+        [json!({ "level": "error", "jobId": JOB, "error": why })]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failure_the_dispatcher_refuses_ends_nothing_else() {
+    logging();
+    // The record does not have the resource: the job fails once it is read.
+    let rig = Rig::naming(&channels());
+    rig.queue(marking(JOB, "highlighting"));
+    rig.refuse_ends(not_known());
+    held(&rig, &Model::finding(&[PASSAGE])).await;
+    assert_eq!(the_end(&rig)["outcome"], "failed");
+}
+
+#[test]
+fn a_failure_the_dispatcher_refuses_is_said_in_the_log_after_the_job_s() {
+    let test = "held_job::a_failure_the_dispatcher_refuses_ends_nothing_else";
     assert_eq!(
         said(test, "job-failed"),
         [json!({
@@ -193,9 +247,11 @@ fn a_failure_the_gateway_does_not_take_is_said_in_the_log_after_the_job_s() {
     );
     assert_eq!(
         said(test, "failure-unsent"),
-        [json!({ "level": "error", "jobId": JOB, "error": "/bus/emit got no answer" })]
+        [json!({ "level": "error", "jobId": JOB, "error": "Job not found" })]
     );
 }
+
+// ── a job that fails ────────────────────────────────────────────────────
 
 #[tokio::test(start_paused = true)]
 async fn a_failure_is_said_with_its_class() {
@@ -203,24 +259,19 @@ async fn a_failure_is_said_with_its_class() {
     let rig = knowledge_base();
     rig.describe(&[json!({ "rel": "display", "mediaType": "image/png" })]);
     rig.queue(marking(JOB, "commenting"));
-    held_to_its_end(&rig, &Model::finding(&[])).await;
+    held(&rig, &Model::finding(&[])).await;
 
-    let mut failures = rig.sent("job:fail");
-    let [failure] = &mut failures[..] else {
-        panic!("it fails once")
-    };
+    let mut failure = the_end(&rig);
     let error = failure["error"].take();
     assert!(error.as_str().is_some_and(|error| !error.is_empty()));
     assert_eq!(
-        *failure,
+        failure,
         json!({
-            "resourceId": SOURCE,
             "jobId": JOB,
-            "jobType": "mark",
             "attempt": 1,
+            "outcome": "failed",
             "error": null,
             "failureClass": "deterministic",
-            "willRetry": false,
             "instrument": instrument(),
         })
     );
@@ -228,187 +279,247 @@ async fn a_failure_is_said_with_its_class() {
 
 #[test]
 fn a_failure_s_class_is_in_the_log() {
-    let lines = said("held_job::a_failure_is_said_with_its_class", "job-failed");
+    let test = "held_job::a_failure_is_said_with_its_class";
+    let lines = said(test, "job-failed");
     let [failed] = &lines[..] else {
         panic!("it is said once: {lines:?}")
     };
     assert_eq!(failed["failureClass"], "deterministic");
+    assert_eq!(said(test, "failure-unsent"), [] as [Value; 0]);
 }
 
 /// Two pieces are read, with a passage in each, and the record refuses the
 /// second's batch: the failure says how far the first got.
 #[tokio::test(start_paused = true)]
 async fn a_failure_says_where_this_attempt_left_the_job() {
-    let rig = knowledge_base();
-    let between = "Nothing here is worth a mark. ".repeat(400);
-    let text = format!("{TEXT}\n\n{between}\n\nShe did not write the last program.");
-    rig.text("text/markdown", &text);
-    rig.queue(marking(JOB, "highlighting"));
+    let rig = with_a_long_job();
     rig.refuse_a_commit_after(1, "The record is full");
     let model = Model::finding_in_turn(&[&[PASSAGE], &["the last program"]]);
-    held_to_its_end(&rig, &model).await;
+    held(&rig, &model).await;
 
     let checkpoints = rig.sent("job:checkpoint");
     let [reached] = &checkpoints[..] else {
         panic!("one piece is done: {checkpoints:?}")
     };
-    let failures = rig.sent("job:fail");
-    let [failure] = &failures[..] else {
-        panic!("it fails once: {failures:?}")
-    };
+    let failure = the_end(&rig);
     assert_eq!(failure["error"], "The record is full");
     assert!(reached["unitCursors"]["highlighting"].is_object());
     assert_eq!(failure["unitCursors"], reached["unitCursors"]);
 }
 
-/// The dispatcher hands out what the claim accepts, so the two disagree about
+/// The dispatcher hands out what its worker takes, so the two disagree about
 /// the job.
 #[tokio::test(start_paused = true)]
-async fn a_job_its_claim_does_not_accept_is_started_and_fails_for_good_unread() {
+async fn a_job_its_worker_does_not_take_fails_for_good_unread() {
     let rig = knowledge_base();
     rig.queue_for_whoever_claims(marking(JOB, "assessing"));
-    held_to_its_end(&rig, &Model::finding(&[])).await;
-
-    assert_eq!(sequence(&rig), ["job:claim", "job:start", "job:fail"]);
-    says_what_it_was_done_with(&rig, &["job:start", "job:fail"]);
-    let failures = rig.sent("job:fail");
-    let [failure] = &failures[..] else {
-        panic!("it fails once")
-    };
-    assert_eq!(
-        (
-            &failure["error"],
-            &failure["failureClass"],
-            &failure["willRetry"]
-        ),
-        (
-            &json!(worker_messages_errors_not_served(
-                &worker_messages_job_mark("assessing")
-            )),
-            &json!("deterministic"),
-            &json!(false)
-        )
-    );
+    held(&rig, &Model::finding(&[])).await;
+    fails_unread(&rig, &worker_messages_job_mark("assessing"));
+    assert_eq!(rig.instruments("job:settle"), [instrument()]);
 }
 
+/// Each is claimed for all the same: the engine has no way to do it (G4, W8).
 #[tokio::test(start_paused = true)]
-async fn what_interrupts_a_job_s_work_fails_the_job_and_nothing_more_is_said_of_it() {
-    let rig = with_a_job();
-    let model = Model::silent();
-    let (stop, mut stopped) = watch::channel(false);
-    let interrupted = async {
-        stopped.wait_for(|told| *told).await.expect("the test's");
-        "told to stop"
-    };
-    let stopping = async {
-        model.asked(1).await;
-        stop.send_replace(true);
-    };
-    let (left, ()) =
-        before_long(async { tokio::join!(held(&rig, &model, interrupted), stopping) }).await;
-    assert_eq!(left, ControlFlow::Break("told to stop"));
+async fn a_job_the_engine_has_nothing_to_do_it_with_fails_for_good_unread() {
+    let asked = Model::finding(&[]);
+    for (job, with, called) in [
+        (
+            giving_text(JOB),
+            asking(&asked),
+            worker_messages_job_yield("anchored-text"),
+        ),
+        (
+            generating(JOB),
+            reading(),
+            worker_messages_job_yield("resource"),
+        ),
+        (
+            marking(JOB, "highlighting"),
+            reading(),
+            worker_messages_job_mark("highlighting"),
+        ),
+    ] {
+        let rig = knowledge_base();
+        rig.queue_for_whoever_claims(job);
+        let (there, never) = (at(&rig), CancellationToken::new());
+        before_long(held_until(&rig, &there, &with, &never)).await;
+        fails_unread(&rig, &called);
+        assert!(rig.instruments("job:settle")[0].is_array());
+    }
+}
+
+/// Holds that the job, which its messages call `called`, failed for good with
+/// nothing read of it.
+fn fails_unread(rig: &Rig, called: &str) {
     assert_eq!(
-        rig.sent("job:fail"),
-        [json!({
-            "resourceId": SOURCE,
-            "jobId": JOB,
-            "jobType": "mark",
-            "attempt": 1,
-            "error": "The worker stopped while it held the job",
-            "willRetry": true,
-        })]
+        sequence(rig)[..3],
+        ["job:register-workers", "job:claim", "job:settle"]
     );
+    let failure = the_end(rig);
+    assert_eq!(failure["outcome"], "failed");
+    assert_eq!(failure["error"], worker_messages_errors_not_served(called));
+    assert_eq!(failure["failureClass"], "deterministic");
+}
+
+// ── what interrupts it ──────────────────────────────────────────────────
+
+/// It is the claims' own end, which says nothing of what the job was done with
+/// or of how far it got.
+#[tokio::test(start_paused = true)]
+async fn a_job_held_when_the_service_is_told_to_stop_is_given_back_and_nothing_more_is_said_of_it()
+{
+    logging();
+    let rig = with_a_job();
+    let (there, model, stopping) = (at(&rig), Model::silent(), CancellationToken::new());
+    let with = asking(&model);
+    let stop = async {
+        model.asked(1).await;
+        stopping.cancel();
+    };
+    before_long(async { tokio::join!(held_until(&rig, &there, &with, &stopping), stop) }).await;
+    assert_eq!(
+        the_end(&rig),
+        json!({ "jobId": JOB, "attempt": 1, "outcome": "released" })
+    );
+    a_little_passes().await;
     let told = rig.transport.emitted().len();
     model.answer();
     a_little_passes().await;
     assert_eq!(rig.transport.emitted().len(), told);
 }
 
-/// Given up, a settle under way leaves a job whose work is done to be handed
-/// out again.
+#[test]
+fn a_job_that_is_given_back_did_not_fail() {
+    let test = "held_job::a_job_held_when_the_service_is_told_to_stop_is_given_back_and_nothing_more_is_said_of_it";
+    assert_eq!(saying(test, "Processing job").len(), 1);
+    assert_eq!(said(test, "job-failed"), [] as [Value; 0]);
+}
+
+/// What it made may be the record's by then (P2).
 #[tokio::test(start_paused = true)]
-async fn a_settle_under_way_is_finished_whatever_would_interrupt_the_work() {
-    let rig = with_a_job();
-    let completion = rig.hold("job:complete");
-    let (stop, mut stopped) = watch::channel(false);
-    let interrupted = async {
-        stopped.wait_for(|told| *told).await.expect("the test's");
-    };
-    let stopping = async {
+async fn a_job_that_has_sent_its_upload_when_the_service_is_told_to_stop_waits_for_the_answer_and_is_done()
+ {
+    let rig = knowledge_base();
+    rig.queue(generating(JOB));
+    let answer = rig.hold_uploads();
+    let (there, model, stopping) = (at(&rig), Model::finding(&[]), CancellationToken::new());
+    let with = asking(&model);
+    let stop = async {
         a_little_passes().await;
-        assert_eq!(jobs_of(&rig, "job:checkpoint"), [JOB]);
-        assert_eq!(rig.sent("job:complete"), [] as [Value; 0]);
-        stop.send_replace(true);
+        stopping.cancel();
         a_little_passes().await;
-        completion.send_replace(true);
+        // That it takes no more is said while the upload is still unanswered.
+        let lists = rig.sent("job:register-workers");
+        assert_eq!(lists.len(), 2, "{lists:?}");
+        assert_eq!(lists[1]["workers"][0].get("id"), None);
+        assert_eq!(rig.sent("job:settle"), [] as [Value; 0]);
+        answer.send_replace(true);
     };
-    let model = Model::finding(&[PASSAGE]);
-    let (left, ()) =
-        before_long(async { tokio::join!(held(&rig, &model, interrupted), stopping) }).await;
-    assert_eq!(left, ControlFlow::Continue(()));
-    assert_eq!(jobs_of(&rig, "job:complete"), [JOB]);
-    assert_eq!(rig.sent("job:fail"), [] as [Value; 0]);
+    before_long(async { tokio::join!(held_until(&rig, &there, &with, &stopping), stop) }).await;
+    assert_eq!(the_end(&rig)["outcome"], "completed");
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_cancelled_job_goes_on_to_its_next_stopping_place_and_is_settled_as_cancelled() {
-    logging();
+async fn trouble_at_the_knowledge_base_fails_the_job_as_one_that_may_be_tried_again() {
     let rig = with_a_job();
-    let model = Model::silent();
-    let cancelling = async {
+    let (there, model, never) = (at(&rig), Model::silent(), CancellationToken::new());
+    let with = asking(&model);
+    let failing = async {
         model.asked(1).await;
-        // Another job's cancellation is not this one's.
-        rig.deliver(
-            "job:cancel-requested",
-            json!({ "jobId": "job-other" }),
-            None,
-        );
-        a_little_passes().await;
-        rig.canceller()();
+        there.meets_trouble("another job there has stalled");
+    };
+    before_long(async { tokio::join!(held_until(&rig, &there, &with, &never), failing) }).await;
+    assert_eq!(
+        the_end(&rig),
+        json!({
+            "jobId": JOB,
+            "attempt": 1,
+            "outcome": "failed",
+            "error": worker_messages_errors_base_in_trouble("another job there has stalled"),
+            "failureClass": "transient",
+            "instrument": instrument(),
+        })
+    );
+}
+
+/// Given up, an end under way leaves a job whose work is done to be handed out
+/// again.
+#[tokio::test(start_paused = true)]
+async fn an_end_under_way_is_said_whatever_would_interrupt_the_work() {
+    for told_to_stop in [true, false] {
+        let rig = with_a_job();
+        let take = rig.hold("job:settle");
+        let (there, stopping) = (at(&rig), CancellationToken::new());
+        let with = asking(&Model::finding(&[PASSAGE]));
+        let interrupting = async {
+            a_little_passes().await;
+            assert_eq!(jobs_of(&rig, "job:checkpoint"), [JOB]);
+            assert_eq!(rig.sent("job:settle"), [] as [Value; 0]);
+            if told_to_stop {
+                stopping.cancel();
+            } else {
+                there.meets_trouble("another job there has stalled");
+            }
+            a_little_passes().await;
+            take.send_replace(true);
+        };
+        let working = held_until(&rig, &there, &with, &stopping);
+        before_long(async { tokio::join!(working, interrupting) }).await;
+        assert_eq!(the_end(&rig)["outcome"], "completed");
+    }
+}
+
+// ── a job that is let go of ─────────────────────────────────────────────
+
+#[tokio::test(start_paused = true)]
+async fn a_job_somebody_asks_to_stop_goes_on_to_its_next_stopping_place_and_is_let_go_of() {
+    logging();
+    let rig = with_a_long_job();
+    let model = Model::silent();
+    let asking_to_stop = async {
+        model.asked(1).await;
+        rig.stopper()();
         a_little_passes().await;
         // Nothing is ended: the model is still asked.
-        assert_eq!(rig.sent("job:cancel"), [] as [Value; 0]);
+        assert_eq!(rig.sent("job:settle"), [] as [Value; 0]);
         model.answer();
     };
-    before_long(async { tokio::join!(held_to_its_end(&rig, &model), cancelling) }).await;
+    before_long(async { tokio::join!(held(&rig, &model), asking_to_stop) }).await;
+    // It was partway through its one unit, so no unit is named.
     assert_eq!(
-        rig.sent("job:cancel"),
-        [json!({
-            "resourceId": SOURCE,
-            "jobId": JOB,
-            "jobType": "mark",
-            "completedUnits": ["highlighting"],
-        })]
+        the_end(&rig),
+        json!({
+            "jobId": JOB, "attempt": 1, "outcome": "released", "instrument": instrument(),
+        })
     );
-    assert_eq!(rig.sent("job:complete"), [] as [Value; 0]);
+    assert_eq!(jobs_of(&rig, "job:checkpoint"), [JOB]);
 }
 
 #[test]
-fn a_cancellation_of_the_held_job_is_said_in_the_log_and_one_of_another_is_not() {
+fn that_somebody_asked_for_the_held_job_to_stop_is_said_in_the_log() {
+    let test =
+        "held_job::a_job_somebody_asks_to_stop_goes_on_to_its_next_stopping_place_and_is_let_go_of";
     assert_eq!(
-        said(
-            "held_job::a_cancelled_job_goes_on_to_its_next_stopping_place_and_is_settled_as_cancelled",
-            "cancel-requested"
-        ),
+        said(test, "cancel-requested"),
         [json!({ "level": "info", "jobId": JOB })]
     );
+    assert_eq!(said(test, "job-failed"), [] as [Value; 0]);
 }
 
-/// A cancellation that arrives before any unit is finished names none.
+/// The dispatcher gives it out again once the text is there (N4).
 #[tokio::test(start_paused = true)]
-async fn a_job_cancelled_before_it_finishes_a_unit_names_none() {
-    let rig = with_a_job();
-    let start = rig.hold("job:start");
-    let model = Model::finding(&[PASSAGE]);
-    let cancelling = async {
-        a_little_passes().await;
-        rig.canceller()();
-        a_little_passes().await;
-        start.send_replace(true);
-    };
-    before_long(async { tokio::join!(held_to_its_end(&rig, &model), cancelling) }).await;
+async fn a_job_whose_resource_is_to_be_given_its_text_is_let_go_of_with_what_it_would_be_done_with()
+{
+    let rig = Rig::naming(&channels());
+    rig.hold_file(&source(), "application/pdf", PDF);
+    rig.queue(marking(JOB, "highlighting"));
+    rig.queue_lists(vec![vec![waiting(&giving_text("job-text"))]]);
+    held(&rig, &Model::finding(&[])).await;
+    assert_eq!(ends(&rig, "released").len(), 1);
     assert_eq!(
-        rig.sent("job:cancel"),
-        [json!({ "resourceId": SOURCE, "jobId": JOB, "jobType": "mark" })]
+        the_end(&rig),
+        json!({
+            "jobId": JOB, "attempt": 1, "outcome": "released", "instrument": instrument(),
+        })
     );
 }

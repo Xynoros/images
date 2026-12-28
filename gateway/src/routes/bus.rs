@@ -166,11 +166,7 @@ async fn carry_out(
     }
 
     // The verified emitter, over whatever the caller wrote.
-    payload.remove("_roles");
     payload.insert("_userId".to_owned(), json!(principal.did));
-    if let Some(roles) = principal.roles.as_ref().filter(|r| !r.is_empty()) {
-        payload.insert("_roles".to_owned(), json!(roles));
-    }
     // A principal writing is when the record learns what it is called.
     if spec().writes(&channel) {
         publish_profile(plane, principal).await?;
@@ -306,7 +302,6 @@ async fn answer_unanswerable(
         _ => Map::new(),
     };
     failure.remove("_userId");
-    failure.remove("_roles");
     #[allow(
         clippy::expect_used,
         reason = "a CommandError is a code and a message, which serde_json always writes as an object"

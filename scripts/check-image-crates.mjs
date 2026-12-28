@@ -37,10 +37,10 @@ const IMAGES = [
   { service: 'gateway', binaries: ['xynolog-gateway'], notice: 'gateway/NOTICE' },
   { service: 'dispatcher', binaries: ['xynolog-dispatcher'], notice: 'dispatcher/NOTICE' },
   { service: 'archivist', binaries: ['xynolog-archivist'], notice: 'archivist/NOTICE' },
-  { service: 'smelter', binaries: ['xynolog-smelter', 'xynolog-pdfium'], notice: 'smelter/NOTICE' },
+  { service: 'smelter', binaries: ['xynolog-smelter'], notice: 'smelter/NOTICE' },
   { service: 'weaver', binaries: ['xynolog-weaver'], notice: 'weaver/NOTICE' },
   { service: 'librarian', binaries: ['xynolog-librarian'], notice: 'librarian/NOTICE' },
-  { service: 'worker', binaries: ['xynolog-worker'], notice: 'worker/NOTICE' },
+  { service: 'worker', binaries: ['xynolog-worker', 'xynolog-pdfium'], notice: 'worker/NOTICE' },
 ];
 const NATIVE_HEADING = '  Native code those crates compile into the binaries:';
 

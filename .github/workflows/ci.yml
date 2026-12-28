@@ -35,7 +35,7 @@ jobs:
   # SDK bundle, the artifact `sdk-artifacts`: the image builds install from it,
   # the crates job resolves against it, and E2E type-checks against it.
   sdk:
-    uses: xynolog/sdk/.github/workflows/upstream.yml@c16347b9ef52e3a5644f40ac190b0410aa38882e
+    uses: xynolog/sdk/.github/workflows/upstream.yml@de385bd8781a904bb65732e03424ebdfe61a2030
     with:
       languages: typescript python rust
       release: false
@@ -299,7 +299,7 @@ jobs:
         run: make test-no-hard-links
 
   # What PDFium and Tesseract get at when a file has taken them over, and that
-  # they read as before, in the Smelter's image beside a Smelter
+  # they read as before, in the Worker's image beside a Worker
   # (`make test-locked-down`, scripts/test-locked-down.sh). A machine has system
   # calls of its own, by numbers of its own, so it runs on each that the image
   # is built for.
@@ -332,10 +332,10 @@ jobs:
       # A run step has no ACTIONS_RUNTIME_TOKEN or ACTIONS_RESULTS_URL; this
       # exports them, for build-session.sh's buildx to reach GitHub's cache.
       - uses: crazy-max/ghaction-github-runtime@v4.1.0
-      - name: Build the Smelter's image
+      - name: Build the Worker's image
         env:
           SDK_ARTIFACTS: ${{ runner.temp }}/sdk-artifacts
-        run: make smelter
+        run: make worker
       # Ubuntu's own setting keeps every program from writing in another's
       # memory, which not every system does.
       - name: Leave it to the lock-down to keep a reader out
@@ -629,7 +629,7 @@ jobs:
   # service is held to moves with Protocol, the SDK, the cli's broker and
   # stores and every image a suite starts.
   service-suites:
-    name: The ${{ matrix.suite }} image passes Protocol's suite for it
+    name: Protocol's ${{ matrix.suite }} suite passes
     needs: [checks, sdk, images, service-suites-harness]
     runs-on: ubuntu-latest
     permissions:

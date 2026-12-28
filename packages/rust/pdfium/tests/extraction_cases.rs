@@ -1,8 +1,8 @@
 //! What deriving a PDF's text comes to, held to Protocol's extraction table
-//! (`specs/src/smelter/extraction-cases.json`) with the reader and the engine
-//! the Smelter runs: PDFium, and the `tesseract` program.
+//! (`specs/src/worker/extraction-cases.json`) with the reader and the engine
+//! the Worker runs: PDFium, and the `tesseract` program.
 //!
-//! The table is the one every Smelter runs: a document is sorted into the same
+//! The table is the one every Worker runs: a document is sorted into the same
 //! class, read the same way and declined by the same name, whoever reads it.
 //! Nothing is stood in for here, since a table run against a stand-in holds
 //! nothing. The documents are the files in the directory the table's
@@ -21,11 +21,13 @@ use xynolog::text_offsets::Offsets;
 use xynolog::types::{
     ExtractedText, ExtractionDeclinedReason, ExtractionMethod, ExtractionOutcome, PdfClass,
 };
-use xynolog_pdf_text::extraction::PdfExtractor;
+use xynolog_pdf_text::extraction::{Extraction, PdfExtractor, ReadsPdfs};
+use xynolog_pdf_text::pdf_file::PdfFile;
+use xynolog_pdf_text::scripted::Waiter;
 use xynolog_pdfium_reader::PdfiumReader;
 use xynolog_protocol_data::{
-    SmelterExtractionCases, SmelterExtractionCasesBytes, SmelterExtractionCasesCasesItem,
-    SmelterExtractionCasesRead, smelter_extraction_cases,
+    WorkerExtractionCases, WorkerExtractionCasesBytes, WorkerExtractionCasesCasesItem,
+    WorkerExtractionCasesRead, worker_extraction_cases,
 };
 use xynolog_tesseract::TesseractEngine;
 
@@ -37,15 +39,15 @@ fn protocol() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../protocol")
 }
 
-fn table() -> SmelterExtractionCases {
-    smelter_extraction_cases(&protocol()).expect("the extraction table is read as its type")
+fn table() -> WorkerExtractionCases {
+    worker_extraction_cases(&protocol()).expect("the extraction table is read as its type")
 }
 
-fn fixtures(table: &SmelterExtractionCases) -> PathBuf {
+fn fixtures(table: &WorkerExtractionCases) -> PathBuf {
     protocol().join(&table.fixtures)
 }
 
-fn committed(table: &SmelterExtractionCases, name: &str) -> Vec<u8> {
+fn committed(table: &WorkerExtractionCases, name: &str) -> Vec<u8> {
     let path = fixtures(table).join(name);
     std::fs::read(&path).unwrap_or_else(|error| panic!("{} reads: {error}", path.display()))
 }
@@ -55,25 +57,30 @@ fn count(stated: i64) -> u64 {
     u64::try_from(stated).unwrap_or_else(|_| panic!("{stated} is no count"))
 }
 
-/// What the Smelter's own reader and engine derive of a document.
+/// What the Worker's own reader and engine derive of a document.
 async fn derived(document: Vec<u8>) -> ExtractionOutcome {
     let reader = PdfiumReader::running(
         PathBuf::from(env!("CARGO_BIN_EXE_xynolog-pdfium")),
         Arc::new(Semaphore::new(1)),
-    )
-    .await
-    .expect("the PDFium reader is made");
+    );
     let engine = TesseractEngine::running(
         PathBuf::from("/usr/bin/tesseract"),
         Arc::new(Semaphore::new(1)),
-    )
-    .await
-    .expect("the Tesseract engine is made");
+    );
     let extractor = PdfExtractor::new(reader, engine);
-    tokio::time::timeout(WITHIN, extractor.extract(document))
+    let waiter = Waiter::default();
+    let pdf = PdfFile::of(&document)
+        .await
+        .expect("the document is written");
+    let read = tokio::time::timeout(WITHIN, extractor.extract(pdf, &waiter))
         .await
         .unwrap_or_else(|_| panic!("the document was not derived within {WITHIN:?}"))
-        .expect("neither the reader nor the engine fails")
+        .expect("neither the reader nor the engine fails");
+    assert_eq!(waiter.ended_early(), []);
+    match read {
+        Extraction::Read { outcome, .. } => outcome,
+        Extraction::LeftOff => panic!("the document was waited for"),
+    }
 }
 
 /// How many items on a page select a stretch of the text that has a word in it.
@@ -105,7 +112,7 @@ fn in_order(line: &str, cells: &[String]) -> bool {
 
 /// Where a read document's outcome differs from what its case states, each as
 /// a line.
-fn differences(case: &SmelterExtractionCasesRead, outcome: &ExtractionOutcome) -> Vec<String> {
+fn differences(case: &WorkerExtractionCasesRead, outcome: &ExtractionOutcome) -> Vec<String> {
     let ExtractionOutcome::ExtractedText(read) = outcome else {
         return vec![format!("declined, and not read: {outcome:?}")];
     };
@@ -165,20 +172,20 @@ async fn every_document_of_the_table_comes_to_what_the_table_states_of_it() {
     let mut failures = Vec::new();
     for case in &table.cases {
         let (why, found) = match case {
-            SmelterExtractionCasesCasesItem::Read(case) => {
+            WorkerExtractionCasesCasesItem::Read(case) => {
                 let outcome = derived(committed(&table, &case.fixture)).await;
                 (&case.why, differences(case, &outcome))
             }
-            SmelterExtractionCasesCasesItem::FileDeclined(case) => {
+            WorkerExtractionCasesCasesItem::FileDeclined(case) => {
                 let outcome = derived(committed(&table, &case.fixture)).await;
                 (&case.why, declined_as(case.declined.as_str(), &outcome))
             }
-            SmelterExtractionCasesCasesItem::BytesDeclined(case) => {
+            WorkerExtractionCasesCasesItem::BytesDeclined(case) => {
                 let document = match &case.bytes {
-                    SmelterExtractionCasesBytes::Utf8(made) => made.utf8.as_bytes().to_vec(),
+                    WorkerExtractionCasesBytes::Utf8(made) => made.utf8.as_bytes().to_vec(),
                     // A document of that many bytes, whatever they are: it is
                     // declined by its size, and no byte of it is read.
-                    SmelterExtractionCasesBytes::Length(made) => {
+                    WorkerExtractionCasesBytes::Length(made) => {
                         vec![0; usize::try_from(made.length).expect("a length is a size")]
                     }
                 };
@@ -228,9 +235,9 @@ fn every_committed_fixture_has_a_case_in_the_table_or_beside_it() {
         .cases
         .iter()
         .filter_map(|case| match case {
-            SmelterExtractionCasesCasesItem::Read(case) => Some(case.fixture.clone()),
-            SmelterExtractionCasesCasesItem::FileDeclined(case) => Some(case.fixture.clone()),
-            SmelterExtractionCasesCasesItem::BytesDeclined(_) => None,
+            WorkerExtractionCasesCasesItem::Read(case) => Some(case.fixture.clone()),
+            WorkerExtractionCasesCasesItem::FileDeclined(case) => Some(case.fixture.clone()),
+            WorkerExtractionCasesCasesItem::BytesDeclined(_) => None,
         })
         .chain([
             table.held_beside.encrypted.clone(),

@@ -1,17 +1,18 @@
-//! A `yield` job for a text: what is uploaded of it, what links it to its
-//! source, and the claims it cites.
+//! A `yield` job for a text: what is uploaded of it, what the upload says it
+//! was made from, and the claims it cites.
 
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::time::sleep;
+use xynolog::errors::TransportError;
 use xynolog::service_texts::worker_messages_errors_unsupported_output;
-use xynolog::timing::INFERENCE_HEARTBEAT;
-use xynolog::types::FailureClass;
+use xynolog::timing::{INFERENCE_HEARTBEAT, MAX_GENERATED_BYTES_COUNT};
+use xynolog::types::{FailureClass, JobAttempt};
 use xynolog_logging::testing::{logged_by, logging};
 
 use super::made::{
-    DoesYieldJobs, NEW, budget, cited, complete, context, creating, generating, job, over_budget,
+    DoesYieldJobs, NEW, cited, complete, context, creating, generating, job, over_budget,
 };
 use super::writer::Writer;
 use xynolog_worker_jobs::testing::{
@@ -21,8 +22,7 @@ use xynolog_worker_jobs::testing::{
 // ── what is uploaded, and what it answers ───────────────────────────────
 
 #[tokio::test(start_paused = true)]
-async fn the_document_is_uploaded_where_the_job_says_and_the_job_s_result_names_the_resource_it_became()
- {
+async fn the_document_is_uploaded_where_the_job_says_by_the_attempt_that_made_it() {
     let rig = Rig::for_a_job();
     let stated = json!({
         "title": "Initial", "storageUri": "file://generated/initial.md", "prompt": "Be brief.",
@@ -42,6 +42,7 @@ async fn the_document_is_uploaded_where_the_job_says_and_the_job_s_result_names_
     );
     assert_eq!(upload.storage_uri, "file://generated/initial.md");
     assert_eq!(upload.job_id.expect("the job").as_str(), JOB);
+    assert_eq!(upload.attempt, Some(JobAttempt(1)));
     assert_eq!(
         upload.source_resource_id.expect("the source").as_str(),
         SOURCE
@@ -54,10 +55,7 @@ async fn the_document_is_uploaded_where_the_job_says_and_the_job_s_result_names_
     // Y8.
     assert_eq!(
         made.result(),
-        json!({
-            "resourceId": NEW, "resourceName": "Initial", "truncated": false,
-            "citations": 0, "citationsDropped": 0,
-        })
+        json!({ "truncated": false, "citations": 0, "citationsDropped": 0 })
     );
     assert_eq!(rig.reports(), [generating(), creating(), complete(false)]);
 }
@@ -128,45 +126,36 @@ async fn a_format_the_registry_does_not_mark_generatable_is_refused_as_determini
     }
 }
 
-// ── Y6: the link from the source ────────────────────────────────────────
+// ── Y6: what the document was made from ─────────────────────────────────
 
 #[tokio::test(start_paused = true)]
-async fn a_job_focused_on_a_resource_links_that_resource_as_a_whole_to_what_was_made() {
+async fn a_job_focused_on_a_resource_names_it_in_its_upload_and_commits_nothing() {
+    // The record links the two. The document cites nothing, and no batch of none is sent.
     let rig = Rig::for_a_job();
     rig.written(job(json!({})), &Writer::writing(&["Body."]))
         .await
         .result();
-
-    // The one batch there is: the document cites nothing, and no batch of none is sent.
-    let [(resource, batch)] = &rig.commits()[..] else {
-        panic!("one batch")
-    };
-    assert_eq!(resource, SOURCE);
-    let [link] = &batch[..] else {
-        panic!("one annotation")
-    };
-    assert_eq!(link["motivation"], "linking");
-    assert_eq!(link["target"], json!({ "source": SOURCE }));
+    let (upload, _) = rig.uploaded();
     assert_eq!(
-        link["body"],
-        json!({ "type": "SpecificResource", "source": NEW, "purpose": "linking" })
+        upload.source_resource_id.expect("the source").as_str(),
+        SOURCE
     );
-    says_nothing_of_its_making(link);
-    assert_eq!(rig.instruments("mark:commit"), [json!(instrument())]);
-    assert!(link["created"].is_string());
+    assert_eq!(upload.source_annotation_id, None);
+    assert_eq!(rig.commits(), []);
 }
 
-/// F16. A generation has said all it has to say before its first commit.
+/// F16. A generation has said all it has to say before it commits.
 #[tokio::test(start_paused = true)]
-async fn a_job_whose_link_waits_for_the_record_says_again_that_its_document_is_made() {
+async fn a_job_whose_citations_wait_for_the_record_says_again_that_its_document_is_made() {
     let rig = Rig::for_a_job();
     let take = rig.hold("mark:commit");
-    let (job, writer) = (job(json!({})), Writer::writing(&["Body."]));
+    let job = job(json!({ "cite": true }));
+    let writer = Writer::writing(&["[[ctx-9: Tea is hot]]."]);
     let running = rig.written(job, &writer);
     tokio::pin!(running);
 
     tokio::select! {
-        _ = &mut running => panic!("the job ended with its link not recorded"),
+        _ = &mut running => panic!("the job ended with its citation not recorded"),
         () = sleep(2 * INFERENCE_HEARTBEAT + Duration::from_secs(1)) => {}
     }
     take.send_replace(true);
@@ -179,7 +168,7 @@ async fn a_job_whose_link_waits_for_the_record_says_again_that_its_document_is_m
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_job_focused_on_an_annotation_is_bound_to_it_by_its_upload_and_links_nothing() {
+async fn a_job_focused_on_an_annotation_names_it_in_its_upload_and_commits_nothing() {
     let rig = Rig::for_a_job();
     let mut context = context();
     context["focus"] = json!({
@@ -225,10 +214,10 @@ async fn each_claim_is_cited_on_the_new_resource_where_it_is_in_the_text_as_uplo
 
     // A mark leaves its claim, and one with none becomes the name the context gave its source.
     assert_eq!(rig.document(), "Café: tea is hot, as Source Doc says.");
-    // The source's link, and then the citations as one batch.
+    // The citations are one batch.
     let commits = rig.commits();
     let resources: Vec<&str> = commits.iter().map(|(on, _)| on.as_str()).collect();
-    assert_eq!(resources, [SOURCE, NEW]);
+    assert_eq!(resources, [NEW]);
     let citations = rig.citations();
     assert_eq!(
         cited(&citations),
@@ -243,10 +232,7 @@ async fn each_claim_is_cited_on_the_new_resource_where_it_is_in_the_text_as_uplo
         assert_eq!(citation["body"]["purpose"], "linking");
         says_nothing_of_its_making(citation);
     }
-    assert_eq!(
-        rig.instruments("mark:commit"),
-        [json!(instrument()), json!(instrument())]
-    );
+    assert_eq!(rig.instruments("mark:commit"), [json!(instrument())]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -348,7 +334,7 @@ fn a_location_whose_extension_is_not_the_format_s_is_said_and_one_that_is_in_any
 async fn a_text_over_the_budget_is_refused_by_its_weight_in_bytes_once_it_is_made() {
     let rig = Rig::for_a_job();
     // One byte of UTF-8 over the budget, in half as many characters.
-    let heavy = "é".repeat(budget() / 2) + "e";
+    let heavy = "é".repeat(MAX_GENERATED_BYTES_COUNT / 2) + "e";
 
     let made = rig
         .written(job(json!({})), &Writer::writing(&[&heavy]))
@@ -359,6 +345,29 @@ async fn a_text_over_the_budget_is_refused_by_its_weight_in_bytes_once_it_is_mad
     // A text is weighed as it is made into bytes, which is after the job says it is making the resource.
     assert_eq!(rig.reports(), [generating(), creating()]);
     assert!(rig.uploads().is_empty());
+}
+
+// ── an upload that is refused ───────────────────────────────────────────
+
+#[tokio::test(start_paused = true)]
+async fn an_upload_that_is_refused_fails_the_job_in_the_gateway_s_words() {
+    // Y6. Another file is at the place the job names, and stays there.
+    for (status, class) in [
+        (409, FailureClass::Deterministic),
+        (422, FailureClass::Deterministic),
+        (503, FailureClass::Transient),
+    ] {
+        let rig = Rig::for_a_job();
+        rig.refuse_an_upload(TransportError::of_status("not kept", status, None));
+
+        let made = rig
+            .written(job(json!({})), &Writer::writing(&["Café."]))
+            .await;
+
+        assert_eq!(made.failure().words(), "not kept", "{status}");
+        assert_eq!(made.failure().class(), Some(class), "{status}");
+        assert!(rig.commits().is_empty(), "{status}");
+    }
 }
 
 // ── the log of a generation ─────────────────────────────────────────────

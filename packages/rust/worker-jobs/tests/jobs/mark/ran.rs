@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
 use xynolog::claims::{Claims, HeldJob, HeldMarkJob};
 use xynolog::types::MarkJobResult;
 use xynolog_worker_jobs::failure::WorkError;
@@ -25,15 +26,15 @@ impl Ran {
     pub fn result(&self) -> Value {
         match &self.ended {
             Ok(Ended::Completed(result)) => serde_json::to_value(result).expect("a result"),
-            Ok(Ended::Cancelled(units)) => panic!("the job was cancelled: {units:?}"),
+            Ok(Ended::Released(units)) => panic!("the job was let go of: {units:?}"),
             Err(failure) => panic!("the job failed: {}", failure.words()),
         }
     }
 
-    /// The units a cancelled job had finished.
-    pub fn cancelled(&self) -> &[String] {
+    /// The units a job that was let go of had finished.
+    pub fn released(&self) -> &[String] {
         match &self.ended {
-            Ok(Ended::Cancelled(units)) => units,
+            Ok(Ended::Released(units)) => units,
             Ok(Ended::Completed(result)) => panic!("the job completed: {result:?}"),
             Err(failure) => panic!("the job failed: {}", failure.words()),
         }
@@ -59,8 +60,8 @@ pub trait DoesMarkJobs {
     /// finished, and the cursors they left.
     async fn resumed(&self, params: Value, metadata: Value, model: &Model) -> Ran;
 
-    /// Do a job that was cancelled between its claim and its work.
-    async fn cancelled_at_once(&self, params: Value, model: &Model) -> Ran;
+    /// Do a job that was asked to stop between its claim and its work.
+    async fn stopped_at_once(&self, params: Value, model: &Model) -> Ran;
 
     async fn done(&self, held: &HeldMarkJob, model: &Model) -> Ran;
 
@@ -94,19 +95,21 @@ impl DoesMarkJobs for Rig {
         self.done(&held, model).await
     }
 
-    async fn cancelled_at_once(&self, params: Value, model: &Model) -> Ran {
+    async fn stopped_at_once(&self, params: Value, model: &Model) -> Ran {
         let (_claims, held) = self.claimed(params, json!({})).await;
-        self.cancelled(held.cancelled()).await;
+        self.asked_to_stop(held.cancelled()).await;
         self.done(&held, model).await
     }
 
     async fn done(&self, held: &HeldMarkJob, model: &Model) -> Ran {
         let instrument = instrument();
+        let stopping = CancellationToken::new();
         let at = AtWork {
             client: &self.client,
             kb: &self.kb,
             model,
             instrument: &instrument,
+            stopping: &stopping,
         };
         let stood = Stood::of(held.record());
         let ended = sent_between_threads(mark(&at, held, &stood)).await;
@@ -119,11 +122,13 @@ impl DoesMarkJobs for Rig {
     async fn given_up_after(&self, bound: Duration, params: Value, model: &Model) -> Value {
         let (_claims, held) = self.claimed(params, json!({})).await;
         let instrument = instrument();
+        let stopping = CancellationToken::new();
         let at = AtWork {
             client: &self.client,
             kb: &self.kb,
             model,
             instrument: &instrument,
+            stopping: &stopping,
         };
         let stood = Stood::of(held.record());
         timeout(bound, mark(&at, &held, &stood))

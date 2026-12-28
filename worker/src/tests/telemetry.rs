@@ -8,13 +8,13 @@ use std::sync::Arc;
 use opentelemetry::trace::{SpanKind, Status};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
-use xynolog::errors::TransportError;
 use xynolog::types::KbDid;
 use xynolog_worker_jobs::testing::recorded::{Attributes, counted, recorded_kb, spans_of};
 use xynolog_worker_jobs::testing::{JOB, Rig, SOURCE};
 
 use crate::tests::{
-    Model, a_little_passes, at, before_long, engine, generating, knowledge_base, marking, marks,
+    Model, a_little_passes, at, before_long, engine, generating, generations, giving_text,
+    knowledge_base, marking, marks, reader,
 };
 
 /// A knowledge base named `name`, whose dispatcher has `job`, and whose
@@ -26,7 +26,7 @@ fn at_a_kb(name: &str, job: Value) -> Rig {
     rig
 }
 
-/// Have one engine at work on `jobs` until it has settled what it was handed,
+/// Have one engine at work on `jobs` until what it was handed is over,
 /// with `meanwhile` going on beside it.
 async fn worked(rig: &Rig, model: &Arc<Model>, jobs: Value, meanwhile: impl Future<Output = ()>) {
     let stopping = CancellationToken::new();
@@ -38,8 +38,8 @@ async fn worked(rig: &Rig, model: &Arc<Model>, jobs: Value, meanwhile: impl Futu
         stopping.cancel();
     };
     let working = async { tokio::join!(engine.work(&there, &stopping), stop) };
-    let (ended, ()) = before_long(working).await;
-    assert_eq!(ended, Ok(()));
+    before_long(working).await;
+    assert_eq!(there.trouble(), None);
 }
 
 /// The same, at work on highlighting, with nothing going on beside it.
@@ -101,7 +101,7 @@ async fn a_mark_job_s_span_names_it_and_its_count_how_it_ended() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_job_s_work_and_its_settle_are_in_the_job_s_span() {
+async fn a_job_s_work_and_its_end_are_in_the_job_s_span() {
     let rig = at_a_kb("job-children", marking(JOB, "highlighting"));
     highlighted(&rig, &Model::finding(&[])).await;
 
@@ -111,19 +111,19 @@ async fn a_job_s_work_and_its_settle_are_in_the_job_s_span() {
         .collect();
     let (job, prepared) = (&spans["job:mark"], &spans["detection:prepare"]);
     assert_eq!(prepared.parent_span_id, job.span_context.span_id());
-    let settled = rig
+    let end = rig
         .transport
         .emitted()
         .into_iter()
-        .find(|frame| frame.bus_frame.channel == "job:complete")
+        .find(|frame| frame.bus_frame.channel == "job:settle")
         .and_then(|frame| frame.trace)
-        .expect("the completion is sent in a trace");
+        .expect("its end is sent in a trace");
     let of_the_job = format!(
         "00-{}-{}-01",
         job.span_context.trace_id(),
         job.span_context.span_id()
     );
-    assert_eq!(settled.traceparent, of_the_job);
+    assert_eq!(end.traceparent, of_the_job);
 }
 
 #[tokio::test(start_paused = true)]
@@ -145,45 +145,46 @@ async fn a_job_that_fails_marks_its_span_and_is_counted_as_failed() {
     assert_eq!(job_counts(&rig.kb), marks_that("failed"));
 }
 
-/// The work was done, and nobody was told so: it will be handed out again.
+/// The work was done, and the job is not: its attempt was over before.
 #[tokio::test(start_paused = true)]
 async fn a_job_whose_completion_is_not_taken_is_counted_as_failed() {
     let rig = at_a_kb("job-untaken", marking(JOB, "highlighting"));
-    rig.refuse(
-        "job:complete",
-        TransportError::of_status("/bus/emit 400: refused", 400, None),
-    );
+    rig.refuse_ends(json!({ "code": "not-found", "message": "Job not found" }));
     highlighted(&rig, &Model::finding(&[])).await;
     assert_eq!(job_counts(&rig.kb), marks_that("failed"));
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_cancelled_job_is_counted_as_cancelled() {
-    let rig = at_a_kb("job-cancelled", marking(JOB, "highlighting"));
+async fn a_job_let_go_of_because_somebody_asked_it_to_stop_is_counted_as_released() {
+    let rig = at_a_kb("job-asked-to-stop", marking(JOB, "highlighting"));
+    // Enough to be asked about in more than one piece: it has something left to do.
+    rig.text(
+        "text/markdown",
+        &"Nothing here is worth a mark. ".repeat(400),
+    );
     let model = Model::silent();
-    let cancelling = async {
+    let stopping = async {
         model.asked(1).await;
-        rig.canceller()();
+        rig.stopper()();
         a_little_passes().await;
         model.answer();
     };
-    worked(&rig, &model, marks("highlighting"), cancelling).await;
-    assert_eq!(job_counts(&rig.kb), marks_that("cancelled"));
+    worked(&rig, &model, marks("highlighting"), stopping).await;
+    assert_eq!(job_counts(&rig.kb), marks_that("released"));
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_job_held_when_the_worker_is_told_to_stop_is_counted_as_failed() {
+async fn a_job_held_when_the_worker_is_told_to_stop_is_counted_as_released() {
     let rig = at_a_kb("job-stopped", marking(JOB, "highlighting"));
     let model = Model::silent();
     worked(&rig, &model, marks("highlighting"), model.asked(1)).await;
-    assert_eq!(job_counts(&rig.kb), marks_that("failed"));
+    assert_eq!(job_counts(&rig.kb), marks_that("released"));
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_yield_job_states_no_motivation() {
+async fn a_yield_job_states_what_it_yields_and_no_motivation() {
     let rig = at_a_kb("job-yield", generating(JOB));
-    let jobs = json!({ "jobType": "yield" });
-    worked(&rig, &Model::finding(&[]), jobs, async {}).await;
+    worked(&rig, &Model::finding(&[]), generations(), async {}).await;
 
     let spans = spans_of(&rig.kb);
     let (_, attributes) = spans
@@ -191,6 +192,29 @@ async fn a_yield_job_states_no_motivation() {
         .find(|(span, _)| span.name == "job:yield")
         .expect("the job's span");
     assert!(!attributes.contains_key("job.motivation"));
-    let filed = of(&[("job.type", "yield"), ("job.outcome", "completed")]);
+    assert_eq!(attributes["job.yields"], "resource");
+    let filed = of(&[
+        ("job.type", "yield"),
+        ("job.yields", "resource"),
+        ("job.outcome", "completed"),
+    ]);
+    assert_eq!(job_counts(&rig.kb), [(filed, 1)]);
+}
+
+/// What the resource displays here is no PDF, so there is nothing to give it.
+#[tokio::test(start_paused = true)]
+async fn a_job_for_a_text_is_counted_as_one() {
+    let rig = at_a_kb("job-text", giving_text(JOB));
+    let (engine, there, stopping) = (reader(&rig), at(&rig), CancellationToken::new());
+    let stop = async {
+        a_little_passes().await;
+        stopping.cancel();
+    };
+    before_long(async { tokio::join!(engine.work(&there, &stopping), stop) }).await;
+    let filed = of(&[
+        ("job.type", "yield"),
+        ("job.yields", "anchored-text"),
+        ("job.outcome", "completed"),
+    ]);
     assert_eq!(job_counts(&rig.kb), [(filed, 1)]);
 }

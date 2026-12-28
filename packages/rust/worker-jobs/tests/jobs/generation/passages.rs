@@ -8,7 +8,7 @@ use xynolog::client::ClientTiming;
 use xynolog::service_texts::archivist_messages_refusals_annotation_not_found;
 use xynolog_logging::testing::{logged_by, logging};
 
-use super::made::{DoesYieldJobs, NEW, cited, citing, context_showing, counted, job};
+use super::made::{DoesYieldJobs, cited, citing, context_showing, counted, job};
 use super::writer::Writer;
 use xynolog_worker_jobs::testing::{Rig, SOURCE};
 
@@ -111,7 +111,7 @@ async fn a_citation_of_an_annotation_names_the_passage_the_annotation_is_of() {
             citing("ctx-9", None),
         ]
     );
-    // Each is read once, however many claims cite it: after the source's link, and before the citations.
+    // Each is read once, however many claims cite it, and before the citations are committed.
     assert_eq!(read(&rig), [on("ctx-9", "ann-1"), on("ctx-9", "ann-2")]);
     let sent: Vec<String> = rig
         .transport
@@ -120,7 +120,7 @@ async fn a_citation_of_an_annotation_names_the_passage_the_annotation_is_of() {
         .map(|frame| frame.bus_frame.channel)
         .filter(|channel| channel == READ || channel == COMMIT)
         .collect();
-    assert_eq!(sent, [COMMIT, READ, READ, COMMIT]);
+    assert_eq!(sent, [READ, READ, COMMIT]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -304,10 +304,7 @@ async fn a_document_the_model_was_cut_off_in_counts_the_marks_it_finished() {
         .await;
     assert_eq!(
         made.result(),
-        json!({
-            "resourceId": NEW, "resourceName": "Generated", "truncated": true,
-            "citations": 1, "citationsDropped": 0,
-        })
+        json!({ "truncated": true, "citations": 1, "citationsDropped": 0 })
     );
 }
 

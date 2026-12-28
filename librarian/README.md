@@ -50,7 +50,7 @@ is stopped and started again has lost nothing.
 
 - **The gateway**, for the bus: requests arrive and replies leave this way, and nothing dials
   the Librarian. A resource's anchored text is read from the gateway too
-  (`GET /resources/{id}/anchored-text`).
+  (`GET /resources/{id}`, by the text's own checksum), as the SDK reads one.
 - **The Archivist**, for a resource's bytes (`GET /resources/{id}/content`), as its service
   account; and, on the bus, for a resource's description (`browse:resource-requested`), an
   annotation on it (`browse:annotation-requested`), the profiles of the principals a
@@ -68,8 +68,14 @@ supervisor's events log.
 
 It follows `weave:applied`, by which it knows how far the Weaver has applied a resource's
 events, and `smelt:settled`, by which it knows what the Smelter decided of a resource's
-bytes. A gather waits on each within a bound, and answers with less when the bound runs out.
-It follows no recorded event.
+bytes. A gather waits on each within a bound. It follows no recorded event.
+
+**A text that is about to be there is waited for.** A PDF that was just added has no anchored
+text until somebody has read it. A gather or a summary that needs the text waits for the
+Smelter to decide of the PDF's bytes, which it does when the text is there, and reads it then.
+All that one request waits for the Smelter, for its texts and for the index together, is
+`gather.settleTimeoutMs` at most. A gather whose text or whose index does not come in that time
+is answered without it, and a summary, which is nothing without its text, fails.
 
 ## When it starts
 
@@ -111,7 +117,7 @@ image's command looks: `/etc/xynolog/librarian.json`. The Librarian defaults not
 | `embedding` | the embedding provider ([`EmbeddingConfig`](https://github.com/xynolog/protocol/blob/main/definitions/schemas/embedding/embedding_config.ml)): its kind, its model, and where it is reached |
 | `matcher`, `gatherer` | each actor's engine ([`LibrarianEngineConfig`](https://github.com/xynolog/protocol/blob/main/definitions/schemas/librarian/librarian_engine_config.ml)): a provider and a model, the provider's address, and the name of the variable that holds its key, where it takes one |
 | `modelCatalogue` | the path of the model catalogue: what each model of `google`, `openai` and `together` can take, which those providers' APIs do not say. It is read only where an actor's model is one of theirs |
-| `gather.settleTimeoutMs` | how long a gather around a resource waits for the Smelter |
+| `gather.settleTimeoutMs` | how long a gather or a summary waits for the Smelter, for every text it reads and for the index together |
 | `search.semanticFloor` | the least similarity a hit by meaning must have |
 | `port` | the port `/health` answers on |
 | `logLevel`, `logFormat` | how it logs |

@@ -49,8 +49,8 @@ ARG DISPATCHER_PROGRAM
 COPY --from=gateway ${GATEWAY_PROGRAM} ${GATEWAY_PROGRAM}
 COPY --from=archivist ${ARCHIVIST_PROGRAM} ${ARCHIVIST_PROGRAM}
 COPY --from=dispatcher ${DISPATCHER_PROGRAM} ${DISPATCHER_PROGRAM}
-# The broker the gateway's, the dispatcher's and the Archivist's suites start
-# from PATH. It is static too.
+# The broker the gateway's, the dispatcher's, the Steward's and the Archivist's
+# suites start from PATH. It is static too.
 COPY --from=nats /usr/local/bin/nats-server /usr/local/bin/
 # The harness built on this image's Alpine release.
 ARG ALPINE_RELEASE
@@ -67,28 +67,11 @@ WORKDIR /opt/xynolog/protocol
 USER xynolog
 
 # The Weaver and the Smelter, which write the graph and the index a Librarian
-# reads. The Weaver's binary is static, as the others are.
+# reads. Their binaries are static, as the others are.
 FROM suite AS with-writers
 USER root
 ARG WEAVER_PROGRAM
 COPY --from=weaver ${WEAVER_PROGRAM} ${WEAVER_PROGRAM}
-# The Smelter's is not: it runs with the packages its image installs, which
-# are the ones that image's apk names as asked for, and with the program it
-# opens a PDF with, which links PDFium. Their C library and those packages are
-# its Alpine release's, so they run on an image of that release alone.
-COPY --from=smelter /etc/alpine-release /etc/apk/world /tmp/smelter/
-RUN --network=none --mount=type=bind,from=packages,source=/packages,target=/packages \
-    smelter="$(cut -d. -f1,2 /tmp/smelter/alpine-release)"; here="$(cut -d. -f1,2 /etc/alpine-release)"; \
-    [ "$smelter" = "$here" ] || { echo "The Smelter's image is on Alpine $smelter and this one on $here" >&2; exit 1; }; \
-    xargs apk add --no-cache --no-network --allow-untrusted --repositories-file /dev/null --repository /packages < /tmp/smelter/world && rm -r /tmp/smelter
-COPY --from=smelter /opt/pdfium /opt/pdfium
-# A link, as in the Smelter's image: PDFium's VERSION is read beside the library
-# the link leads to, and COPY would copy that library in its place.
-RUN ln -s /opt/pdfium/lib/libpdfium.so /usr/lib/libpdfium.so
 ARG SMELTER_PROGRAM
 COPY --from=smelter ${SMELTER_PROGRAM} ${SMELTER_PROGRAM}
-COPY --from=smelter /usr/local/bin/xynolog-pdfium /usr/local/bin/xynolog-pdfium
-RUN for program in ${SMELTER_PROGRAM} /usr/local/bin/xynolog-pdfium; do \
-      out="$(ldd "$program" 2>&1)"; echo "$out"; ! echo "$out" | grep -q Error || exit 1; \
-    done
 USER xynolog

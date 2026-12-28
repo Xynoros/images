@@ -12,11 +12,12 @@ import { test, expect } from '../fixtures/test';
  * The production chain is:
  *
  *   `client.mark.delegate(...)`
- *     → bus `job:create` (jobType="mark", params.motivation="linking" + params.entityTypes)
- *     → bus `job:created` (jobId)
+ *     → bus `job:create` (job.jobType="mark", params.motivation="linking" + params.entityTypes)
+ *     → bus `job:created` (the job, which waits)
  *     → worker entity-extraction → `mark:added` per entity
  *     → the resource's scope → an open query of its annotations is refreshed
- *     → `job:complete`, on which the delegation resolves.
+ *     → worker's `job:settle` → `job:announce` of the job, complete, on which
+ *       the delegation resolves.
  *
  * Why the annotations, and not only the job's word: a job completes for a
  * worker that silently drops every extracted entity (JSON parse failure →

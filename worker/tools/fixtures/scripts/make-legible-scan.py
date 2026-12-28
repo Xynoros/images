@@ -4,16 +4,16 @@
 Emits a single-page PDF whose only content is a grayscale RASTER of real text
 drawn from a real typeface — no text operators at all, so `getTextContent()` is
 empty and the sole way to read it is OCR. That is what makes it a scan, and why
-`23-pdf-anchored-text.spec.ts` can assert on a map the Smelter genuinely
-produced instead of one a test injected.
+`23-pdf-anchored-text.spec.ts` can assert on a text a worker genuinely
+read instead of one a test injected.
 
 It is deliberately NOT the fixture `22-pdf-scanned-decline.spec.ts` uses: that
 one is unreadable bars, so extraction declines. Two scans, two checksums, two
 opposite jobs.
 
 Protocol keeps the same file as legible-scan.pdf, in the directory its extraction table
-(specs/src/smelter/extraction-cases.json) names as its `fixtures`, which the
-Smelter's tests read: it is written there by giving that path in the Protocol checkout
+(specs/src/worker/extraction-cases.json) names as its `fixtures`, which the
+PDF readers' tests read: it is written there by giving that path in the Protocol checkout
 you will commit it in.
 
 From the repository root, run it in a container with Pillow and DejaVu:
@@ -21,9 +21,9 @@ From the repository root, run it in a container with Pillow and DejaVu:
     container run --rm -v "$PWD":/out -w /out "python:$(sed -n 's/^requires-python = ">=//p' pyproject.toml | tr -d '"')-slim" sh -c \
       'pip install --quiet pillow && apt-get update -qq && \
        apt-get install -y -qq fonts-dejavu-core && \
-       python smelter/tools/fixtures/scripts/make-legible-scan.py /out/legible-scan.pdf'
+       python worker/tools/fixtures/scripts/make-legible-scan.py /out/legible-scan.pdf'
 
-Then base64 the result into documents.ts. Measured against the live Smelter: 95.8%
+Then base64 the result into documents.ts. Measured against the live reader: 95.8%
 mean OCR confidence, 0 low-confidence words, text "RECOVERED FROM\nTHE PIXELS".
 """
 

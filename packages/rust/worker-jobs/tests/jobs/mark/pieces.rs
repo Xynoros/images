@@ -155,18 +155,16 @@ async fn a_job_of_one_motivation_says_the_count_after_each_piece_and_then_where_
 
         rig.ran((kind.params)(), &model).await.result();
 
-        let echo = rig.reports()[0]["requestParams"].clone();
-        let echo = json!({ "requestParams": echo });
         let counted = || {
             report(
                 60,
                 json!({ "code": "creating-annotations", "count": 0 }),
-                echo.clone(),
+                json!({}),
             )
         };
-        let analyzing = |at| report(at, json!({ "code": "analyzing" }), echo.clone());
+        let analyzing = |at| report(at, json!({ "code": "analyzing" }), json!({}));
         let mut said = vec![
-            report(10, json!({ "code": "loading" }), echo.clone()),
+            report(10, json!({ "code": "loading" }), json!({})),
             analyzing(30),
         ];
         for (_, cut) in &cuts[..cuts.len() - 1] {
@@ -177,7 +175,7 @@ async fn a_job_of_one_motivation_says_the_count_after_each_piece_and_then_where_
         said.push(report(
             100,
             json!({ "code": "complete-created", "count": 0, "motivation": kind.unit }),
-            echo.clone(),
+            json!({}),
         ));
         assert_eq!(rig.reports(), said, "{}", kind.label);
     }

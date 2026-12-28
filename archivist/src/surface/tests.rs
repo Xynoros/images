@@ -3,10 +3,12 @@
 //! place, or one for a place a resource holds. A linked directory gives a file a
 //! second name on every disk; one that ignores case gives it more.
 
+mod anchored_text;
 mod conversations;
 mod fields;
 mod held_once;
 mod instrument;
+mod jobs;
 mod listed;
 mod media_type;
 mod unread;
@@ -47,6 +49,7 @@ use xynolog_core::streams::StreamName;
 
 const PERSON: &str = "did:web:kb.example:users:alice%40kb.example";
 const DRAWING: &str = "application/vnd.apple.drawing";
+const PDF: &str = "application/pdf";
 const STROKES: &[u8] = b"a sketch, as its strokes";
 const PICTURE: &[u8] = b"a sketch, as a picture";
 const PLACE: &str = "file://sketches/a.drawing";
@@ -76,7 +79,6 @@ fn started(base: &Path) -> (Archivist, UnboundedReceiver<Object>) {
         "identity": { "issuer": "http://issuer.test" },
         "root": root,
         "stateHome": state,
-        "anchoredTextDir": base.join("anchored-text"),
         "engines": { "jobs": {}, "actors": {} },
         "port": 1,
         "skipRebuild": false,
@@ -168,9 +170,15 @@ impl Kb {
         token.expect("it is given one").to_owned()
     }
 
-    /// A resource whose display holds `bytes` at `uri`, by its id.
+    /// A resource whose display is a picture, `bytes` at `uri`, by its id.
     async fn resource(&self, uri: &str, bytes: &[u8]) -> String {
-        let (key, fields) = (uri, [("storageUri", uri), ("format", "image/png")]);
+        self.shown_as("image/png", uri, bytes).await
+    }
+
+    /// A resource whose display is of the media type `format`, `bytes` at `uri`,
+    /// by its id.
+    async fn shown_as(&self, format: &str, uri: &str, bytes: &[u8]) -> String {
+        let (key, fields) = (uri, [("storageUri", uri), ("format", format)]);
         let answer = recorded(&self.archivist, upload(key, &fields, bytes, &[])).await;
         assert_eq!(answer.status(), StatusCode::OK);
         super::keyed_id(PERSON, key).to_string()
@@ -228,7 +236,6 @@ impl Drop for Kb {
 fn sent(key: &str, fields: &[(&str, &str)], files: &[(&str, &[u8])]) -> Sent {
     Sent {
         principal: PERSON.to_owned(),
-        roles: Vec::new(),
         key: key.to_owned(),
         request: multipart(fields, files),
     }

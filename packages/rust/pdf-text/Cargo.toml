@@ -3,13 +3,15 @@ name = "xynolog-pdf-text"
 edition = "2024"
 publish = false
 license = "Apache-2.0"
-description = "A PDF's text, as the Smelter derives it from what a reader and an OCR engine hand over: the PdfReader and OcrEngine traits, a reader and an engine that read nothing, and every rule of extraction. No reader's or engine's library, no process, no unsafe code."
+description = "A PDF's text, as it is derived from what a reader and an OCR engine hand over: the PdfReader and OcrEngine traits, a reader and an engine that read nothing, and every rule of extraction. No reader's or engine's library, no process, no unsafe code."
 
 [dependencies]
 # Deflates the rows of the PNG an engine is handed.
 miniz_oxide.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "rt", "sync", "time"] }
+uuid = { workspace = true, features = ["v4"] }
 xynolog.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt", "macros"] }
+tokio = { workspace = true, features = ["rt", "macros", "test-util"] }
 xynolog-protocol-data.workspace = true

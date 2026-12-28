@@ -45,7 +45,7 @@ async fn a_reply_is_named_as_the_table_states_by_the_profiles_of_those_it_mentio
             held: case
                 .profiles
                 .iter()
-                .map(|(did, profile)| (did.clone(), called(&profile.name)))
+                .map(|(did, profile)| called(did, &profile.name))
                 .collect(),
             ..HeldProfiles::default()
         };

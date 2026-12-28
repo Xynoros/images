@@ -64,7 +64,7 @@ jobs:
     needs: tag
     permissions:
       contents: read
-    uses: xynolog/sdk/.github/workflows/upstream.yml@c16347b9ef52e3a5644f40ac190b0410aa38882e
+    uses: xynolog/sdk/.github/workflows/upstream.yml@de385bd8781a904bb65732e03424ebdfe61a2030
     with:
       languages: rust
       release: true
@@ -288,7 +288,7 @@ jobs:
       # a place nothing keeps in sync. Reaching the service's own refusal is
       # proof the entry point resolved and everything it imports to get there
       # did — without standing up a single dependency.
-      # The smelter's binary runs the program that has PDFium, and the
+      # The worker's binary runs the program that has PDFium, and the
       # `tesseract` program, once it has read its document: its image's own
       # check below holds that both are there and run.
       #
@@ -317,7 +317,7 @@ jobs:
 
       # The dispatcher's, the archivist's, the smelter's, the weaver's, the
       # librarian's and the worker's images carry no source and no Node, and
-      # refuse at once without their document. The smelter's has the program
+      # refuse at once without their document. The worker's has the program
       # that opens a PDF, and the `tesseract` program with its English data.
       - name: Check the image of a service that only reads its document
         if: matrix.service != 'gateway'

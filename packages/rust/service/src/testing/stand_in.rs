@@ -19,8 +19,8 @@
 //! gateway's port. A service whose store answers it follows that record, and
 //! has nothing to take.
 //!
-//! It has no job to hand out, and answers each claim of one so, or as it is
-//! told to (`StoodIn::refuse_claims_with`).
+//! It has no job to hand out, and answers each claim of one so. Of the workers
+//! it is told of, none holds a job.
 //!
 //! `done` is what the service did there, in order: its sign-in, each stream
 //! it opened by the channels it named, each request it asked, each thing it
@@ -40,7 +40,7 @@ use tokio::task::JoinHandle;
 use xynolog::archivist_http::LIST_STREAMS;
 use xynolog::channels::{
     BrowseConversationsRequested, BrowseKbRequested, BrowseResourcesRequested, Channel, JobClaim,
-    Request,
+    JobRegisterWorkers, Request,
 };
 use xynolog::gateway_http::{
     EMIT_ON_BUS, GET_CURRENT_USER, GET_PROTECTED_RESOURCE_METADATA, Method, Route, SUBSCRIBE_TO_BUS,
@@ -51,7 +51,8 @@ use xynolog::types::{
     ArchivistStreamsResponse, BrowseConversationsRequest, BrowseConversationsResult,
     BrowseKbResult, BrowseResourcesRequest, BrowseResourcesResult, BusEmitAccepted, BusEmitRequest,
     BusEventMessageEvent, BusFrame, BusSubscribeRequest, CommandError, CommandErrorCode,
-    KbDescription, ListConversationsResponse, ListResourcesResponse, ProtectedResourceMetadata,
+    JobRegisterWorkersResult, JobRegisterWorkersResultResponse, KbDescription,
+    ListConversationsResponse, ListResourcesResponse, ProtectedResourceMetadata,
     ProtectedResourceMetadataBearerMethodsSupportedItem, UserId, UserResponse,
 };
 
@@ -67,6 +68,8 @@ type Listed = <BrowseResourcesRequested as Request>::Result;
 type Conversations = <BrowseConversationsRequested as Request>::Result;
 /// The channel a claim that is handed no job is answered on.
 type Unclaimed = <JobClaim as Request>::Failure;
+/// The channel a list of workers is answered on.
+type Registered = <JobRegisterWorkers as Request>::Result;
 
 /// The path of the issuer's realm at the stand-in.
 const REALM: &str = "/realms/xynolog";
@@ -150,8 +153,6 @@ struct Seen {
     stream: Option<mpsc::UnboundedSender<String>>,
     /// The service's process, once it is started.
     process: Option<u32>,
-    /// What each claim is answered with.
-    claims_refused_with: CommandErrorCode,
     /// How many of the next sign-ins the issuer is down for.
     sign_ins_down: usize,
 }
@@ -225,7 +226,6 @@ impl StoodIn {
                 done: Vec::new(),
                 stream: None,
                 process: None,
-                claims_refused_with: CommandErrorCode::NonePending,
                 sign_ins_down: 0,
             }),
             open: watch::Sender::new(0),
@@ -280,11 +280,6 @@ impl StoodIn {
         })
         .await
         .expect("it is asked within the time given");
-    }
-
-    /// Answer each claim of a job with `code` from now on.
-    pub fn refuse_claims_with(&self, code: CommandErrorCode) {
-        self.shared.seen().claims_refused_with = code;
     }
 
     /// Have the issuer down for the next `times` it is signed in at.
@@ -668,11 +663,16 @@ async fn emitted(connection: TcpStream, asked: &Asked, shared: Arc<Shared>) {
         (Conversations::NAME, serde_json::to_value(none))
     } else if emit.channel == JobClaim::NAME {
         let none: <Unclaimed as Channel>::Payload = CommandError {
-            code: Some(shared.seen().claims_refused_with),
+            code: Some(CommandErrorCode::NonePending),
             message: "no job is handed out".to_owned(),
             details: None,
         };
         (Unclaimed::NAME, serde_json::to_value(none))
+    } else if emit.channel == JobRegisterWorkers::NAME {
+        let held: <Registered as Channel>::Payload = JobRegisterWorkersResult {
+            response: JobRegisterWorkersResultResponse { held: Vec::new() },
+        };
+        (Registered::NAME, serde_json::to_value(held))
     } else {
         panic!("nothing here answers {}", emit.channel);
     };

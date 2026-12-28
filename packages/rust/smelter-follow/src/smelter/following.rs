@@ -119,9 +119,9 @@ impl<K: Kit> Inner<K> {
 
     /// Do what an event does (protocol/contract/SMELTER.md § What each event
     /// does). `turn` is one event, or the `mark:added` events that follow one
-    /// another. Which resource or annotation changed, and whether an added
-    /// representation is the display, is all that is taken from an event: what
-    /// a resource's points are made of is read afresh.
+    /// another. Which resource or annotation changed, and what an added
+    /// representation is to its resource, is all that is taken from an event:
+    /// what a resource's points are made of is read afresh.
     async fn apply(
         &self,
         resource: &ResourceId,
@@ -140,10 +140,12 @@ impl<K: Kit> Inner<K> {
                 self.index_resource(resource).await?;
             }
             Applied::RepresentationAdded => match own::<RepresentationAddedPayload>(event) {
-                // A file beside the display is no text of the resource's.
                 Ok(payload) => {
-                    if payload.representation.rel == Some(RepresentationRel::Display) {
-                        self.index_resource(resource).await?;
+                    // Any other file beside the display is no text of the resource's.
+                    if let Some(RepresentationRel::Display | RepresentationRel::AnchoredText) =
+                        payload.representation.rel
+                    {
+                        self.index_added(resource).await?;
                     }
                 }
                 Err(unread) => {

@@ -340,6 +340,16 @@ fn each_line_a_row_states_is_said_as_the_row_states_it_and_every_row_is_someone_
         ],
         json!({ "reason": "not-yet-derived" }),
     );
+    held(
+        "reader-ended",
+        reader_ended(&job, &made, "a-reader", "signal 9"),
+        &[
+            ("program", "a-reader"),
+            ("jobId", "job-1"),
+            ("resourceId", "made-1"),
+        ],
+        json!({ "error": "signal 9" }),
+    );
     let unfound = PdfCitation {
         resource_id: id("cited-1"),
         annotation_id: None,

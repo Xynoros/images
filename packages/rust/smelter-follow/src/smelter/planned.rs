@@ -22,7 +22,6 @@ use crate::said;
 pub(super) enum Piece {
     Index(ResourceId),
     Restamp(ResourceId),
-    Reanchor(ResourceId),
     Purge(ResourceId),
     IndexAnnotations(ResourceId, Vec<Annotation>),
     RestampAnnotations(ResourceId, Vec<AnnotationId>),
@@ -36,7 +35,6 @@ impl Piece {
         match self {
             Piece::Index(_) => "embed",
             Piece::Restamp(_) => "restamp",
-            Piece::Reanchor(_) => "reanchor",
             Piece::Purge(_) => "purge",
             Piece::IndexAnnotations(..) => "embed-annotation",
             Piece::RestampAnnotations(..) => "restamp-annotation",
@@ -50,7 +48,6 @@ impl Piece {
         match self {
             Piece::Index(resource)
             | Piece::Restamp(resource)
-            | Piece::Reanchor(resource)
             | Piece::Purge(resource)
             | Piece::IndexAnnotations(resource, _)
             | Piece::RestampAnnotations(resource, _)
@@ -104,11 +101,12 @@ impl<K: Kit> Inner<K> {
             Piece::Index(resource) => Ok(match self.index_resource(&resource).await? {
                 Indexing::Done => Came::Done,
                 Indexing::Concluded(concluded) => Came::Concluded(concluded),
-                // Since it was planned.
-                Indexing::Archived => Inner::<K>::unwanted(kind, resource.as_str()),
+                // Since it was planned: it was archived, or given bytes that have no text yet.
+                Indexing::Archived | Indexing::NoText => {
+                    Inner::<K>::unwanted(kind, resource.as_str())
+                }
             }),
             Piece::Restamp(resource) => self.restamp(&resource).await.map(|()| Came::Done),
-            Piece::Reanchor(resource) => self.reanchor(&resource).await.map(|()| Came::Done),
             Piece::Purge(resource) => {
                 // Unless it has become one of the catalog's resources with text since.
                 if self.moved_since_planned(&resource) {
@@ -186,11 +184,8 @@ impl<K: Kit> Inner<K> {
     }
 
     /// Do planned work, at most `WAVE` pieces at a time, each in its turn,
-    /// and answer what each came to, in their order. One plan's work is done
-    /// at a time: a rebuild that is commanded while a reconcile's work is
-    /// being done waits for it, and the other way about.
+    /// and answer what each came to, in their order.
     pub(super) async fn drain(self: &Arc<Self>, pieces: Vec<Piece>) -> Vec<Came> {
-        let _alone = self.draining.lock().await;
         let mut came = Vec::with_capacity(pieces.len());
         let mut pieces = pieces.into_iter().peekable();
         while pieces.peek().is_some() {
@@ -254,7 +249,6 @@ pub(super) fn pieces_of(
         match item {
             Work::Embed(resource) => pieces.push(Piece::Index(resource.clone())),
             Work::Restamp(resource) => pieces.push(Piece::Restamp(resource.clone())),
-            Work::Reanchor(resource) => pieces.push(Piece::Reanchor(resource.clone())),
             Work::Purge(resource) => pieces.push(Piece::Purge(resource.clone())),
             Work::EmbedAnnotation {
                 resource,

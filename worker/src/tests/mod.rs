@@ -10,24 +10,29 @@ mod knowledge_base;
 mod life;
 mod telemetry;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
+use std::future::ready;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::{Arc, Once};
+use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use tokio::sync::{Semaphore, watch};
 use xynolog::service_tables::worker_messages;
-use xynolog::types::{InferenceProvider, WorkerEngineConfig};
+use xynolog::types::{Engine, InferenceProvider, WorkerEngineConfig};
 use xynolog_inference::client::{InferenceClient, InferenceResponse, Limits, StructuredResponse};
 use xynolog_inference::error::InferenceError;
+use xynolog_inference::once;
 use xynolog_logging::testing::logged_by;
+use xynolog_pdf_text::extraction::ReadsPdfs;
+use xynolog_pdf_text::scripted::{ENGINE, READER, ScriptedTexts, installed};
 use xynolog_typst::TypstCompiler;
+use xynolog_worker_jobs::instrument::of_programs;
 use xynolog_worker_jobs::testing::{Rig, SOURCE, job, window};
 
 use crate::agent::channels;
-use crate::engine::{EngineAtWork, There};
+use crate::engine::{DoesWith, EngineAtWork, ListedEngine, There};
 
 /// How long what must happen is waited for, where the clock is the test's.
 pub(super) const BEFORE_LONG: Duration = Duration::from_secs(5);
@@ -45,6 +50,11 @@ pub(super) struct Model {
     found: Vec<Vec<Value>>,
     asked: watch::Sender<usize>,
     answering: watch::Sender<bool>,
+    limits: once::Once<Limits>,
+    /// How the asking for its limits ends the first times, in turn. After them
+    /// it is told.
+    untold: Mutex<VecDeque<InferenceError>>,
+    limits_asked: watch::Sender<usize>,
 }
 
 impl Model {
@@ -66,6 +76,9 @@ impl Model {
             found: passages.iter().map(each).collect(),
             asked: watch::Sender::new(0),
             answering: watch::Sender::new(true),
+            limits: once::Once::default(),
+            untold: Mutex::default(),
+            limits_asked: watch::Sender::new(0),
         })
     }
 
@@ -82,6 +95,19 @@ impl Model {
         let model = Model::finding(&[]);
         model.answering.send_replace(false);
         model
+    }
+
+    /// One that finds nothing, and does not tell its limits the first time it
+    /// is asked for them, for the reason `why`.
+    pub(super) fn telling_later(why: InferenceError) -> Arc<Model> {
+        let model = Model::finding(&[]);
+        model.untold.lock().expect("the script").push_back(why);
+        model
+    }
+
+    /// How often it has been asked for its limits.
+    pub(super) fn limits_asked(&self) -> usize {
+        *self.limits_asked.borrow()
     }
 
     /// Return once it has been asked `times`.
@@ -134,7 +160,16 @@ impl InferenceClient for Model {
     }
 
     async fn limits(&self) -> Result<Limits, InferenceError> {
-        Ok(window(8192))
+        let learn = || {
+            self.limits_asked.send_modify(|asked| *asked += 1);
+            let untold = self.untold.lock().expect("the script").pop_front();
+            ready(untold.map_or_else(|| Ok(window(8192)), Err))
+        };
+        self.limits.get(learn).await
+    }
+
+    async fn known_limits(&self) -> Limits {
+        self.limits.known().await
     }
 
     async fn holds_to_a_schema(&self) -> Result<(), InferenceError> {
@@ -227,6 +262,7 @@ pub(super) fn generating(id: &str) -> Value {
         "representations": [],
     });
     let params = json!({
+        "yields": "resource",
         "title": "Generated",
         "storageUri": format!("file://generated/{id}.md"),
         "context": {
@@ -238,6 +274,12 @@ pub(super) fn generating(id: &str) -> Value {
     job(id, "yield", params, json!({}))
 }
 
+/// A job `id` to give the resource, a PDF, its text.
+pub(super) fn giving_text(id: &str) -> Value {
+    let params = json!({ "yields": "anchored-text", "mediaType": "application/pdf" });
+    job(id, "yield", params, json!({}))
+}
+
 /// The compiler of a job that makes no PDF.
 pub(super) fn no_compiler() -> TypstCompiler {
     TypstCompiler::running(
@@ -246,13 +288,21 @@ pub(super) fn no_compiler() -> TypstCompiler {
     )
 }
 
-/// Where the engines of the agent work, at the knowledge base of `rig`.
+/// Where the engines of the agent work, at the knowledge base of `rig`, which
+/// has no PDF.
 pub(super) fn at(rig: &Rig) -> Arc<There> {
+    with_readers(rig, Arc::new(ScriptedTexts::default()))
+}
+
+/// The same, where `readers` read a PDF.
+pub(super) fn with_readers(rig: &Rig, readers: Arc<dyn ReadsPdfs>) -> Arc<There> {
     Arc::new(There {
         client: rig.client.clone(),
         kb: rig.kb.clone(),
         domain: "test.local".to_owned(),
         compiler: Arc::new(no_compiler()),
+        readers,
+        trouble: watch::Sender::new(None),
     })
 }
 
@@ -262,15 +312,65 @@ pub(super) fn marks(motivation: &str) -> Value {
     json!({ "jobType": "mark", "params": { "motivation": motivation } })
 }
 
-/// The engine `model` is, offered `jobs` at `rig`'s knowledge base.
-pub(super) fn engine(rig: &Rig, model: &Arc<Model>, jobs: Value) -> Arc<EngineAtWork<Model>> {
+/// The jobs that write a resource, as such an entry offers them.
+pub(super) fn generations() -> Value {
+    json!({ "jobType": "yield", "params": { "yields": "resource" } })
+}
+
+/// The jobs that give a PDF its text, as an engine that reads PDFs claims them.
+pub(super) fn texts() -> Value {
+    json!({
+        "jobType": "yield",
+        "params": { "yields": "anchored-text", "mediaType": "application/pdf" },
+    })
+}
+
+/// What an engine does its jobs with whose model is `model`.
+pub(super) fn asking(model: &Arc<Model>) -> Arc<DoesWith<Model>> {
+    Arc::new(DoesWith::Model {
+        engine: Engine {
+            provider: model.provider(),
+            model: model.named.to_owned(),
+        },
+        model: model.clone(),
+    })
+}
+
+/// What an engine does its jobs with that reads files.
+pub(super) fn reading() -> Arc<DoesWith<Model>> {
+    let programs = vec![installed(READER), installed(ENGINE)];
+    Arc::new(DoesWith::Programs(of_programs(programs)))
+}
+
+/// What a job is said to be done with by an engine that reads files.
+pub(super) fn both_programs() -> Value {
+    json!([
+        { "name": READER, "version": "1.0" },
+        { "name": ENGINE, "version": "1.0" },
+    ])
+}
+
+/// The engine `model` is, offered `jobs`, for as long as the service runs.
+pub(super) fn listed(model: &Arc<Model>, jobs: Value) -> ListedEngine<Model> {
     let stated: WorkerEngineConfig = serde_json::from_value(json!({
         "engine": { "provider": model.provider(), "model": model.named },
         "jobs": [jobs],
         "baseUrl": "http://127.0.0.1:1",
     }))
     .expect("an engine's entry");
-    Arc::new(EngineAtWork::new(&stated, model.clone(), &rig.client))
+    ListedEngine::new(&stated, asking(model))
+}
+
+/// The engine `model` is, offered `jobs` at `rig`'s knowledge base.
+pub(super) fn engine(rig: &Rig, model: &Arc<Model>, jobs: Value) -> Arc<EngineAtWork<Model>> {
+    Arc::new(listed(model, jobs).at_work(&rig.client))
+}
+
+/// The engine that reads PDFs at `rig`'s knowledge base.
+pub(super) fn reader(rig: &Rig) -> Arc<EngineAtWork<Model>> {
+    let stated: WorkerEngineConfig =
+        serde_json::from_value(json!({ "reads": ["application/pdf"] })).expect("an engine's entry");
+    Arc::new(ListedEngine::new(&stated, reading()).at_work(&rig.client))
 }
 
 /// The ids of the jobs `channel` was sent of, in order.
@@ -278,6 +378,35 @@ pub(super) fn jobs_of(rig: &Rig, channel: &str) -> Vec<String> {
     rig.sent(channel)
         .iter()
         .map(|said| said["jobId"].as_str().expect("a job's id").to_owned())
+        .collect()
+}
+
+/// What was said of each attempt that `ended` so, in order.
+pub(super) fn ends(rig: &Rig, ended: &str) -> Vec<Value> {
+    let said = rig.sent("job:settle").into_iter();
+    said.filter(|said| said["outcome"] == ended).collect()
+}
+
+/// The ids of the jobs whose attempts `ended` so, in order.
+pub(super) fn ended(rig: &Rig, how: &str) -> Vec<String> {
+    ends(rig, how)
+        .iter()
+        .map(|said| said["jobId"].as_str().expect("a job's id").to_owned())
+        .collect()
+}
+
+/// What each list of workers says of the workers in it, in the order it was
+/// said, their ids aside.
+pub(super) fn lists(rig: &Rig) -> Vec<Value> {
+    rig.sent("job:register-workers")
+        .into_iter()
+        .map(|mut said| {
+            let mut workers = said["workers"].take();
+            for worker in workers.as_array_mut().expect("the workers") {
+                worker.as_object_mut().expect("a worker").remove("id");
+            }
+            workers
+        })
         .collect()
 }
 

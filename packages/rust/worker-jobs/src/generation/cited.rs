@@ -8,31 +8,35 @@
 //! dropped only where its claim cites that resource alone already.
 //!
 //! A text is anchored by offsets into it. A PDF is anchored by where its words
-//! are on a page, so each claim is found again in the PDF's own text, which is
-//! the Smelter's, at the place the compiler says it ended. A claim that is at
-//! no place there is dropped, and so is every claim of a PDF whose text is not
-//! to be had: a citation is never made in the wrong place.
+//! are on a page, so each claim is found again in the PDF's own text, which
+//! the job gives it, at the place the compiler says it ended. A claim that is
+//! at no place there is dropped, and so is every claim of a PDF whose text is
+//! not to be had: a citation is never made in the wrong place.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use bytes::Bytes;
 use futures::future::join_all;
 use xynolog::annotations::{Spanned, annotation_of_span, target_selector};
 use xynolog::channels::BrowseAnnotationRequested;
 use xynolog::prelude::BrowseNamespace;
+use xynolog::resources::primary_representation;
 use xynolog::text_offsets::Offsets;
-use xynolog::timing::GENERATED_TEXT_ASKS_COUNT;
 use xynolog::types::{
-    AnchoredText, AnchoredTextAbsentKind, AnchoredTextAnswer, Annotation, AnnotationId,
-    AnnotationSelector, BrowseAnnotationRequest, Motivation, ResourceId, TextSpan,
+    AnchoredText, AnchoredTextAnswer, Annotation, AnnotationId, AnnotationSelector,
+    BrowseAnnotationRequest, ExtractionOutcome, Motivation, ResourceId, TextSpan,
 };
 use xynolog_inference::client::InferenceClient;
 use xynolog_logging::chain;
+use xynolog_pdf_text::extraction::Awaiting;
 use xynolog_typst::Landed;
 
 use super::{Cites, Generating, linking_to};
 use crate::claim_search::find_landed_claim;
 use crate::failure::WorkError;
 use crate::said;
+use crate::source::described;
+use crate::text::{Content, Given, Giving, NotGiven};
 
 /// One claim of a generated PDF, and the source it cites.
 pub(crate) struct PdfCitation {
@@ -58,12 +62,14 @@ struct Placed<'c> {
 type Passage = Result<Option<AnnotationSelector>, String>;
 
 impl<Model: InferenceClient> Generating<'_, Model> {
-    /// The citations of the resource `new`, which this job has just made: an
-    /// annotation for each claim that is placed in it and each source of that
-    /// claim, in the document's order.
+    /// The citations of the resource `new`, which this job has just made of
+    /// `bytes`: an annotation for each claim that is placed in it and each
+    /// source of that claim, in the document's order. A PDF is given its text
+    /// first, whether or not it cites.
     pub(super) async fn cited(
         &self,
-        cites: &Cites,
+        cites: Cites,
+        bytes: Bytes,
         new: &ResourceId,
     ) -> Result<Vec<Annotation>, WorkError> {
         match cites {
@@ -76,20 +82,29 @@ impl<Model: InferenceClient> Generating<'_, Model> {
                         annotation_id: citation.annotation_id.as_ref(),
                     })
                     .collect();
-                self.linked(text.into(), placed, new).await
+                self.linked((&text).into(), placed, new).await
             }
-            Cites::InPdf(citations) if citations.is_empty() => Ok(Vec::new()),
-            Cites::InPdf(citations) => match self.text_of(new).await {
-                Ok(text) => {
-                    let placed = self.placed_in(&text, citations, new);
-                    self.linked((&text).into(), placed, new).await
+            Cites::InPdf(citations) => {
+                let given = self
+                    .reports
+                    .while_awaiting(self.given_text(new, bytes))
+                    .await;
+                match given {
+                    Ok(text) => {
+                        let placed = self.placed_in(&text, &citations, new);
+                        self.linked((&text).into(), placed, new).await
+                    }
+                    Err(reason) => {
+                        let job_id = &self.job.record().job_id;
+                        if citations.is_empty() {
+                            said::no_text(job_id, new, &reason);
+                        } else {
+                            said::no_text_to_cite_in(job_id, new, citations.len(), &reason).write();
+                        }
+                        Ok(Vec::new())
+                    }
                 }
-                Err(reason) => {
-                    let job_id = &self.job.record().job_id;
-                    said::no_text_to_cite_in(job_id, new, citations.len(), &reason).write();
-                    Ok(Vec::new())
-                }
-            },
+            }
         }
     }
 
@@ -196,43 +211,78 @@ impl<Model: InferenceClient> Generating<'_, Model> {
         named.into_iter().zip(read).collect()
     }
 
-    /// The text of `pdf`, which this job has just made, or why it is not to be
-    /// had.
+    /// Gives `pdf`, which this job has just made of `bytes`, its text, and
+    /// answers with the text it then has, or with why there is none.
     ///
-    /// It is not there the moment the resource is. An ask is answered at once
-    /// when the text is stored, and is otherwise held until the Smelter has
-    /// settled the resource, and then answered `not-yet`. So `not-yet` is
-    /// asked again, as many times as the timing table states, and what the
-    /// job last said is said again before each further ask: the wait is no
-    /// stage of its own, and a long silence reads as a stall.
-    ///
-    /// A failure to ask is a reason too, and fails nothing. The resource
-    /// exists by now, and is whole without its citations: failing the job
-    /// would tell whoever asked for it that there is none.
-    async fn text_of(&self, pdf: &ResourceId) -> Result<AnchoredText, String> {
-        for ask in 0..GENERATED_TEXT_ASKS_COUNT {
-            if ask > 0 {
-                self.reports.say_again();
+    /// Nothing that fails here fails the job. The resource exists by now, and
+    /// is whole without its text and its citations: failing the job would tell
+    /// whoever asked for it that there is none.
+    async fn given_text(&self, pdf: &ResourceId, bytes: Bytes) -> Result<AnchoredText, String> {
+        let giving = Giving {
+            client: self.at.client,
+            readers: self.readers,
+            record: self.job.record(),
+            stood: self.stood,
+            resource_id: pdf,
+        };
+        let content = Content::of(&bytes).await;
+        let content = content.map_err(|error| giving.unwritten(error).to_string())?;
+        // It is in its file from here on.
+        drop(bytes);
+        let made_of = content.checksum.clone();
+        match giving.text(content, None, &ToItsEnd(&giving)).await {
+            Ok(Given::Added(ExtractionOutcome::ExtractedText(extracted))) => Ok(AnchoredText {
+                text: extracted.text,
+                items: extracted.items,
+            }),
+            Ok(Given::Added(ExtractionOutcome::ExtractionDeclined(extraction))) => {
+                Err(extraction.declined.as_str().to_owned())
             }
-            let asked = self.at.client.browse.resource_anchored_text(pdf).await;
-            match asked.map_err(|failure| chain(&failure))? {
-                AnchoredTextAnswer::ExtractedText(extracted) => {
-                    return Ok(AnchoredText {
-                        text: extracted.text,
-                        items: extracted.items,
-                    });
-                }
-                AnchoredTextAnswer::ExtractionDeclined(extraction) => {
-                    return Err(extraction.declined.as_str().to_owned());
-                }
-                AnchoredTextAnswer::AnchoredTextAbsent(absent) => match absent.kind {
-                    AnchoredTextAbsentKind::NotYet => {}
-                    kind @ (AnchoredTextAbsentKind::NoMap | AnchoredTextAbsentKind::Unknown) => {
-                        return Err(kind.as_str().to_owned());
-                    }
-                },
-            }
+            Ok(Given::AlreadyThere) => self.text_there(pdf, &made_of).await,
+            Ok(Given::LeftOff) => unreachable!("the text of a made PDF is awaited to its end"),
+            Err(NotGiven::Unread(failed)) => Err(failed.to_string()),
+            Err(NotGiven::Unadded(refused)) => Err(chain(&refused)),
         }
-        Err(AnchoredTextAbsentKind::NotYet.as_str().to_owned())
+    }
+
+    /// The text somebody else gave `pdf`, where that still has the content
+    /// whose checksum is `made_of`; or why it is not to be had.
+    async fn text_there(&self, pdf: &ResourceId, made_of: &str) -> Result<AnchoredText, String> {
+        let client = &self.at.client;
+        let there = client.browse.resource_anchored_text(pdf).await;
+        let there = there.map_err(|failure| chain(&failure))?;
+        // A text is read as that of the content the resource has by then. Which that is, is asked once it is read.
+        let resource = described(client, pdf).await;
+        let resource = resource.map_err(|failure| chain(&failure))?;
+        let display = primary_representation(&resource);
+        if display.and_then(|display| display.checksum.as_deref()) != Some(made_of) {
+            return Err("other-content".to_owned());
+        }
+        match there {
+            AnchoredTextAnswer::ExtractedText(extracted) => Ok(AnchoredText {
+                text: extracted.text,
+                items: extracted.items,
+            }),
+            AnchoredTextAnswer::ExtractionDeclined(extraction) => {
+                Err(extraction.declined.as_str().to_owned())
+            }
+            AnchoredTextAnswer::AnchoredTextAbsent(absent) => Err(absent.kind.as_str().to_owned()),
+        }
+    }
+}
+
+/// The text of a made PDF is awaited to its end. How far it is read is no
+/// report of a generation's.
+struct ToItsEnd<'a>(&'a Giving<'a>);
+
+impl Awaiting for ToItsEnd<'_> {
+    fn still_waits(&self) -> bool {
+        true
+    }
+
+    fn page_read(&self, _: u64, _: u64) {}
+
+    fn ended_early(&self, program: &str, why: &str) {
+        self.0.say_ended_early(program, why);
     }
 }

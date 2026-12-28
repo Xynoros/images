@@ -2,16 +2,20 @@
 //! answers: each gives what it was made with, keeps what it was asked, and
 //! fails a read nothing was stated of.
 
-use std::collections::BTreeMap;
-use std::sync::{Mutex, MutexGuard};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
-use xynolog::errors::{TransportError, TransportErrorCode};
+use xynolog::bus::reply_channels_for;
+use xynolog::channels::{BrowseResourceRequested, Channel};
+use xynolog::client::{ClientOptions, ClientTiming, XynologClient};
+use xynolog::testing::{FaultyTransport, InMemoryContent};
+use xynolog::transport::Transport;
 use xynolog::types::{
-    AnchoredTextAnswer, Annotation, AnnotationId, ConversationId, InferenceLimits,
-    InferenceProvider, Motivation, Profile, ResourceDescriptor, ResourceId, SmeltSettledOutcome,
-    UserId,
+    Agent, AnchoredTextFieldsFormat, Annotation, AnnotationId, Binary, ConversationId,
+    InferenceLimits, InferenceProvider, Motivation, ResourceDescriptor, ResourceId,
+    ResourceRepresentation, SmeltSettledOutcome, UserId,
 };
 use xynolog_graph::store::{
     EntityTypeCount, GraphConnection, GraphError, GraphReader, Reference, ResourceListing,
@@ -21,7 +25,7 @@ use xynolog_inference::client::{InferenceClient, InferenceResponse, Limits, Stru
 use xynolog_inference::error::{InferenceError, StructuredReadError, StructuredUnsupportedError};
 use xynolog_librarian_answers::prompts::Prompt;
 use xynolog_librarian_answers::reads::{
-    AnchoredText, Degraded, Described, Profiles, ProfilesUnread, Projection, Record, SearchSource,
+    Degraded, Described, Profiles, ProfilesUnread, Projection, Record, SearchSource,
     SearchesDegraded, SmeltWaits, Unsignalled, WeaveWaits,
 };
 use xynolog_service::content::{Content, ContentReads, ContentUnread};
@@ -31,7 +35,7 @@ use xynolog_vectors::store::{
     Declined, ResourceStamp, SearchOptions, StoreError, VectorReader, VectorSearchResult,
 };
 
-use crate::table::read;
+use crate::table::{read, wire};
 
 /// What was asked of a double, in order.
 pub struct Asked<T>(Mutex<Vec<T>>);
@@ -313,7 +317,7 @@ pub const ADA: &str = "did:web:kb.example:users:ada";
 /// says why.
 #[derive(Default)]
 pub struct HeldProfiles {
-    pub held: BTreeMap<String, Profile>,
+    pub held: Vec<Agent>,
     pub unread: Option<&'static str>,
     pub asked: Asked<Vec<UserId>>,
 }
@@ -322,28 +326,28 @@ impl HeldProfiles {
     /// Ada has a profile, and nobody else has.
     pub fn of_ada() -> HeldProfiles {
         HeldProfiles {
-            held: BTreeMap::from([(ADA.to_owned(), called("Ada Lovelace"))]),
+            held: vec![called(ADA, "Ada Lovelace")],
             ..HeldProfiles::default()
         }
     }
 }
 
-/// The profile of a principal that gave this name.
-pub fn called(name: &str) -> Profile {
-    read(&json!({"name": name, "since": "2026-01-01T00:00:00.000Z"}))
+/// The person `did` is, by this name.
+pub fn called(did: &str, name: &str) -> Agent {
+    read(&json!({"@type": "Person", "@id": did, "name": name}))
 }
 
 impl Profiles for HeldProfiles {
-    async fn of(&self, dids: &[UserId]) -> Result<BTreeMap<String, Profile>, ProfilesUnread> {
+    async fn of(&self, dids: &[UserId]) -> Result<Vec<Agent>, ProfilesUnread> {
         self.asked.of(dids.to_vec()).await;
         if let Some(why) = self.unread {
             return Err(ProfilesUnread(why.to_owned()));
         }
-        let held = dids.iter().filter_map(|did| {
-            let profile = self.held.get(did.as_str())?;
-            Some((did.to_string(), profile.clone()))
-        });
-        Ok(held.collect())
+        let is_asked_after = |agent: &&Agent| {
+            let stated = wire(agent);
+            dids.iter().any(|did| stated["@id"] == did.as_str())
+        };
+        Ok(self.held.iter().filter(is_asked_after).cloned().collect())
     }
 }
 
@@ -513,6 +517,8 @@ pub struct Model {
     pub texts: Vec<Option<&'static str>>,
     pub stop_reason: &'static str,
     pub unsupported: bool,
+    /// How long it takes over a text.
+    pub takes: Duration,
     pub asked: Asked<Call>,
 }
 
@@ -525,6 +531,7 @@ impl Model {
             texts: Vec::new(),
             stop_reason: "end_turn",
             unsupported: false,
+            takes: Duration::ZERO,
             asked: Asked::default(),
         }
     }
@@ -561,6 +568,10 @@ impl InferenceClient for Model {
         }
     }
 
+    async fn known_limits(&self) -> Limits {
+        unreachable!("nobody waits to know its limits")
+    }
+
     async fn holds_to_a_schema(&self) -> Result<(), InferenceError> {
         Ok(())
     }
@@ -581,6 +592,7 @@ impl InferenceClient for Model {
                 element: None,
             })
             .await;
+        tokio::time::sleep(self.takes).await;
         match self.texts.get(turn) {
             Some(Some(text)) => Ok(InferenceResponse {
                 text: (*text).to_owned(),
@@ -623,8 +635,8 @@ impl InferenceClient for Model {
     }
 }
 
-/// What serves the bytes of the resources it was made with, and fails to
-/// read any other.
+/// What serves the bytes of the resources it was made with, each its
+/// display's, and fails to read any other.
 #[derive(Default)]
 pub struct Served {
     pub held: BTreeMap<ResourceId, Content>,
@@ -632,36 +644,157 @@ pub struct Served {
 }
 
 impl ContentReads for Served {
-    async fn read(&self, resource_id: &ResourceId) -> Result<Content, ContentUnread> {
+    async fn read(
+        &self,
+        resource_id: &ResourceId,
+        checksum: Option<&str>,
+    ) -> Result<Content, ContentUnread> {
+        assert_eq!(checksum, None, "the display is what is read here");
         self.asked.of(resource_id.clone()).await;
         self.held
             .get(resource_id)
             .cloned()
-            .ok_or_else(|| ContentUnread("the bytes could not be read".into()))
+            .ok_or_else(|| ContentUnread::Failed("the bytes could not be read".into()))
     }
 }
 
-/// A gateway that answers the anchored texts it was made with, and fails to
-/// read any other.
-#[derive(Default)]
-pub struct Anchored {
-    pub held: BTreeMap<ResourceId, AnchoredTextAnswer>,
-    pub asked: Asked<ResourceId>,
+/// What the knowledge base says of a resource's text when it is asked.
+#[derive(Clone)]
+pub enum Text {
+    /// It has none that was read from the bytes it has.
+    NotYet,
+    /// It is of a kind that can have none.
+    NoMap,
+    /// It has one, whose file holds this.
+    Held(Value),
 }
 
-impl AnchoredText for Anchored {
-    async fn ask(&self, resource_id: &ResourceId) -> Result<AnchoredTextAnswer, TransportError> {
-        self.asked.of(resource_id.clone()).await;
-        self.held.get(resource_id).cloned().ok_or_else(|| {
-            TransportError::without_response("the gateway is away", TransportErrorCode::Error)
-        })
+/// An anchored text of these words.
+pub fn extracted(words: &str) -> Text {
+    Text::Held(json!({"method": "pdf-text-layer", "text": words, "lines": []}))
+}
+
+/// One that says why there is no text.
+pub fn declined(reason: &str) -> Text {
+    Text::Held(json!({"declined": reason}))
+}
+
+/// Have `content` hold an anchored text as a file of a resource, and give
+/// what the resource, whose display has `checksum`, says of the file.
+pub fn hold_text(
+    content: &InMemoryContent,
+    of: &ResourceId,
+    checksum: &str,
+    text: &Value,
+) -> Value {
+    let bytes = serde_json::to_vec(text).expect("a text writes as JSON");
+    let media_type = AnchoredTextFieldsFormat::ApplicationVndXynologAnchoredTextPlusJson.as_str();
+    content.seed(
+        of,
+        ResourceRepresentation {
+            data: Binary(bytes.into()),
+            content_type: media_type.to_owned(),
+        },
+    );
+    let [file] = &content.representations(of)[..] else {
+        panic!("one file is held");
+    };
+    json!({
+        "rel": "anchored-text", "mediaType": media_type,
+        "checksum": file.checksum, "contentChecksum": checksum,
+    })
+}
+
+/// A client of a knowledge base that is asked only for anchored texts. It
+/// describes a resource with each text stated of it, in turn, and with the
+/// last of them from then on. One nothing was stated of is not there.
+pub struct Texts {
+    pub client: XynologClient,
+    described: Arc<Mutex<BTreeMap<String, VecDeque<Value>>>>,
+    content: InMemoryContent,
+    transport: FaultyTransport,
+}
+
+impl Texts {
+    pub fn none() -> Texts {
+        let described: Arc<Mutex<BTreeMap<String, VecDeque<Value>>>> = Arc::default();
+        let content = InMemoryContent::new();
+        let stated = described.clone();
+        let channels = reply_channels_for(&[BrowseResourceRequested::NAME]);
+        let transport = FaultyTransport::answering(&channels, Vec::new(), move |_, asked| {
+            let mut stated = stated.lock().expect("no holder of the lock panicked");
+            let resource = asked["resourceId"].as_str().unwrap_or_default();
+            let Some(turns) = stated.get_mut(resource) else {
+                return Err(format!("nothing is stated of the text of {resource}"));
+            };
+            let last = turns.len() == 1;
+            let turn = if last {
+                turns.front().cloned()
+            } else {
+                turns.pop_front()
+            };
+            Ok(Some(json!({"resource": turn, "lastSequence": 1})))
+        });
+        Texts {
+            client: client_over(Arc::new(transport.clone()), &content),
+            described,
+            content,
+            transport,
+        }
+    }
+
+    /// State what a resource, whose bytes have `checksum`, says of its text
+    /// at each time it is asked.
+    pub fn says(&mut self, resource: &str, checksum: &str, texts: &[Text]) {
+        let describing = |text: &Text| {
+            let media_type = match text {
+                Text::NoMap => "text/plain",
+                Text::NotYet | Text::Held(_) => "application/pdf",
+            };
+            let mut files =
+                vec![json!({"rel": "display", "mediaType": media_type, "checksum": checksum})];
+            if let Text::Held(text) = text {
+                files.push(hold_text(&self.content, &id(resource), checksum, text));
+            }
+            wire(&described(resource, json!({"representations": files})))
+        };
+        let turns = texts.iter().map(describing).collect();
+        let mut stated = self
+            .described
+            .lock()
+            .expect("no holder of the lock panicked");
+        stated.insert(resource.to_owned(), turns);
+    }
+
+    /// The resources whose text was asked for, in order.
+    pub fn asked(&self) -> Vec<ResourceId> {
+        let emitted = self.transport.emitted();
+        emitted
+            .iter()
+            .map(|frame| read(&frame.bus_frame.payload["resourceId"]))
+            .collect()
     }
 }
 
-/// What a wait for the index comes to, where a test states it.
+/// The SDK's client over a stream, reading the files `content` holds.
+pub fn client_over(transport: Arc<dyn Transport>, content: &InMemoryContent) -> XynologClient {
+    XynologClient::new(
+        transport,
+        Arc::new(content.clone()),
+        None,
+        ClientOptions {
+            timing: ClientTiming::default(),
+            cache_persistence: None,
+        },
+    )
+}
+
+/// What a wait for the Smelter comes to, where a test states it, and how
+/// long it takes. One that takes longer than it is given runs out.
 #[derive(Default)]
 pub struct Smelt {
     pub settled: Option<Result<Option<SmeltSettledOutcome>, Unsignalled>>,
+    pub takes: Duration,
     pub asked: Asked<(ResourceId, String, Duration)>,
 }
 
@@ -675,6 +808,10 @@ impl SmeltWaits for Smelt {
         self.asked
             .of((resource_id.clone(), checksum.to_owned(), within))
             .await;
+        tokio::time::sleep(self.takes.min(within)).await;
+        if self.takes > within {
+            return Err(Unsignalled::TimedOut);
+        }
         self.settled
             .clone()
             .unwrap_or_else(|| Err(Unsignalled::Failed("nothing states a decision".into())))

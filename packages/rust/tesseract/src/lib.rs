@@ -1,6 +1,6 @@
-//! The Smelter's OCR engine: an image read by the `tesseract` program, which
+//! The Worker's OCR engine: an image read by the `tesseract` program, which
 //! is run once for each image. Each run is held to a time, a memory and an
-//! output (`xynolog-bounded-program`). It is told nothing of the Smelter's
+//! output (`xynolog-bounded-program`). It is told nothing of the Worker's
 //! environment, but to work on one thread, and reads the language data
 //! installed with it.
 //!
@@ -29,20 +29,21 @@
 //! not the engine's to say. An image with nothing legible in it prints the
 //! page's row alone, and is read as nothing.
 //!
-//! **What fails.** A program that is not installed, that exits with a failure,
-//! that is not done in [`PAGE_READ_TIMEOUT`], or that prints anything other
-//! than that table is `OcrFailed`, which names the program and says what it
+//! **What fails.** A program that is not installed could not be started. One
+//! that exits with a failure, that is not done in [`READER_TIMEOUT`], or
+//! that prints anything other than that table ended before its answer was
+//! whole, and what is said of that names the program and says what it
 //! printed. One that asks for more than [`LARGEST_MEMORY`] exits with a
 //! failure. What the program says on its standard error is not a failure by
 //! itself: it warns there of an image that states no resolution, as these do
 //! not. A caller who stops waiting for an image ends the program reading it.
 //!
-//! **The stamp** is the program's version, which is the first line
+//! **Its version** is the program's, which is the first line
 //! `tesseract --version` prints, less the program's name, and the first eight
 //! characters of the SHA-256 of the English data it reads. The data is the
 //! file `eng.traineddata` in the directory `tesseract --list-langs` names in
 //! the first line it prints (`List of available languages in "..." (2):`). It
-//! is measured when an engine is made.
+//! is asked once.
 
 #![forbid(unsafe_code)]
 
@@ -50,14 +51,14 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::sync::Semaphore;
+use std::time::Duration;
+use tokio::sync::{OnceCell, Semaphore};
+use xynolog::timing::READER_TIMEOUT;
 use xynolog_bounded_program::{Asked, Input, Limits, Program};
-use xynolog_pdf_text::PAGE_READ_TIMEOUT;
-use xynolog_pdf_text::ocr_engine::{
-    OcrEngine, OcrFailed, OcrLine, OcrParagraph, OcrRead, OcrWord, Rect,
-};
+use xynolog_pdf_text::ocr_engine::{OcrEngine, OcrLine, OcrParagraph, OcrRead, OcrWord, Rect};
 use xynolog_pdf_text::pdf_reader::Pixels;
 use xynolog_pdf_text::png::png;
+use xynolog_pdf_text::program::{DocumentTime, Installed, ProgramFailed};
 
 /// The program, as it is named in what fails.
 const PROGRAM: &str = "tesseract";
@@ -113,19 +114,17 @@ type LineKey = (i64, i64, i64, i64);
 /// Reads images with the `tesseract` program. See the crate's documentation.
 pub struct TesseractEngine {
     program: Program,
-    stamp: String,
+    installed: OnceCell<Installed>,
 }
 
 impl TesseractEngine {
     /// An engine that runs the `tesseract` program at `path`, its whole path,
-    /// each time once it has one of `turns`, with its stamp measured from it.
-    pub async fn running(
-        path: PathBuf,
-        turns: Arc<Semaphore>,
-    ) -> Result<TesseractEngine, OcrFailed> {
-        let program = program(path, turns);
-        let stamp = measured(&program).await?;
-        Ok(TesseractEngine { program, stamp })
+    /// each time once it has one of `turns`.
+    pub fn running(path: PathBuf, turns: Arc<Semaphore>) -> TesseractEngine {
+        TesseractEngine {
+            program: program(path, turns),
+            installed: OnceCell::new(),
+        }
     }
 }
 
@@ -141,7 +140,7 @@ fn program(path: PathBuf, turns: Arc<Semaphore>) -> Program {
         path,
         variables: vec![ON_ONE_THREAD],
         limits: Limits {
-            time: PAGE_READ_TIMEOUT,
+            time: READER_TIMEOUT,
             memory: LARGEST_MEMORY,
             output: LARGEST_TABLE,
         },
@@ -151,37 +150,62 @@ fn program(path: PathBuf, turns: Arc<Semaphore>) -> Program {
 }
 
 impl OcrEngine for TesseractEngine {
-    fn stamp(&self) -> &str {
-        &self.stamp
+    fn name(&self) -> &'static str {
+        PROGRAM
     }
 
-    async fn read(&self, image: Pixels) -> Result<OcrRead, OcrFailed> {
+    async fn installed(&self) -> Result<Installed, ProgramFailed> {
+        let asked = self.installed.get_or_try_init(async || {
+            Ok(Installed {
+                name: PROGRAM,
+                version: version(&self.program).await?,
+            })
+        });
+        asked.await.cloned()
+    }
+
+    fn longest_run(&self) -> Duration {
+        READER_TIMEOUT
+    }
+
+    async fn read(&self, image: Pixels, time: &DocumentTime) -> Result<OcrRead, ProgramFailed> {
         // Deflating an image is work for a processor, and is done off the
         // task's thread.
         let encoded = tokio::task::spawn_blocking(move || png(&image))
             .await
             .expect("deflating an image does not panic");
-        read(&printed(&self.program, &READ, encoded).await?)
+        read(&printed(&self.program, &READ, encoded, time).await?)
     }
 }
 
 /// What the program prints on its standard output, run with `asked` and with
-/// `given` on its standard input.
+/// `given` on its standard input, in what is left of `time`.
 ///
 /// Fails where the program is not installed, where it exits with a failure,
 /// with what it said on its standard error, where it is ended for what it
 /// used, and where what it printed is no text.
-async fn printed(program: &Program, asked: &[&str], given: Vec<u8>) -> Result<String, OcrFailed> {
-    let answered = program
-        .answer(Asked {
-            arguments: asked,
-            input: Input::Bytes(given),
-            ..Asked::default()
-        })
-        .await;
-    let output = answered.map_err(|unanswered| OcrFailed(program.told(asked, &unanswered)))?;
+async fn printed(
+    program: &Program,
+    asked: &[&str],
+    given: Vec<u8>,
+    time: &DocumentTime,
+) -> Result<String, ProgramFailed> {
+    let turn = program.turn().await;
+    let run = turn.answer(Asked {
+        arguments: asked,
+        input: Input::Bytes(given),
+        ..Asked::default()
+    });
+    let output = time.spent_on(run).await?.map_err(|unanswered| {
+        let why = program.told(asked, &unanswered);
+        if unanswered.is_unstarted() {
+            ProgramFailed::Unstarted(why)
+        } else {
+            ProgramFailed::Ended(why)
+        }
+    })?;
     String::from_utf8(output).map_err(|undecoded| {
-        OcrFailed(format!(
+        ProgramFailed::Ended(format!(
             "{} printed what is no text: {}",
             program.named(asked),
             undecoded.utf8_error()
@@ -191,9 +215,9 @@ async fn printed(program: &Program, asked: &[&str], given: Vec<u8>) -> Result<St
 
 /// The failure of a program that printed something other than the table of
 /// what it read.
-fn no_table(why: &str, printed: &str) -> OcrFailed {
+fn no_table(why: &str, printed: &str) -> ProgramFailed {
     let quoted: String = printed.chars().take(QUOTED).collect();
-    OcrFailed(format!(
+    ProgramFailed::Ended(format!(
         "the `{PROGRAM}` program printed what is no TSV of what it read ({why}): {quoted:?}"
     ))
 }
@@ -210,7 +234,7 @@ fn rect(left: i64, top: i64, width: i64, height: i64) -> Rect {
 
 /// What the program read of one image, from the table it printed. Anything
 /// that is no such table fails.
-fn read(printed: &str) -> Result<OcrRead, OcrFailed> {
+fn read(printed: &str) -> Result<OcrRead, ProgramFailed> {
     let rows: Vec<&str> = printed.split('\n').collect();
     if rows[0] != COLUMNS.join("\t") {
         return Err(no_table("its first row does not name the columns", printed));
@@ -315,19 +339,21 @@ fn first_line(printed: &str) -> &str {
     printed.split_once('\n').map_or(printed, |(first, _)| first)
 }
 
-/// The stamp, from the program that is installed and the data it reads.
-async fn measured(program: &Program) -> Result<String, OcrFailed> {
-    let printed_version = printed(program, &["--version"], Vec::new()).await?;
-    let version = first_line(&printed_version);
-    let number = match version.split_once(' ') {
+/// The version of the program that is installed, and of the data it reads.
+async fn version(program: &Program) -> Result<String, ProgramFailed> {
+    // It is asked of no document, and has no document's time.
+    let time = DocumentTime::of(READER_TIMEOUT * 2);
+    let printed_version = printed(program, &["--version"], Vec::new(), &time).await?;
+    let named = first_line(&printed_version);
+    let number = match named.split_once(' ') {
         Some((PROGRAM, number)) if !number.is_empty() => number,
         _ => {
-            return Err(OcrFailed(format!(
-                "`{PROGRAM} --version` did not begin with the program's name and its version: {version:?}"
+            return Err(ProgramFailed::Ended(format!(
+                "`{PROGRAM} --version` did not begin with the program's name and its version: {named:?}"
             )));
         }
     };
-    let printed_languages = printed(program, &["--list-langs"], Vec::new()).await?;
+    let printed_languages = printed(program, &["--list-langs"], Vec::new(), &time).await?;
     let listed = first_line(&printed_languages);
     let data = listed
         .strip_prefix(LISTED.0)
@@ -340,7 +366,7 @@ async fn measured(program: &Program) -> Result<String, OcrFailed> {
         })
         .map(|(directory, _)| Path::new(directory).join(format!("{LANGUAGE}.traineddata")))
         .ok_or_else(|| {
-            OcrFailed(format!(
+            ProgramFailed::Ended(format!(
                 "`{PROGRAM} --list-langs` did not begin by naming the directory of its language data: {listed:?}"
             ))
         })?;
@@ -349,12 +375,12 @@ async fn measured(program: &Program) -> Result<String, OcrFailed> {
     let digest = tokio::task::spawn_blocking(move || sha256(&data))
         .await
         .expect("hashing the language data does not panic")?;
-    Ok(format!("{PROGRAM}-{number}+{LANGUAGE}-{}", &digest[..8]))
+    Ok(format!("{number}+{LANGUAGE}-{}", &digest[..8]))
 }
 
-fn sha256(data: &Path) -> Result<String, OcrFailed> {
+fn sha256(data: &Path) -> Result<String, ProgramFailed> {
     let content = std::fs::read(data).map_err(|error| {
-        OcrFailed(format!(
+        ProgramFailed::Ended(format!(
             "the `{PROGRAM}` program's language data {} does not read: {error}",
             data.display()
         ))

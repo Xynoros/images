@@ -12,14 +12,14 @@ import { test, expect } from '../fixtures/test';
  * keep pointing at the characters it pointed at before. Get the shift wrong and
  * every annotation on the typed page silently moves.
  *
- * **What is already pinned elsewhere.** The Smelter's own tests
+ * **What is already pinned elsewhere.** The reader's own tests
  * (`packages/rust/pdf-text/tests/extraction.rs`) cover the assembly thoroughly
  * against a *played* recognizer — native and
  * OCR'd items coexisting, each still selecting its own text, `unreadPages`
  * reported in both directions. Mocking the engine is what lets those tests
  * assert recovered text at all, and that is the right place for it. What no unit
- * test reaches is the same document travelling the real path: smelted at ingest,
- * served, annotated. Every other PDF of this suite is class A (typed) or a
+ * test reaches is the same document travelling the real path: read by a
+ * worker, added to its resource, annotated. Every other PDF of this suite is class A (typed) or a
  * class B scan; none carries a hybrid.
  *
  * **Why nothing here asserts recognized text.** The document's second page is a

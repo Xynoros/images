@@ -1,7 +1,7 @@
 import { folderOf, getStorageUri, proposeStoragePath } from '@xynolog/core';
 import { PHOTOSYNTHESIS, uploadCopy } from '../fixtures/documents';
 import { expectGeneratedAt } from '../fixtures/generated';
-import { doneBy } from '../fixtures/jobs';
+import { madeBy } from '../fixtures/jobs';
 import { test, expect } from '../fixtures/test';
 
 /**
@@ -33,8 +33,9 @@ test.describe('generate to the proposed save location', () => {
       const title = `Où va l'énergie ? Notes & Queries, no. 27 (${Date.now()})`;
       const proposed = proposeStoragePath(folder, title, 'text/plain');
 
-      const made = doneBy(
+      const made = madeBy(
         await client.yield.delegate({
+          yields: 'resource',
           context: await client.gather.resource(source),
           title,
           storageUri: `file://${proposed}`,

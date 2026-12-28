@@ -1,6 +1,6 @@
-//! The two things a gather waits on, each as a fold: what `weave:applied`
-//! and `smelt:settled` have signalled of each resource
-//! (protocol/contract/LIBRARIAN.md § The two waits).
+//! What a request waits on, each as a fold: what `weave:applied` and
+//! `smelt:settled` have signalled of each resource
+//! (protocol/contract/LIBRARIAN.md § The waits).
 //!
 //! A fold is told of each signal (`noted`) and knows no bus. It keeps the
 //! last of each resource in the process's memory, and nothing is lost when

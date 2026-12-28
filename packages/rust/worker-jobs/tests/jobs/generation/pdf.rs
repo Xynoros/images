@@ -9,18 +9,21 @@ use tokio::sync::Semaphore;
 
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
-use xynolog::types::{AnchoredTextAnswer, SupportedMediaType};
+use xynolog::testing::ContentCall;
+use xynolog::timing::MAX_GENERATED_BYTES_COUNT;
+use xynolog::types::{JobId, SupportedMediaType};
 use xynolog_logging::testing::{logged_by, logging};
+use xynolog_pdf_text::scripted::{READER, ScriptedTexts};
 use xynolog_typst::TypstCompiler;
 use xynolog_worker_jobs::failure::WorkError;
 use xynolog_worker_jobs::generation::prompt::{Repair, generation_prompt};
 
 use super::compiler::{Compiler, landing_of, pdf_of, refusal_of};
 use super::made::{
-    DoesYieldJobs, budget, complete, counted, creating, generating, over_budget, params_of, pdf_job,
+    DoesYieldJobs, NEW, complete, counted, creating, generating, over_budget, params_of, pdf_job,
 };
 use super::writer::Writer;
-use xynolog_worker_jobs::testing::{Rig, SOURCE};
+use xynolog_worker_jobs::testing::{JOB, Rig, SOURCE};
 
 /// A source that cites once, by a bare mark.
 const CITING: &str = "= Answer\nParis is the capital of France, says [[ctx-9]].";
@@ -40,14 +43,6 @@ fn repairing(job: &Value, source: &str, error: &str) -> String {
         Some(&repair),
     )
     .expect("the context names resources")
-}
-
-/// The gateway has the PDF's text nowhere: what is cited is dropped, and
-/// nothing here is about it.
-fn with_no_text(rig: &Rig) {
-    let unknown: AnchoredTextAnswer =
-        serde_json::from_value(json!({ "kind": "unknown" })).expect("an answer");
-    rig.answer_texts(vec![Ok(unknown)]);
 }
 
 #[tokio::test]
@@ -70,7 +65,64 @@ async fn a_pdf_is_what_the_compiler_makes_of_the_typst_the_model_wrote() {
     assert!(bytes == pdf_of("= Title\nBody.").await);
     assert_eq!(made.result()["truncated"], false);
     assert_eq!(rig.reports(), [generating(), creating(), complete(false)]);
-    assert_eq!(rig.text_asks(), 0);
+}
+
+#[tokio::test]
+async fn a_pdf_is_given_the_text_read_of_its_own_bytes_whether_or_not_it_cites() {
+    // Y15 and W8.
+    for cite in [false, true] {
+        let rig = Rig::for_a_job();
+        let outcome = json!({
+            "kind": "extracted", "method": "pdf-text-layer", "text": "Title",
+            "items": [{
+                "start": 0, "end": 5, "page": 1, "x": 72, "y": 720, "width": 40, "height": 12,
+            }],
+        });
+        let readers = ScriptedTexts::of([serde_json::from_value(outcome).expect("an outcome")]);
+
+        rig.read_back(
+            pdf_job(json!({ "cite": cite })),
+            &Writer::writing(&["= Title"]),
+            &Compiler::recording(),
+            &readers,
+        )
+        .await
+        .result();
+
+        let (_, bytes) = rig.uploaded();
+        assert!(readers.handed() == [bytes]);
+        let [text] = &rig.texts()[..] else {
+            panic!("one text")
+        };
+        assert_eq!(text.resource_id.as_str(), NEW);
+        assert_eq!(
+            text.file,
+            json!({
+                "text": "Title", "method": "pdf-text-layer",
+                "lines": [{ "p": 1, "y": 720, "h": 12, "words": [[72, 40, 0, 5]] }],
+            })
+        );
+        // It is the PDF's, by the PDF's checksum, and in place of none.
+        let [pdf, _] = &rig.content.representations(&text.resource_id)[..] else {
+            panic!("a PDF and its text")
+        };
+        assert_eq!(Some(&text.request.content_checksum), pdf.checksum.as_ref());
+        assert_eq!(text.request.replaces, None);
+        assert_eq!(
+            json!(text.request.instrument),
+            json!([{ "name": READER, "version": "1.0" }])
+        );
+        assert_eq!(text.request.job_id.as_ref().map(JobId::as_str), Some(JOB));
+        // No byte of it is read of the gateway.
+        let reads = rig.content.calls();
+        let reads = reads.iter().filter(|call| {
+            matches!(
+                call,
+                ContentCall::GetBinary { .. } | ContentCall::GetBinaryStream { .. }
+            )
+        });
+        assert_eq!(reads.count(), 0);
+    }
 }
 
 #[tokio::test]
@@ -215,7 +267,6 @@ async fn a_pdf_that_cites_is_compiled_again_with_the_end_of_each_claim_marked_an
  {
     // Where each claim is in the PDF is the compiler's to say, and what it says of its pages is that compile's own.
     let rig = Rig::for_a_job();
-    with_no_text(&rig);
     let compiler = Compiler::recording();
 
     rig.compiled(
@@ -239,7 +290,6 @@ async fn a_pdf_that_cites_is_compiled_again_with_the_end_of_each_claim_marked_an
 #[tokio::test]
 async fn a_claim_the_model_wrapped_has_its_own_end_marked() {
     let rig = Rig::for_a_job();
-    with_no_text(&rig);
     let written = "= Answer\nThe theory was [[ctx-9: proposed by Smith]].";
     rig.compiled(
         pdf_job(json!({ "cite": true })),
@@ -261,7 +311,6 @@ async fn the_marks_are_taken_out_of_a_source_before_every_compile_and_a_repair_i
  {
     // Y4: a mark never reaches what is rendered.
     let rig = Rig::for_a_job();
-    with_no_text(&rig);
     let writer = Writer::writing(&[
         "= Answer\n#let x = [ As [[ctx-9]] says, Paris is the capital.",
         "= Answer\nAs [[ctx-9]] says, [[ctx-9: Paris is the capital of France]].",
@@ -309,7 +358,6 @@ async fn a_name_is_written_as_the_job_s_format_writes_it() {
         ("application/pdf", "See Notes \\(1879\\)."),
     ] {
         let rig = Rig::for_a_job();
-        with_no_text(&rig);
         let compiler = Compiler::recording();
         let job =
             pdf_job(json!({ "cite": true, "context": context, "outputMediaType": media_type }));
@@ -344,7 +392,6 @@ async fn logging_a_marked_source_the_compiler_refuses() {
     assert_eq!(counted(&made.result()), (0, 1));
     // The PDF is the one that compiled without the marks, and cites nothing.
     assert!(rig.uploaded().1 == pdf_of("#let n = 1 + 1\nThere are #n.").await);
-    assert_eq!(rig.text_asks(), 0);
     assert!(rig.citations().is_empty());
 }
 
@@ -384,21 +431,21 @@ async fn logging_a_claim_with_no_landing() {
         .expect("it compiles");
     assert!(landing.landed[0].is_none());
     let landed = landing.landed[1].expect("the second claim lands");
-    let text: AnchoredTextAnswer = serde_json::from_value(json!({
+    let text = serde_json::from_value(json!({
         "kind": "extracted", "method": "pdf-text-layer", "text": "Then Ice is cold.",
         "items": [{
             "start": 0, "end": 16, "page": landed.page, "x": landed.x - 80.0, "y": landed.y,
             "width": 80, "height": 12,
         }],
     }))
-    .expect("an answer");
-    rig.answer_texts(vec![Ok(text)]);
+    .expect("an outcome");
 
     let made = rig
-        .compiled(
+        .read_back(
             pdf_job(json!({ "cite": true })),
             &Writer::writing(&[&written]),
             &Compiler::recording(),
+            &ScriptedTexts::of([text]),
         )
         .await;
 
@@ -433,7 +480,7 @@ fn a_claim_the_compiler_gives_no_point_for_is_dropped_saying_so_and_the_others_a
 async fn a_pdf_over_the_budget_is_refused_before_anything_says_it_is_being_created() {
     let rig = Rig::for_a_job();
     let compiler = Compiler::recording();
-    compiler.weighs(0, budget() + 1);
+    compiler.weighs(0, MAX_GENERATED_BYTES_COUNT + 1);
     let made = rig
         .compiled(
             pdf_job(json!({})),
@@ -451,7 +498,7 @@ async fn a_pdf_over_the_budget_is_refused_before_anything_says_it_is_being_creat
 async fn a_pdf_that_weighs_the_whole_budget_is_uploaded() {
     let rig = Rig::for_a_job();
     let compiler = Compiler::recording();
-    compiler.weighs(0, budget());
+    compiler.weighs(0, MAX_GENERATED_BYTES_COUNT);
     rig.compiled(
         pdf_job(json!({})),
         &Writer::writing(&["= Title"]),
@@ -459,16 +506,15 @@ async fn a_pdf_that_weighs_the_whole_budget_is_uploaded() {
     )
     .await
     .result();
-    assert_eq!(rig.uploaded().1.len(), budget());
+    assert_eq!(rig.uploaded().1.len(), MAX_GENERATED_BYTES_COUNT);
 }
 
 #[tokio::test]
 async fn the_budget_is_held_to_the_pdf_that_is_made_which_is_the_marked_one() {
     for (heavy, refused) in [(0, false), (1, true)] {
         let rig = Rig::for_a_job();
-        with_no_text(&rig);
         let compiler = Compiler::recording();
-        compiler.weighs(heavy, budget() + 1);
+        compiler.weighs(heavy, MAX_GENERATED_BYTES_COUNT + 1);
         let made = rig
             .compiled(
                 pdf_job(json!({ "cite": true })),

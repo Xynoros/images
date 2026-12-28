@@ -27,9 +27,10 @@ use xynolog::service_texts::{
     worker_messages_boot_cannot_listen, worker_messages_boot_catalogue_refused,
     worker_messages_boot_domain_twice, worker_messages_boot_key_not_rsa,
     worker_messages_boot_key_unreadable, worker_messages_boot_key_unset,
-    worker_messages_boot_none_admits, worker_messages_factory_catalogue_lacks_model,
+    worker_messages_boot_none_admits, worker_messages_boot_reader_unready,
+    worker_messages_boot_text_by_a_model, worker_messages_factory_catalogue_lacks_model,
 };
-use xynolog::types::{CommandErrorCode, Fault, FrameRefusalReason};
+use xynolog::types::{Fault, FrameRefusalReason};
 use xynolog_service::knowledge_base::confirming_channels;
 use xynolog_service::testing::process::{
     self, NO_THREADS, exited, healthy, held_port, said, service, tell_to_stop, while_it_runs,
@@ -69,7 +70,7 @@ fn gemma() -> Value {
 fn claude(variable: &str) -> Value {
     json!({
         "engine": { "provider": "anthropic", "model": "claude-test" },
-        "jobs": [{ "jobType": "yield" }],
+        "jobs": [{ "jobType": "yield", "params": { "yields": "resource" } }],
         "baseUrl": "http://127.0.0.1:1",
         "apiKeyEnv": variable,
     })
@@ -270,6 +271,13 @@ async fn the_document_is_settled_before_the_key_and_the_key_before_each_engine_s
         said(&worker_messages_boot_domain_twice("2", "0"))
     );
 
+    let mut a_text = document.clone();
+    a_text["knowledgeBases"][0]["engines"][1]["jobs"] = json!([{ "jobType": "yield", "params": { "yields": "anchored-text", "mediaType": "application/pdf" } }]);
+    assert_eq!(
+        refusing.refused(&a_text, &[]).await,
+        said(&worker_messages_boot_text_by_a_model("0", "1", "0"))
+    );
+
     // A secret, or a client id, is no key, and neither is a variable that holds nothing.
     let unset = said(&worker_messages_boot_key_unset());
     for environment in [
@@ -339,6 +347,19 @@ async fn an_engine_whose_model_the_catalogue_does_not_list_is_refused_by_the_cat
             &worker_messages_factory_catalogue_lacks_model(generated_at, "a-model", "google")
         ))
     );
+}
+
+/// The program that opens a PDF is at its place in the image alone, so it is
+/// not there where these tests are run.
+#[tokio::test]
+async fn an_engine_that_reads_files_is_refused_where_a_program_it_reads_with_is_not_there() {
+    let refusing = Refusing::new("no-reader");
+    let mut document = refusing.document();
+    document["knowledgeBases"][0]["engines"] = json!([gemma(), { "reads": ["application/pdf"] }]);
+    let refusal = refusing.refused(&document, &[(KEY, &PEM)]).await;
+    let names = said(&worker_messages_boot_reader_unready("0", "1", "pdfium", ""));
+    let (before, _) = names.split_once("pdfium").expect("its name is said");
+    assert!(refusal.starts_with(&format!("{before}pdfium")), "{refusal}");
 }
 
 #[tokio::test]
@@ -488,15 +509,22 @@ fn done_at(done: Vec<String>) -> Vec<String> {
 }
 
 /// Hold a Worker to what it does at a knowledge base it works at: it asks
-/// which that is on a stream it closes, and only then opens the agent's and
-/// claims.
+/// which that is on a stream it closes, and only then opens the agent's, says
+/// which workers it has there, and claims. Told to stop, it says that they
+/// take no more, and closes the stream.
 fn assert_worked(done: Vec<String>) {
     let done = done_at(done);
     let (asking, working) = done.split_at(having_asked().len().min(done.len()));
     assert_eq!(asking, having_asked());
     assert_eq!(
         working,
-        ["opened the agent's stream", "asked job:claim", "closed"]
+        [
+            "opened the agent's stream",
+            "asked job:register-workers",
+            "asked job:claim",
+            "asked job:register-workers",
+            "closed"
+        ]
     );
 }
 
@@ -733,39 +761,5 @@ async fn its_log_is_written_from_the_level_and_in_the_format_its_document_names(
                 "Knowledge base refused the worker"
             )
         )
-    );
-}
-
-/// Its grant is gone where it was confirmed: it has started, so what it says
-/// is in its log.
-#[tokio::test]
-async fn refused_everywhere_with_one_confirmed_it_exits_1_and_says_nothing_on_stderr() {
-    let confirmed = stood_in(KnowledgeBase::as_domain("a.example")).await;
-    confirmed.refuse_claims_with(CommandErrorCode::Unauthorized);
-    let other = stood_in(KnowledgeBase::as_domain("elsewhere.example")).await;
-    let entries = [
-        served_at("a.example", &confirmed),
-        served_at("b.example", &other),
-    ];
-    let document = document(&entries, held_port());
-
-    let ended = confirmed.ended(started_on("grant-gone", &document)).await;
-
-    assert_eq!(ended.status.code(), Some(1));
-    let (log, stderr) = wrote(ended);
-    assert_eq!(stderr, "");
-    assert_worked(confirmed.done().await);
-    assert_eq!(other.done().await, having_asked());
-    let of_the_confirmed: Vec<Value> = of(&log, "Knowledge base refused the worker")
-        .into_iter()
-        .filter(|line| line["domain"] == "a.example")
-        .collect();
-    assert_eq!(
-        of_the_confirmed,
-        [json!({
-            "level": "error",
-            "domain": "a.example",
-            "reason": "a claim there was refused as unauthorized: this worker's grant there is gone",
-        })]
     );
 }

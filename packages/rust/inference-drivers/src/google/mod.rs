@@ -147,6 +147,10 @@ impl InferenceClient for GoogleInferenceClient {
             .await
     }
 
+    async fn known_limits(&self) -> Limits {
+        self.limits.known().await
+    }
+
     async fn holds_to_a_schema(&self) -> Result<(), InferenceError> {
         self.api.hosted.catalogued_to_hold(self.structured_output)
     }

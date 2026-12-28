@@ -1,11 +1,10 @@
 import { test, expect } from '@playwright/test';
 import {
-  MARK_MOTIVATIONS,
   type Annotation,
   type EngineWithLimits,
-  type JobFilter,
   byteSourceOf,
 } from '@xynolog/core';
+import { MODEL_JOBS, named } from '../fixtures/jobs';
 import { signInSession } from '../fixtures/sdk-session';
 
 const STAMP = `${Date.now().toString(36)}`;
@@ -27,11 +26,12 @@ const STAMP = `${Date.now().toString(36)}`;
  * 2. **Shape.** Every entry's engine is a `provider` and a `model`, and nothing
  *    more: an engine is not a principal, and carries no identity. Each engine is
  *    listed once.
- * 3. **Each job has one engine.** Each job a claim can name (a `mark` job of
- *    each motivation, and a `yield` job) appears in EXACTLY one entry's `jobs`
- *    (the Inference document gives each job one engine, and the list holds each
- *    engine once), each named as a claim names it. Entries without `jobs`
- *    (engines only the librarian's actors ask) are legal.
+ * 3. **Each job has one engine at work.** Each job that is done with a model (a
+ *    `mark` job of each motivation, and the making of a resource) is taken by
+ *    EXACTLY one of the workers `job.workers()` lists as at work with an
+ *    engine: the Inference document gives each job one engine, and this stack's
+ *    Worker service is the only account there with any. That engine is one of
+ *    the KB's.
  * 4. **No secret material.** The reply carries no `apiKey`/endpoint config.
  * 5. **The attribution loop.** After a real delegated job, the `generator` of
  *    each annotation it made names an agent's DID, the worker that did the
@@ -50,18 +50,6 @@ const STAMP = `${Date.now().toString(36)}`;
  * Self-seeding: creates its own resource for the delegated job. Slow: the
  * attribution leg waits on a real LLM highlight pass (spec-06/11 class).
  */
-
-/** A job as a claim names it, in words: `mark.<motivation>`, or `yield`. */
-const named = (filter: JobFilter): string =>
-  filter.jobType === 'mark'
-    ? `mark.${filter.params.motivation}`
-    : filter.jobType;
-
-/** Every job a claim can name: a `mark` job of each motivation, and a `yield` job. */
-const JOBS = [
-  ...MARK_MOTIVATIONS.map((motivation) => `mark.${motivation}`),
-  'yield',
-];
 
 /** Made by a software agent, as a job's work is; a person's names a Person. */
 const byAgent = (annotation: Annotation): boolean =>
@@ -120,20 +108,21 @@ test.describe('the engines (browse.engines)', () => {
         }
         expect(engines.size, 'each engine is listed once').toBe(entries.length);
 
-        // ── 3. Each job has one engine ──
-        const jobEngines = new Map<string, number>();
-        for (const entry of entries) {
-          for (const filter of entry.jobs ?? []) {
-            const job = named(filter);
-            expect(JOBS, `"${job}" is a job a claim can name`).toContain(job);
-            jobEngines.set(job, (jobEngines.get(job) ?? 0) + 1);
-          }
-        }
-        for (const job of JOBS) {
-          expect(
-            jobEngines.get(job) ?? 0,
-            `"${job}" has exactly one engine (the Inference document gives each job one; the list holds each engine once)`,
-          ).toBe(1);
+        // ── 3. Each job has one engine at work ──
+        const atWork = (await client.job.workers())
+          .flatMap(({ workers }) => workers)
+          .filter(({ id }) => id !== undefined);
+        for (const job of MODEL_JOBS) {
+          const taking = atWork.flatMap(({ accepts, engine }) =>
+            engine !== undefined &&
+            accepts.some((filter) => named(filter) === job)
+              ? [engineKey(engine.provider, engine.model)]
+              : [],
+          );
+          expect(taking, `"${job}" has exactly one engine`).toHaveLength(1);
+          expect(engines, `"${job}" is done with one of the KB's`).toContain(
+            taking[0],
+          );
         }
 
         // ── 4. No secret material on the wire ──

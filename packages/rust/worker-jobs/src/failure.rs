@@ -2,7 +2,7 @@
 //! of a text fails with a [`CallError`], which says what failed and nothing
 //! of how a job that ends of it is reported: the descent into a piece
 //! (`chunk_plan`) decides by what failed alone. What ends the job is a
-//! [`WorkError`], which says the class and the words `job:fail` carries.
+//! [`WorkError`], which says the class and the words its end carries.
 //!
 //! A failure is classed here, where it is still typed. By the time the
 //! gateway has it, it is text.
@@ -14,10 +14,10 @@ use tokio::task::JoinError;
 use xynolog::errors::{SpanRefusal, XynologError};
 use xynolog::retry::{JOB, RetryFacts};
 use xynolog::service_texts::{
-    worker_messages_errors_not_settled, worker_messages_errors_output_too_large,
-    worker_messages_errors_pdf_cut_off, worker_messages_errors_pdf_uncompiled,
+    worker_messages_errors_output_too_large, worker_messages_errors_pdf_cut_off,
+    worker_messages_errors_pdf_uncompiled,
 };
-use xynolog::types::{FailureClass, InvalidIdentifier, ResourceId};
+use xynolog::types::{FailureClass, InvalidIdentifier};
 use xynolog_inference::error::InferenceError;
 use xynolog_logging::chain;
 use xynolog_typst::CompilerFailed;
@@ -155,22 +155,49 @@ impl From<InferenceError> for CallError {
     }
 }
 
-/// The Smelter has not settled the resource's text: the work is not ready,
-/// and a later attempt may find it so.
+/// A failure that says nothing of what a later attempt meets: a text nobody
+/// has made yet, content that changed as it was read, a program that did not
+/// start. It is reported in no class, so the job is tried again.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TextNotSettled {
-    pub resource_id: ResourceId,
+pub struct PassingJobError {
+    message: String,
 }
 
-impl fmt::Display for TextNotSettled {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&worker_messages_errors_not_settled(
-            self.resource_id.as_str(),
-        ))
+impl PassingJobError {
+    pub fn new(message: String) -> PassingJobError {
+        PassingJobError { message }
     }
 }
 
-impl std::error::Error for TextNotSettled {}
+impl fmt::Display for PassingJobError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for PassingJobError {}
+
+/// The job's work was ended from outside it: nothing was heard of it for too
+/// long, or the worker has to start again at its knowledge base. Nothing of
+/// the job itself was judged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkEnded {
+    message: String,
+}
+
+impl WorkEnded {
+    pub fn new(message: String) -> WorkEnded {
+        WorkEnded { message }
+    }
+}
+
+impl fmt::Display for WorkEnded {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for WorkEnded {}
 
 /// A tagging job names a category its schema does not have.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,8 +253,8 @@ pub enum WorkError {
     /// The job is one no attempt could do: its resource has nothing to read
     /// it by, or it states something the worker does not do.
     Refused(DeterministicJobError),
-    /// There is no text yet to do the job over.
-    NotSettled(TextNotSettled),
+    /// The job could not be done as things stood.
+    Passing(PassingJobError),
     /// The job names a category that is none.
     UnknownCategory(UnknownCategory),
     /// The SDK builds no annotation of a span the job found.
@@ -237,6 +264,9 @@ pub enum WorkError {
     /// What the SDK says of the gateway: a request it refused, or one nothing
     /// answered.
     Gateway(XynologError),
+    /// What the SDK says of an upload that was refused for its place: another
+    /// file is there, and stays.
+    PlaceTaken(XynologError),
     /// The job's context has a graph that names, where a resource is to be,
     /// what is no resource's id.
     Graph(InvalidIdentifier),
@@ -248,6 +278,8 @@ pub enum WorkError {
     /// The job's own task ended before the work did: torn down by the worker
     /// that started it, or panicked.
     Task(JoinError),
+    /// The worker that holds the job ended its work.
+    Ended(WorkEnded),
 }
 
 impl WorkError {
@@ -256,19 +288,20 @@ impl WorkError {
     fn failure(&self) -> &(dyn std::error::Error + 'static) {
         match self {
             WorkError::Refused(failure) => failure,
-            WorkError::NotSettled(failure) => failure,
+            WorkError::Passing(failure) => failure,
             WorkError::UnknownCategory(failure) => failure,
             WorkError::Span(failure) => failure,
             WorkError::Call(failure) => failure,
-            WorkError::Gateway(failure) => failure,
+            WorkError::Gateway(failure) | WorkError::PlaceTaken(failure) => failure,
             WorkError::Graph(failure) => failure,
             WorkError::Generation(failure) => failure,
             WorkError::Compiler(failure) => failure,
             WorkError::Task(failure) => failure,
+            WorkError::Ended(failure) => failure,
         }
     }
 
-    /// The class the failure is reported in on `job:fail`, or `None` where it
+    /// The class the failure is reported in, or `None` where it
     /// is not classified. Protocol's `specs/src/worker/failure-class-cases.json`
     /// holds the rule.
     ///
@@ -283,15 +316,18 @@ impl WorkError {
             // The job's context is the same at each attempt, and so is its graph.
             WorkError::Refused(_)
             | WorkError::Graph(_)
+            | WorkError::PlaceTaken(_)
             | WorkError::Call(CallError::Deterministic(_) | CallError::YieldCollapse(_)) => {
                 Some(FailureClass::Deterministic)
             }
-            WorkError::NotSettled(_)
+            WorkError::Passing(_)
             | WorkError::UnknownCategory(_)
             | WorkError::Span(_)
             | WorkError::Generation(_)
             | WorkError::Compiler(_) => None,
-            WorkError::Call(CallError::TimedOut(_)) => Some(FailureClass::Transient),
+            WorkError::Call(CallError::TimedOut(_)) | WorkError::Ended(_) => {
+                Some(FailureClass::Transient)
+            }
             WorkError::Call(CallError::Inference(failure)) => class_of_a_client_s(failure),
             WorkError::Gateway(failure) => failure.status().and_then(class_of_a_status),
             // Torn down, nothing of the work was judged. A panic is no failure this rule knows.

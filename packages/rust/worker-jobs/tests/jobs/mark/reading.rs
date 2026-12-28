@@ -5,8 +5,9 @@ use opentelemetry::trace::SpanKind;
 use serde_json::{Value, json};
 use xynolog::errors::TransportError;
 use xynolog::service_texts::{
-    worker_messages_errors_anchored_declined, worker_messages_errors_not_settled,
-    worker_messages_errors_unextractable, worker_messages_job_mark,
+    worker_messages_errors_display_changed, worker_messages_errors_text_not_made,
+    worker_messages_errors_text_not_yet, worker_messages_errors_unextractable,
+    worker_messages_job_mark,
 };
 use xynolog::testing::ContentCall;
 use xynolog::types::FailureClass;
@@ -14,7 +15,7 @@ use xynolog::types::FailureClass;
 use super::model::Model;
 use super::ran::{DoesMarkJobs, Ran};
 use xynolog_worker_jobs::testing::recorded::{recorded_kb, spans_of};
-use xynolog_worker_jobs::testing::{Rig, SOURCE, position, selector};
+use xynolog_worker_jobs::testing::{Rig, SOURCE, position, selector, source};
 
 fn highlighting() -> Value {
     json!({ "motivation": "highlighting" })
@@ -31,13 +32,16 @@ async fn read(rig: &Rig) -> (Ran, Model) {
     (ran, model)
 }
 
-/// What was read of the gateway, in order.
+/// What was read of the gateway, in order. A text is added by the test.
 fn reads(rig: &Rig) -> Vec<&'static str> {
-    rig.content
-        .calls()
+    let calls = rig.content.calls();
+    calls
         .iter()
+        .filter(|call| !matches!(call, ContentCall::PutAnchoredText { .. }))
         .map(|call| match call {
-            ContentCall::GetAnchoredText(_) => "anchored text",
+            ContentCall::GetBinary {
+                checksum: Some(_), ..
+            } => "text",
             ContentCall::GetBinary { checksum: None, .. } => "bytes",
             other => panic!("a mark job does not ask for {other:?}"),
         })
@@ -64,7 +68,7 @@ async fn a_text_is_read_from_the_display_s_bytes_and_a_span_of_it_is_anchored_by
         rig.describe(&[source.clone(), display]);
         let (ran, _) = read(&rig).await;
         ran.result();
-        // The Smelter publishes no text of such a type: it is not asked.
+        // Such a type is its own text: no other file is looked for.
         assert_eq!(reads(&rig), ["bytes"], "{media_type}");
         let [annotation] = &rig.committed()[..] else {
             panic!("{media_type}: one annotation")
@@ -101,21 +105,17 @@ async fn white_space_is_unicode_s_a_text_of_a_byte_order_mark_or_of_a_separator_
     // separator (U+001F), which Python's own strip takes.
     for text in [" \u{feff} ", "\u{1f}"] {
         let (ran, model) = read(&Rig::of(text)).await;
-        assert_eq!(
-            ran.result(),
-            json!({ "found": 1, "persisted": 0, "errors": 1 })
-        );
+        assert_eq!(ran.result(), json!({ "found": 1, "errors": 1 }));
         assert_eq!(model.asked().len(), 1);
     }
 }
 
-// ── J2: `pdf-text-layer`, the text is the Smelter's, and no bytes are read ──
+// ── J2: `derived`, the text is a file of the resource, and its own is not read ──
 
 #[tokio::test(start_paused = true)]
-async fn a_pdf_s_text_is_the_smelter_s_no_bytes_are_read_and_a_span_of_it_is_anchored_by_where_it_is_on_a_page()
- {
+async fn a_pdf_s_text_is_its_anchored_text_and_a_span_of_it_is_anchored_by_where_it_is_on_a_page() {
     // `alpha` is the run from 2 to 7: the emoji before it is one code point.
-    let rig = Rig::of_pdf(json!({
+    let outcome = json!({
         "kind": "extracted", "method": "pdf-text-layer",
         "text": "\u{1f600} alpha beta",
         "items": [
@@ -123,12 +123,13 @@ async fn a_pdf_s_text_is_the_smelter_s_no_bytes_are_read_and_a_span_of_it_is_anc
             { "start": 2, "end": 7, "page": 1, "x": 72, "y": 720, "width": 40, "height": 12 },
             { "start": 8, "end": 12, "page": 1, "x": 118, "y": 720, "width": 34, "height": 12 },
         ],
-    }));
+    });
+    let rig = Rig::of_pdf().with_text(outcome);
 
     let (ran, _) = read(&rig).await;
 
     ran.result();
-    assert_eq!(reads(&rig), ["anchored text"]);
+    assert_eq!(reads(&rig), ["text"]);
     let [annotation] = &rig.committed()[..] else {
         panic!("one annotation")
     };
@@ -147,55 +148,186 @@ async fn a_pdf_s_text_is_the_smelter_s_no_bytes_are_read_and_a_span_of_it_is_anc
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_pdf_the_smelter_declined_or_whose_text_is_blank_completes_the_job_with_the_reason() {
+async fn a_pdf_that_was_declined_or_whose_text_is_blank_completes_the_job_with_the_reason() {
     // N1 and N2.
     let blank = json!({
         "kind": "extracted", "method": "pdf-text-layer", "text": "  \u{85} ", "items": [],
     });
-    let rig = Rig::of_pdf(blank);
+    let rig = Rig::of_pdf().with_text(blank);
     assert_eq!(
         declined(&rig).await,
         json!({ "declined": true, "reason": "empty" })
     );
     for reason in ["encrypted", "corrupt", "no-text-layer", "too-large"] {
-        let rig = Rig::of_pdf(json!({ "kind": "declined", "declined": reason }));
+        let outcome = json!({ "kind": "declined", "declined": reason });
+        let rig = Rig::of_pdf().with_text(outcome);
         assert_eq!(
             declined(&rig).await,
             json!({ "declined": true, "reason": reason })
         );
-        assert_eq!(reads(&rig), ["anchored text"]);
+        assert_eq!(reads(&rig), ["text"]);
+    }
+}
+
+// ── N4: a PDF that has no text yet ──────────────────────────────────────
+
+/// A job of the queue's for the text of `SOURCE`, as `status`, which began
+/// `at` a second of its minute. `more` is what its status adds.
+fn for_its_text(id: &str, status: &str, at: u64, more: Value) -> Value {
+    let params = json!({
+        "yields": "anchored-text", "mediaType": "application/pdf", "resourceId": SOURCE,
+    });
+    let mut job = json!({
+        "status": status,
+        "metadata": {
+            "id": id, "type": "yield", "userId": "did:web:test.local:users:requester",
+            "created": format!("2026-01-01T00:00:{at:02}.000Z"),
+            "retryCount": 0, "revision": 1, "maxRetries": 1,
+        },
+        "params": params,
+    });
+    let stated = job.as_object_mut().expect("an object");
+    stated.extend(more.as_object().expect("an object").clone());
+    job
+}
+
+/// One that failed `at` a second, with `error`.
+fn failed(id: &str, at: u64, error: &str) -> Value {
+    let ended = json!({ "completedAt": format!("2026-01-01T00:01:{at:02}.000Z"), "error": error });
+    for_its_text(id, "failed", at, ended)
+}
+
+/// One that is held. `more` is what the holding adds.
+fn held(id: &str, more: Value) -> Value {
+    let mut holding = json!({
+        "attempt": 1, "holder": "did:web:test.local:agents:another", "progress": {},
+        "startedAt": "2026-01-01T00:00:09.000Z", "heardAt": "2026-01-01T00:00:09.000Z",
+    });
+    let stated = holding.as_object_mut().expect("an object");
+    stated.extend(more.as_object().expect("an object").clone());
+    for_its_text(id, "running", 1, holding)
+}
+
+/// Holds that a job on `rig` is let go of, having said nothing.
+async fn is_let_go_of(rig: &Rig) {
+    let (ran, model) = read(rig).await;
+    assert_eq!(ran.released(), Vec::<String>::new());
+    assert_eq!((reads(rig), model.asked()), (vec![], vec![]));
+    assert_eq!((rig.reports(), rig.checkpoints()), (vec![], vec![]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_job_whose_pdf_a_worker_is_to_give_a_text_is_let_go_of_for_the_queue_to_give_out_again() {
+    for open in [
+        for_its_text("text-1", "pending", 1, json!({})),
+        held("text-1", json!({ "worker": "another-s-reader" })),
+    ] {
+        let rig = Rig::of_pdf();
+        // The queue says so on its second page.
+        rig.queue_lists(vec![vec![failed("text-0", 0, "before")], vec![open]]);
+        is_let_go_of(&rig).await;
+        assert_eq!(rig.sent("job:list-requested").len(), 2);
+        assert_eq!(rig.sent("job:list-requested")[0]["resourceId"], SOURCE);
     }
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_pdf_the_smelter_has_no_text_of_fails_the_job_asked_about_once() {
-    // N4 and N5: `not-yet` is for a later attempt to find, and the other two will not change. Nothing is read in its
-    // place.
-    let of_a_mark_job = worker_messages_job_mark("highlighting");
-    for (kind, words, class) in [
-        ("not-yet", worker_messages_errors_not_settled(SOURCE), None),
+async fn a_job_whose_pdf_nobody_is_to_give_a_text_fails_by_what_became_of_the_job_for_it() {
+    // It is asked about twice: the text may have been made while the queue was asked. Nothing is read in its place.
+    let rig = Rig::of_pdf();
+    fails_with_nothing_read(&rig, worker_messages_errors_text_not_yet).await;
+    assert_eq!(rig.sent("browse:resource-requested").len(), 3);
+    // The last that ended says why, whatever the order they are listed in.
+    let rig = Rig::of_pdf();
+    let ended = [
+        failed("text-2", 9, "the last why"),
+        failed("text-1", 3, "the first why"),
+    ];
+    rig.queue_lists(vec![ended.to_vec()]);
+    fails_with_nothing_read(&rig, |job, resource| {
+        worker_messages_errors_text_not_made(job, resource, "the last why")
+    })
+    .await;
+    // One that was done, and one for another file of it, say nothing of why.
+    let rig = Rig::of_pdf();
+    let done = json!({
+        "attempt": 1, "holder": "did:web:test.local:agents:another", "progress": {},
+        "startedAt": "2026-01-01T00:00:09.000Z", "completedAt": "2026-01-01T00:01:20.000Z",
+        "result": { "anchoredText": "added", "contentChecksum": "0".repeat(64) },
+    });
+    rig.queue_lists(vec![vec![
+        failed("text-1", 3, "the first why"),
+        for_its_text("text-2", "complete", 9, done),
+    ]]);
+    fails_with_nothing_read(&rig, worker_messages_errors_text_not_yet).await;
+    // One that somebody took by its id may be days in the making, and is not waited for.
+    let rig = Rig::of_pdf();
+    rig.queue_lists(vec![vec![held("text-1", json!({}))]]);
+    fails_with_nothing_read(&rig, worker_messages_errors_text_not_yet).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_text_made_of_other_bytes_than_the_pdf_has_now_is_none_of_it() {
+    let rig = Rig::of_pdf().with_text(json!({ "kind": "declined", "declined": "corrupt" }));
+    let [display, text] = &rig.content.representations(&source())[..] else {
+        panic!("a PDF and its text")
+    };
+    let mut display = json!(display);
+    display["checksum"] = json!("0".repeat(64));
+    rig.describe(&[display, json!(text)]);
+    fails_with_nothing_read(&rig, worker_messages_errors_text_not_yet).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_text_that_is_made_while_the_queue_is_asked_is_read() {
+    let rig = Rig::of_pdf();
+    let checksum = rig.content.representations(&source())[0].checksum.clone();
+    let there = rig.with_text(json!({
+        "kind": "extracted", "method": "pdf-text-layer", "text": "alpha",
+        "items": [
+            { "start": 0, "end": 5, "page": 1, "x": 72, "y": 720, "width": 40, "height": 12 },
+        ],
+    }));
+    let made = there.content.representations(&source());
+    // Until then the record describes the PDF alone.
+    let alone = json!({ "rel": "display", "mediaType": "application/pdf", "checksum": checksum });
+    there.describe(&[alone]);
+    let described: Vec<Value> = made
+        .iter()
+        .map(|representation| json!(representation))
+        .collect();
+    there.describe_after(2, &described);
+    let (ran, _) = read(&there).await;
+    assert_eq!(ran.result(), json!({ "found": 1 }));
+    assert_eq!(reads(&there), ["text"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resource_that_was_a_pdf_and_is_not_by_the_time_its_text_is_asked_for_fails_the_job_for_a_later_attempt()
+ {
+    // N5.
+    let rig = Rig::of("alpha beta");
+    rig.describe_after(
+        0,
+        &[json!({ "rel": "display", "mediaType": "application/pdf" })],
+    );
+    fails_with_nothing_read(&rig, worker_messages_errors_display_changed).await;
+    // It is read as what it has become.
+    read(&rig).await.0.result();
+}
+
+/// Holds that a job on `rig` fails in no class, by what `words` say of the job
+/// and its resource, having read nothing and asked nothing.
+async fn fails_with_nothing_read(rig: &Rig, words: fn(&str, &str) -> String) {
+    let (ran, model) = read(rig).await;
+    assert_eq!(
+        (ran.failure().words(), ran.failure().class()),
         (
-            "no-map",
-            worker_messages_errors_anchored_declined(&of_a_mark_job, SOURCE, "no-map"),
-            Some(FailureClass::Deterministic),
-        ),
-        (
-            "unknown",
-            worker_messages_errors_anchored_declined(&of_a_mark_job, SOURCE, "unknown"),
-            Some(FailureClass::Deterministic),
-        ),
-    ] {
-        let rig = Rig::of_pdf(json!({ "kind": kind }));
-        let (ran, model) = read(&rig).await;
-        assert_eq!(
-            (ran.failure().words(), ran.failure().class()),
-            (words, class)
-        );
-        assert_eq!(
-            (reads(&rig), model.asked()),
-            (vec!["anchored text"], vec![])
-        );
-    }
+            words(&worker_messages_job_mark("highlighting"), SOURCE),
+            None
+        )
+    );
+    assert_eq!((reads(rig), model.asked()), (vec![], vec![]));
 }
 
 #[tokio::test(start_paused = true)]
@@ -205,12 +337,12 @@ async fn a_pdf_whose_text_the_gateway_refuses_to_give_fails_the_job_by_the_refus
         (503, FailureClass::Transient),
         (403, FailureClass::Deterministic),
     ] {
-        let rig = Rig::of_pdf(json!({ "kind": "not-yet" }));
-        rig.answer_texts(vec![Err(TransportError::of_status(
+        let rig = Rig::of_pdf().with_text(json!({ "kind": "declined", "declined": "corrupt" }));
+        rig.refuse_a_read(TransportError::of_status(
             "The Archivist cannot be reached",
             status,
             None,
-        ))]);
+        ));
 
         let (ran, model) = read(&rig).await;
 
@@ -218,10 +350,7 @@ async fn a_pdf_whose_text_the_gateway_refuses_to_give_fails_the_job_by_the_refus
             (ran.failure().words(), ran.failure().class()),
             ("The Archivist cannot be reached".to_owned(), Some(class))
         );
-        assert_eq!(
-            (reads(&rig), model.asked()),
-            (vec!["anchored text"], vec![])
-        );
+        assert_eq!((reads(&rig), model.asked()), (vec!["text"], vec![]));
     }
 }
 

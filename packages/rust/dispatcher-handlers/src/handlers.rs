@@ -1,55 +1,58 @@
-//! The ten channels the dispatcher answers (JOBS.md § Channels): each frame
-//! decoded as its channel's command, acted on through the queue, and answered
-//! with the replies it owes — the operation's result or failure, carrying the
-//! request's correlation id, for a claim the dispatcher's own record of it,
-//! and for a job it cancels its word that it did. Frames are not serialized:
-//! each is handled as it comes, and the queue's atomic transitions settle any
-//! race between two.
+//! The twelve channels the dispatcher answers (JOBS.md § Channels): each frame
+//! decoded as its channel's command, and answered with the reply it owes, the
+//! operation's result or its failure. What changes a job takes its turn in the
+//! line (`crate::line`), in the order the frames came. What only reads is
+//! answered beside it.
 
-use crate::admission::{Refusal, Vocabulary, admit};
-use crate::conclusion;
-use crate::queue::{CancelRequest, Checkpoint, Claim, FailOutcome, JobQueue, QueueError};
-use crate::record::{as_answered, params_of, place_of};
+use crate::admission::{admit, admit_asked};
+use crate::archivist::Archivist;
+use crate::line::{Answer, Asked, InLine};
+use crate::message::{message, written};
+use crate::queue::{JobQueue, QueueError};
+use crate::record::place_of;
+use crate::refusal::Refusal;
+use futures::future::BoxFuture;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::oneshot;
+use tokio::time::Instant;
 use xynolog::bus::heard;
 use xynolog::channels::{
-    Channel, JobAnnounce, JobAssign, JobCancel, JobCancelRequested, JobCheckpoint, JobClaim,
-    JobComplete, JobConclude, JobCreate, JobFail, JobListRequested, JobReportProgress,
-    JobStatusRequested, Request, Response,
+    Channel, JobAnnounce, JobAsk, JobCancelRequested, JobCheckpoint, JobClaim, JobCreate,
+    JobListRequested, JobRegisterWorkers, JobReportProgress, JobSettle, JobStatusRequested,
+    JobTake, JobWorkersRequested, Request, Response,
 };
-use xynolog::roles::XYNOLOG_WORKER_ROLE;
 use xynolog::service_texts::{
-    dispatcher_messages_refusals_cancel_without_user,
-    dispatcher_messages_refusals_claim_without_user, dispatcher_messages_refusals_job_not_found,
-    dispatcher_messages_refusals_list_not_sent, dispatcher_messages_refusals_none_pending,
-    dispatcher_messages_refusals_not_a_worker,
+    dispatcher_messages_refusals_job_not_found, dispatcher_messages_refusals_list_not_sent,
+    dispatcher_messages_refusals_no_answer_in_time, dispatcher_messages_refusals_without_user,
 };
 use xynolog::transport::Frame;
 use xynolog::types::{
-    BusEmitRequest, BusFrame, CommandError, CommandErrorCode, Fault, FrameRefusal, Job,
-    JobAnnouncement, JobAssignCommand, JobCancelCommand, JobCancelRequest, JobCancelResult,
-    JobCheckpointCommand, JobClaimCommand, JobClaimedResult, JobCompleteCommand, JobConclusion,
-    JobCreatedResult, JobCreatedResultResponse, JobFailCommand, JobId, JobListRequest,
-    JobListResponse, JobListResult, JobPosition, JobProgress, JobReportProgressCommand, JobResult,
-    JobStatusRequest, JobStatusResult, JobStoredProgress, JobStoredResult, MarkJobResult,
-    YieldJobResult,
+    CommandError, CommandErrorCode, Fault, FrameRefusal, Job, JobAnnouncement, JobCancelRequest,
+    JobCheckpointCommand, JobClaimCommand, JobId, JobListRequest, JobListResponse, JobListResult,
+    JobPosition, JobRecord, JobRegisterWorkersCommand, JobReportProgressCommand, JobSettleCommand,
+    JobStatusRequest, JobTakeCommand, JobWorkersResultResponse, TraceCarrier, UserId,
 };
+use xynolog_core::jobs::params_of;
 
 /// The channels the dispatcher subscribes to and answers. Each is named, here
-/// and in `handle`, by its type, which exists only for a channel the bus
+/// and in `take_in`, by its type, which exists only for a channel the bus
 /// registry declares.
-pub const COMMANDS: [&str; 10] = [
+pub const COMMANDS: [&str; 12] = [
     JobCreate::NAME,
+    JobAsk::NAME,
+    JobTake::NAME,
     JobClaim::NAME,
-    JobComplete::NAME,
-    JobFail::NAME,
+    JobSettle::NAME,
+    JobCancelRequested::NAME,
+    JobRegisterWorkers::NAME,
+    JobWorkersRequested::NAME,
     JobReportProgress::NAME,
     JobCheckpoint::NAME,
-    JobCancelRequested::NAME,
-    JobCancel::NAME,
     JobStatusRequested::NAME,
     JobListRequested::NAME,
 ];
@@ -66,20 +69,6 @@ pub struct Reply {
 }
 
 impl Reply {
-    /// The dispatcher's word that it concluded a job, which answers nobody.
-    pub fn concluding(conclusion: &JobConclusion) -> Reply {
-        let job_id = match conclusion {
-            JobConclusion::CancelledJobConclusion(cancelled) => &cancelled.job_id,
-            JobConclusion::FailedJobConclusion(failed) => &failed.job_id,
-        };
-        Reply {
-            channel: JobConclude::NAME,
-            payload: object(conclusion),
-            correlation_id: None,
-            job_id: Some(job_id.clone()),
-        }
-    }
-
     /// How a job stands, told to everyone.
     pub fn announcing(announcement: &JobAnnouncement) -> Reply {
         Reply {
@@ -99,12 +88,9 @@ impl Reply {
     /// a page of jobs, the failure that says so (JOBS.md
     /// § `job:list-requested`). Nothing is for any other.
     pub fn unsent(&self, why: &str) -> Option<Reply> {
-        (self.channel == PAGE).then(|| Reply {
-            channel: <<JobListRequested as Request>::Failure as Channel>::NAME,
-            payload: failure(dispatcher_messages_refusals_list_not_sent(why), None),
-            correlation_id: self.correlation_id.clone(),
-            job_id: None,
-        })
+        let refusal = Refusal::new(dispatcher_messages_refusals_list_not_sent(why));
+        (self.channel == PAGE)
+            .then(|| refused::<JobListRequested>(refusal, self.correlation_id.clone(), None))
     }
 }
 
@@ -115,45 +101,45 @@ fn object(value: &impl Serialize) -> Map<String, Value> {
     }
 }
 
-/// How many bytes `value` is, written as a message's JSON is.
-fn written(value: &impl Serialize) -> usize {
-    xynolog::json_number::to_string(value)
-        .expect("a message holds only finite numbers")
-        .len()
-}
-
-/// How many bytes the message is that carries `payload`: the body the SDK's
-/// transport sends the gateway, whose client id is a UUID.
-fn message(channel: &str, payload: &impl Serialize, correlation_id: Option<&str>) -> usize {
-    let empty = Map::new();
-    let around = written(&BusEmitRequest {
-        channel: channel.to_owned(),
-        payload: empty.clone(),
-        scope: None,
-        client_id: Some(uuid::Uuid::nil().to_string()),
-        correlation_id: correlation_id.map(str::to_owned),
-    }) - written(&empty);
-    around + written(payload)
-}
-
-fn failure(message: impl Into<String>, code: Option<CommandErrorCode>) -> Map<String, Value> {
-    object(&CommandError {
-        code,
-        message: message.into(),
-        details: None,
-    })
-}
-
-fn component() -> Value {
-    json!({ "component": "handlers" })
-}
-
-fn fields(extra: Value) -> Value {
-    let mut all = component();
-    if let (Some(all), Some(extra)) = (all.as_object_mut(), extra.as_object()) {
-        all.extend(extra.clone());
+/// `C`'s failure.
+fn refused<C: Request>(
+    refusal: Refusal,
+    correlation_id: Option<String>,
+    job_id: Option<JobId>,
+) -> Reply {
+    Reply {
+        channel: <C::Failure as Channel>::NAME,
+        payload: object(&CommandError {
+            code: refusal.code,
+            message: refusal.message,
+            details: None,
+        }),
+        correlation_id,
+        job_id,
     }
-    all
+}
+
+/// `C`'s answer: its result, or its failure.
+fn answered<C: Request>(
+    done: Result<impl Serialize, Refusal>,
+    correlation_id: Option<String>,
+    job_id: Option<JobId>,
+) -> Reply {
+    match done {
+        Ok(response) => Reply {
+            channel: <C::Result as Channel>::NAME,
+            payload: object(&Response { response }),
+            correlation_id,
+            job_id,
+        },
+        Err(refusal) => refused::<C>(refusal, correlation_id, job_id),
+    }
+}
+
+/// An operation's request, decoded; or the refusal of one that is not.
+fn request<C: DeserializeOwned>(payload: Value, channel: &str, schema: &str) -> Result<C, Refusal> {
+    serde_json::from_value(payload)
+        .map_err(|error| Refusal::new(format!("a {channel} that is not a {schema}: {error}")))
 }
 
 /// A one-way command, decoded. One that does not decode is dropped.
@@ -163,431 +149,284 @@ fn command<C: DeserializeOwned>(payload: Value, channel: &str) -> Option<C> {
         Err(error) => {
             xynolog_logging::warn(
                 "A command that does not decode",
-                fields(json!({ "channel": channel, "error": error.to_string() })),
+                json!({ "component": "handlers", "channel": channel, "error": error.to_string() }),
             );
             None
         }
     }
 }
 
-pub struct Handlers<Q: JobQueue, V: Vocabulary> {
+/// Who sent a request of `C`: the gateway stamps every frame it accepts.
+fn sender<C: Channel>(user_id: Option<UserId>) -> Result<UserId, Refusal> {
+    user_id.ok_or_else(|| Refusal::new(dispatcher_messages_refusals_without_user(C::NAME)))
+}
+
+fn unread(error: QueueError) -> Refusal {
+    Refusal::coded(error.0, CommandErrorCode::PeerUnavailable)
+}
+
+/// What a frame is owed: its reply, where it is a request.
+pub type Owed = BoxFuture<'static, Option<Reply>>;
+
+/// A frame that asks for a change, as it came.
+struct Came {
+    since: Instant,
+    trace: Option<TraceCarrier>,
+    correlation_id: Option<String>,
+}
+
+pub struct Handlers<Q, A> {
     queue: Arc<Q>,
-    reads: Arc<V>,
+    archivist: Arc<A>,
+    line: UnboundedSender<InLine>,
+    /// How long after a request that changes a job came it is answered at the
+    /// latest.
+    answered_within: Duration,
     /// The most bytes a frame sent on the bus may be.
     largest_message: usize,
 }
 
-impl<Q: JobQueue, V: Vocabulary> Handlers<Q, V> {
-    pub fn new(queue: Arc<Q>, reads: Arc<V>, largest_message: usize) -> Handlers<Q, V> {
+impl<Q: JobQueue, A: Archivist> Handlers<Q, A> {
+    pub fn new(
+        queue: Arc<Q>,
+        archivist: Arc<A>,
+        line: UnboundedSender<InLine>,
+        answered_within: Duration,
+        largest_message: usize,
+    ) -> Handlers<Q, A> {
         Handlers {
             queue,
-            reads,
+            archivist,
+            line,
+            answered_within,
             largest_message,
         }
     }
 
-    /// Handle one frame of a channel in `COMMANDS`; answer the replies it owes, in order.
-    pub async fn handle(&self, frame: Frame) -> Vec<Reply> {
+    /// Take a frame of a channel in `COMMANDS`: what changes a job has its
+    /// place in the line once this returns. What is returned is the reply it is
+    /// owed, once there is one.
+    pub fn take_in(self: &Arc<Self>, frame: Frame) -> Owed {
         if frame.bus_frame.channel == JobListRequested::NAME {
-            return self.list(frame).await;
+            let handlers = self.clone();
+            return Box::pin(async move { Some(handlers.list(frame).await) });
         }
-        let BusFrame {
-            channel,
-            payload,
-            correlation_id,
-            ..
-        } = frame.bus_frame;
-        let channel = channel.as_str();
-        let payload = Value::Object(payload);
-        match channel {
-            JobCreate::NAME => self.create(payload, correlation_id).await,
-            JobClaim::NAME => self.claim(payload, correlation_id).await,
-            JobComplete::NAME => self.signal(payload, channel, |c| self.complete(c)).await,
-            JobFail::NAME => self.signal(payload, channel, |c| self.fail(c)).await,
-            JobReportProgress::NAME => {
-                self.signal(payload, channel, |c| self.report_progress(c))
-                    .await
+        let came = Came {
+            since: Instant::now(),
+            trace: frame.trace,
+            correlation_id: frame.bus_frame.correlation_id,
+        };
+        let payload = Value::Object(frame.bus_frame.payload);
+        match frame.bus_frame.channel.as_str() {
+            JobCreate::NAME => self.admitted::<JobCreate>(came, payload),
+            JobAsk::NAME => self.admitted::<JobAsk>(came, payload),
+            JobTake::NAME => {
+                let taking = request::<JobTakeCommand>(payload, JobTake::NAME, "JobTakeCommand");
+                self.asked::<JobTake, _>(
+                    came,
+                    taking.and_then(|command| {
+                        let by = sender::<JobTake>(command._user_id.clone())?;
+                        let id = command.job_id.clone();
+                        Ok((Some(id), |answer| Asked::Take(by, command, answer)))
+                    }),
+                )
             }
-            JobCheckpoint::NAME => self.signal(payload, channel, |c| self.checkpoint(c)).await,
-            JobCancelRequested::NAME => self.cancel_requested(payload, correlation_id).await,
-            JobCancel::NAME => match command(payload, channel) {
-                Some(command) => self.cancel(command).await,
-                None => Vec::new(),
-            },
-            JobStatusRequested::NAME => self.status(payload, correlation_id).await,
+            JobClaim::NAME => {
+                let claiming =
+                    request::<JobClaimCommand>(payload, JobClaim::NAME, "JobClaimCommand");
+                self.asked::<JobClaim, _>(
+                    came,
+                    claiming.and_then(|command| {
+                        let by = sender::<JobClaim>(command._user_id.clone())?;
+                        Ok((None, |answer| Asked::Claim(by, command, answer)))
+                    }),
+                )
+            }
+            JobSettle::NAME => {
+                let ending =
+                    request::<JobSettleCommand>(payload, JobSettle::NAME, "JobSettleCommand");
+                self.asked::<JobSettle, _>(
+                    came,
+                    ending.and_then(|command| {
+                        let by = sender::<JobSettle>(who(&command))?;
+                        let id = crate::decisions::named_by(&command).clone();
+                        Ok((Some(id), |answer| {
+                            Asked::Settle(by, Box::new(command), answer)
+                        }))
+                    }),
+                )
+            }
+            JobCancelRequested::NAME => {
+                let stopping = request::<JobCancelRequest>(
+                    payload,
+                    JobCancelRequested::NAME,
+                    "JobCancelRequest",
+                );
+                self.asked::<JobCancelRequested, _>(
+                    came,
+                    stopping.and_then(|command| {
+                        let by = sender::<JobCancelRequested>(command._user_id.clone())?;
+                        let id = command.job_id.clone();
+                        Ok((Some(id), |answer| Asked::Cancel(by, command, answer)))
+                    }),
+                )
+            }
+            JobRegisterWorkers::NAME => {
+                let registering = request::<JobRegisterWorkersCommand>(
+                    payload,
+                    JobRegisterWorkers::NAME,
+                    "JobRegisterWorkersCommand",
+                );
+                self.asked::<JobRegisterWorkers, _>(
+                    came,
+                    registering.and_then(|command| {
+                        let by = sender::<JobRegisterWorkers>(command._user_id.clone())?;
+                        Ok((None, |answer| Asked::Register(by, command, answer)))
+                    }),
+                )
+            }
+            JobReportProgress::NAME => {
+                if let Some(mut command) =
+                    command::<JobReportProgressCommand>(payload, JobReportProgress::NAME)
+                    && let Some(by) = command._user_id.take()
+                {
+                    self.enter(came.since, came.trace, Asked::Progress(by, command));
+                }
+                Box::pin(async { None })
+            }
+            JobCheckpoint::NAME => {
+                if let Some(mut command) =
+                    command::<JobCheckpointCommand>(payload, JobCheckpoint::NAME)
+                    && let Some(by) = command._user_id.take()
+                {
+                    self.enter(came.since, came.trace, Asked::Checkpoint(by, command));
+                }
+                Box::pin(async { None })
+            }
+            JobStatusRequested::NAME => {
+                let handlers = self.clone();
+                Box::pin(async move { Some(handlers.status(payload, came.correlation_id).await) })
+            }
+            JobWorkersRequested::NAME => {
+                let handlers = self.clone();
+                Box::pin(async move { Some(handlers.workers(came.correlation_id).await) })
+            }
             other => {
                 xynolog_logging::warn(
                     "A frame on a channel the dispatcher does not answer",
-                    fields(json!({ "channel": other })),
+                    json!({ "component": "handlers", "channel": other }),
                 );
-                Vec::new()
+                Box::pin(async { None })
             }
         }
     }
 
-    /// A one-way command that nothing is sent for: decoded and acted on.
-    async fn signal<C: DeserializeOwned, F: Future<Output = ()>>(
+    /// Take a place in the line. The line ends only with the program.
+    fn enter(&self, since: Instant, trace: Option<TraceCarrier>, asked: Asked) {
+        let _ = self.line.send(InLine {
+            asked,
+            since,
+            trace,
+        });
+    }
+
+    /// Take a place in the line for a request of `C`, or refuse it at once; and
+    /// the reply it is owed.
+    fn asked<C, T>(
         &self,
-        payload: Value,
-        channel: &str,
-        act: impl FnOnce(C) -> F,
-    ) -> Vec<Reply> {
-        if let Some(command) = command(payload, channel) {
-            act(command).await;
-        }
-        Vec::new()
-    }
-
-    async fn create(&self, payload: Value, correlation_id: Option<String>) -> Vec<Reply> {
-        let refused = |refusal: Refusal| {
-            xynolog_logging::error(
-                "job:create failed",
-                fields(json!({ "correlationId": correlation_id, "error": refusal.message })),
-            );
-            vec![Reply {
-                channel: <<JobCreate as Request>::Failure as Channel>::NAME,
-                payload: failure(refusal.message, refusal.code),
-                correlation_id: correlation_id.clone(),
-                job_id: None,
-            }]
-        };
-        let job = match admit(payload, self.reads.as_ref()).await {
-            Ok(job) => job,
-            Err(refusal) => return refused(refusal),
-        };
-        let id = job.metadata.id.clone();
-        let job_type = job.metadata.r#type;
-        if let Err(error) = self.queue.create_job(job).await {
-            return refused(Refusal::new(error.0));
-        }
-        xynolog_logging::info(
-            "Job created via bus",
-            fields(
-                json!({ "jobId": id, "jobType": job_type.as_str(), "correlationId": correlation_id }),
-            ),
-        );
-        vec![Reply {
-            channel: <<JobCreate as Request>::Result as Channel>::NAME,
-            payload: object(&JobCreatedResult {
-                response: JobCreatedResultResponse { job_id: id.clone() },
-            }),
+        came: Came,
+        asking: Result<(Option<JobId>, impl FnOnce(Answer<T>) -> Asked), Refusal>,
+    ) -> Owed
+    where
+        C: Request,
+        T: Serialize + Send + 'static,
+    {
+        let Came {
+            since,
+            trace,
             correlation_id,
-            job_id: Some(id),
-        }]
-    }
-
-    async fn claim(&self, payload: Value, correlation_id: Option<String>) -> Vec<Reply> {
-        let refused = |message: String, code: Option<CommandErrorCode>| {
-            vec![Reply {
-                channel: <<JobClaim as Request>::Failure as Channel>::NAME,
-                payload: failure(message, code),
-                correlation_id: correlation_id.clone(),
-                job_id: None,
-            }]
-        };
-        let command: JobClaimCommand = match serde_json::from_value(payload) {
-            Ok(command) => command,
-            Err(error) => {
-                return refused(
-                    format!("a job:claim that is not a JobClaimCommand: {error}"),
-                    None,
-                );
+        } = came;
+        let (job_id, asked) = match asking {
+            Ok(asking) => asking,
+            Err(refusal) => {
+                let refused = refused::<C>(refusal, correlation_id, None);
+                return Box::pin(async { Some(refused) });
             }
         };
-        let worker = command
-            ._roles
-            .as_deref()
-            .is_some_and(|roles| roles.iter().any(|r| r == XYNOLOG_WORKER_ROLE));
-        if !worker {
-            return refused(
-                dispatcher_messages_refusals_not_a_worker(),
-                Some(CommandErrorCode::Unauthorized),
-            );
-        }
-        let job = match self.queue.claim_next_job(&command.accepts).await {
-            Ok(Claim::Claimed(job)) => job,
-            Ok(Claim::Declined) => {
-                return refused(
-                    dispatcher_messages_refusals_none_pending(),
-                    Some(CommandErrorCode::NonePending),
-                );
-            }
-            Err(error) => return refused(error.0, None),
-        };
-        let Some(holder) = command._user_id else {
-            return refused(dispatcher_messages_refusals_claim_without_user(), None);
-        };
-        let assignment = JobAssignCommand {
-            _user_id: None,
-            job_id: job.metadata.id.clone(),
-            job_type: job.metadata.r#type,
-            resource_id: job.params.resource_id.clone(),
-            holder,
-            requester: job.metadata.user_id.clone(),
-        };
-        let job_id = Some(job.metadata.id.clone());
-        vec![
-            Reply {
-                channel: <<JobClaim as Request>::Result as Channel>::NAME,
-                payload: object(&JobClaimedResult { response: *job }),
-                correlation_id,
-                job_id: job_id.clone(),
-            },
-            Reply {
-                channel: JobAssign::NAME,
-                payload: object(&assignment),
-                correlation_id: None,
-                job_id,
-            },
-        ]
+        let (answer, answers) = oneshot::channel();
+        self.enter(since, trace, asked(answer));
+        let within = self.answered_within;
+        Box::pin(async move {
+            let done = in_time(since + within, answers).await;
+            Some(answered::<C>(done, correlation_id, job_id))
+        })
     }
 
-    async fn complete(&self, command: JobCompleteCommand) {
-        let (job_id, completed_as, result) = concluded(command);
-        let unsynced = |error: QueueError| {
-            xynolog_logging::error(
-                "Failed to sync job completion to queue",
-                fields(json!({ "jobId": job_id, "error": error.0 })),
-            );
-        };
-        // A completion is its verb's. One of another verb than the running
-        // job's is not that job's completion, and the job stays running.
-        match self.queue.get_job(&job_id).await {
-            Ok(Some(Job::JobRunning(job))) if job.metadata.r#type.as_str() != completed_as => {
-                return xynolog_logging::warn(
-                    "job:complete of another verb than the job's",
-                    fields(json!({
-                        "jobId": job_id,
-                        "jobType": job.metadata.r#type.as_str(),
-                        "completedAs": completed_as,
-                    })),
-                );
-            }
-            Ok(_) => {}
-            Err(error) => return unsynced(error),
-        }
-        match self.queue.complete_job(&job_id, result).await {
-            Ok(true) => {}
-            Ok(false) => xynolog_logging::warn(
-                "job:complete for a job not in running",
-                fields(json!({ "jobId": job_id })),
-            ),
-            Err(error) => unsynced(error),
-        }
-    }
-
-    async fn fail(&self, command: JobFailCommand) {
-        let checkpoint = Checkpoint {
-            completed_units: command.completed_units.unwrap_or_default(),
-            unit_cursors: command.unit_cursors,
-        };
-        match self
-            .queue
-            .fail_job(
-                &command.job_id,
-                command.error,
-                checkpoint,
-                command.failure_class,
-            )
-            .await
-        {
-            Ok(Some(FailOutcome::Retried)) => {
-                xynolog_logging::info(
-                    "Job re-queued for retry",
-                    fields(json!({ "jobId": command.job_id })),
-                );
-            }
-            Ok(Some(FailOutcome::Failed)) => {}
-            Ok(None) => xynolog_logging::warn(
-                "job:fail for a job not in running",
-                fields(json!({ "jobId": command.job_id })),
-            ),
-            Err(error) => xynolog_logging::error(
-                "Failed to sync job failure to queue",
-                fields(json!({ "jobId": command.job_id, "error": error.0 })),
-            ),
-        }
-    }
-
-    async fn report_progress(&self, command: JobReportProgressCommand) {
-        let progress = command
-            .progress
-            .unwrap_or_else(|| JobProgress::new(command.percentage));
-        if let Err(error) = self
-            .queue
-            .record_progress(&command.job_id, JobStoredProgress::JobProgress(progress))
-            .await
-        {
-            xynolog_logging::error(
-                "Failed to record job progress",
-                fields(json!({ "jobId": command.job_id, "error": error.0 })),
-            );
-        }
-    }
-
-    async fn checkpoint(&self, command: JobCheckpointCommand) {
-        let checkpoint = Checkpoint {
-            completed_units: command.completed_units,
-            unit_cursors: command.unit_cursors,
-        };
-        if let Err(error) = self
-            .queue
-            .checkpoint_units(&command.job_id, checkpoint)
-            .await
-        {
-            xynolog_logging::error(
-                "Failed to checkpoint job units",
-                fields(json!({ "jobId": command.job_id, "error": error.0 })),
-            );
-        }
-    }
-
-    /// A worker's word that it stopped a job. It is not answered; that the
-    /// job is cancelled is said.
-    async fn cancel(&self, command: JobCancelCommand) -> Vec<Reply> {
-        match self.queue.cancel_job(&command.job_id).await {
-            Ok(Some(job)) => {
-                xynolog_logging::info(
-                    "Job cancelled by its worker",
-                    fields(json!({ "jobId": command.job_id })),
-                );
-                vec![Reply::concluding(&conclusion::cancelled(&job))]
-            }
-            Ok(None) => {
-                xynolog_logging::warn(
-                    "job:cancel for a job neither pending nor running",
-                    fields(json!({ "jobId": command.job_id })),
-                );
-                Vec::new()
-            }
-            Err(error) => {
-                xynolog_logging::error(
-                    "Failed to cancel job",
-                    fields(json!({ "jobId": command.job_id, "error": error.0 })),
-                );
-                Vec::new()
-            }
-        }
-    }
-
-    /// Answer whether the queue acted on the job: a pending job is cancelled
-    /// now, and that is said; a running one is its worker's to stop, which is
-    /// accepted and not stopped.
-    async fn cancel_requested(&self, payload: Value, correlation_id: Option<String>) -> Vec<Reply> {
-        let answer = |job_id: Option<&JobId>, cancelled: Result<bool, String>| {
-            let (channel, payload) = match cancelled {
-                Ok(cancelled) => (
-                    <<JobCancelRequested as Request>::Result as Channel>::NAME,
-                    object(&Response {
-                        response: JobCancelResult { cancelled },
-                    }),
-                ),
-                Err(message) => (
-                    <<JobCancelRequested as Request>::Failure as Channel>::NAME,
-                    failure(message, None),
-                ),
+    /// Admit the job `C` asks for, which waits for the vocabulary aside, and
+    /// then takes its place in the line.
+    fn admitted<C: Request>(self: &Arc<Self>, came: Came, payload: Value) -> Owed {
+        let handlers = self.clone();
+        Box::pin(async move {
+            let (reads, largest) = (handlers.archivist.as_ref(), handlers.largest_message);
+            let record = if C::NAME == JobAsk::NAME {
+                admit_asked(payload, reads, largest).await
+            } else {
+                admit(payload, reads, largest).await
             };
-            Reply {
-                channel,
-                payload,
-                correlation_id: correlation_id.clone(),
-                job_id: job_id.cloned(),
-            }
-        };
-        let request: JobCancelRequest = match serde_json::from_value(payload) {
-            Ok(request) => request,
-            Err(error) => {
-                return vec![answer(
-                    None,
-                    Err(format!(
-                        "a job:cancel-requested that is not a JobCancelRequest: {error}"
-                    )),
-                )];
-            }
-        };
-        let id = request.job_id;
-        let Some(by) = request._user_id else {
-            return vec![answer(
-                Some(&id),
-                Err(dispatcher_messages_refusals_cancel_without_user()),
-            )];
-        };
-        let done = match self.queue.request_cancel(&id, &by).await {
-            Ok(done) => done,
-            Err(error) => {
+            let done = match record {
+                Ok(record) => handlers.held(record, came.trace).await,
+                Err(refusal) => Err(refusal),
+            };
+            if let Err(refusal) = &done {
                 xynolog_logging::error(
-                    "Failed to cancel the job a request named",
-                    fields(json!({ "jobId": id, "error": error.0 })),
+                    &format!("{} failed", C::NAME),
+                    json!({ "component": "handlers", "correlationId": came.correlation_id, "error": refusal.message }),
                 );
-                return vec![answer(Some(&id), Err(error.0))];
             }
-        };
-        if done == CancelRequest::Accepted {
-            xynolog_logging::info(
-                "Cancel of running job delegated to its worker",
-                fields(json!({ "jobId": id })),
-            );
-        }
-        let acted = done != CancelRequest::NotOpen;
-        xynolog_logging::info(
-            "Cancel requested",
-            fields(json!({ "jobId": id, "cancelled": acted })),
-        );
-        let mut replies = vec![answer(Some(&id), Ok(acted))];
-        if let CancelRequest::Cancelled(job) = done {
-            replies.push(Reply::concluding(&conclusion::cancelled(&job)));
-        }
-        replies
+            Some(answered::<C>(done, came.correlation_id, None))
+        })
     }
 
-    async fn status(&self, payload: Value, correlation_id: Option<String>) -> Vec<Reply> {
-        let refused = |job_id: Option<JobId>, message: String, code: Option<CommandErrorCode>| {
-            vec![Reply {
-                channel: <<JobStatusRequested as Request>::Failure as Channel>::NAME,
-                payload: failure(message, code),
-                correlation_id: correlation_id.clone(),
-                job_id,
-            }]
+    /// Have the queue hold a job that was admitted.
+    async fn held(&self, record: JobRecord, trace: Option<TraceCarrier>) -> Result<Job, Refusal> {
+        let (answer, answers) = oneshot::channel();
+        let since = Instant::now();
+        self.enter(since, trace, Asked::Create(Box::new(record), answer));
+        in_time(since + self.answered_within, answers).await
+    }
+
+    async fn status(&self, payload: Value, correlation_id: Option<String>) -> Reply {
+        let asked =
+            request::<JobStatusRequest>(payload, JobStatusRequested::NAME, "JobStatusRequest");
+        let job_id = match asked {
+            Ok(request) => request.job_id,
+            Err(refusal) => return refused::<JobStatusRequested>(refusal, correlation_id, None),
         };
-        let JobStatusRequest { job_id, .. } = match serde_json::from_value(payload) {
-            Ok(request) => request,
-            Err(error) => {
-                return refused(
-                    None,
-                    format!("a job:status-requested that is not a JobStatusRequest: {error}"),
-                    None,
-                );
-            }
-        };
-        match self.queue.get_job(&job_id).await {
-            Ok(Some(job)) => vec![Reply {
-                channel: <<JobStatusRequested as Request>::Result as Channel>::NAME,
-                payload: object(&JobStatusResult {
-                    response: as_answered(job),
-                }),
-                correlation_id,
-                job_id: Some(job_id),
-            }],
-            Ok(None) => refused(
-                Some(job_id),
+        let job = match self.queue.read(&job_id).await {
+            Ok(Some(read)) => Ok(read.record.job),
+            Ok(None) => Err(Refusal::coded(
                 dispatcher_messages_refusals_job_not_found(),
-                Some(CommandErrorCode::NotFound),
-            ),
-            Err(error) => refused(Some(job_id), error.0, None),
-        }
+                CommandErrorCode::NotFound,
+            )),
+            Err(error) => Err(unread(error)),
+        };
+        answered::<JobStatusRequested>(job, correlation_id, Some(job_id))
+    }
+
+    /// What each account that said something of its workers said last.
+    async fn workers(&self, correlation_id: Option<String>) -> Reply {
+        let said = self.queue.workers().await.map_err(unread).map(|records| {
+            let mut accounts: Vec<_> = records.into_iter().map(|record| record.said).collect();
+            accounts.sort_unstable_by(|a, b| a.account.cmp(&b.account));
+            JobWorkersResultResponse { accounts }
+        });
+        answered::<JobWorkersRequested>(said, correlation_id, None)
     }
 
     /// One page of the jobs the queue has, in the order they were asked for.
-    async fn list(&self, frame: Frame) -> Vec<Reply> {
+    async fn list(&self, frame: Frame) -> Reply {
         let correlation_id = frame.bus_frame.correlation_id.clone();
-        let refused = |message: String| {
-            vec![Reply {
-                channel: <<JobListRequested as Request>::Failure as Channel>::NAME,
-                payload: failure(message, None),
-                correlation_id: correlation_id.clone(),
-                job_id: None,
-            }]
-        };
+        let refused = |refusal| refused::<JobListRequested>(refusal, correlation_id.clone(), None);
         // Read as the SDK reads a frame. A JobListRequest is closed, and the
         // gateway writes who asks on every payload, which is no part of it.
         let request = match heard::<JobListRequested>(Ok(frame))
@@ -595,10 +434,10 @@ impl<Q: JobQueue, V: Vocabulary> Handlers<Q, V> {
         {
             Ok(request) => request.payload,
             Err(FrameRefusal { member, reason, .. }) => {
-                return refused(format!(
+                return refused(Refusal::new(format!(
                     "a job:list-requested that is not a JobListRequest: {}",
                     Fault { member, reason }
-                ));
+                )));
             }
         };
         let page = match self.page(request, correlation_id.as_deref()).await {
@@ -606,17 +445,17 @@ impl<Q: JobQueue, V: Vocabulary> Handlers<Q, V> {
             Err(error) => {
                 xynolog_logging::error(
                     "Failed to list the jobs",
-                    fields(json!({ "error": error.0 })),
+                    json!({ "component": "handlers", "error": error.0 }),
                 );
-                return refused(error.0);
+                return refused(unread(error));
             }
         };
-        vec![Reply {
+        Reply {
             channel: PAGE,
             payload: object(&page),
             correlation_id,
             job_id: None,
-        }]
+        }
     }
 
     /// The page `request` asks for, with as many jobs as the message that
@@ -661,7 +500,12 @@ impl<Q: JobQueue, V: Vocabulary> Handlers<Q, V> {
         {
             // One the queue has let go of since its place was read is passed
             // over, as one no message can carry is.
-            if let Some(job) = self.queue.get_job(&place.id).await?.map(as_answered) {
+            if let Some(job) = self
+                .queue
+                .read(&place.id)
+                .await?
+                .map(|read| read.record.job)
+            {
                 let around = message(PAGE, &empty(Some(place.clone())), correlation_id);
                 let room = self.largest_message.saturating_sub(around);
                 let bytes = written(&job);
@@ -690,30 +534,26 @@ fn in_order(place: &JobPosition) -> (&str, &JobId) {
     (&place.created, &place.id)
 }
 
-/// What the dispatcher reads of a completion, whichever verb's it is: the
-/// job, the verb as the completion's own member names it, and the result as
-/// a record stores one, which is not typed by verb.
-fn concluded(command: JobCompleteCommand) -> (JobId, &'static str, JobStoredResult) {
-    let stored = |result: Option<JobResult>| match result {
-        Some(result) => result.into(),
-        None => JobStoredResult::Empty(Default::default()),
-    };
+/// Who says what became of an attempt.
+fn who(command: &JobSettleCommand) -> Option<UserId> {
     match command {
-        JobCompleteCommand::MarkJobCompleteCommand(done) => (
-            done.job_id,
-            done.job_type.as_str(),
-            stored(done.result.map(|result| match result {
-                MarkJobResult::MarkJobDone(counts) => counts.into(),
-                MarkJobResult::JobDeclined(declined) => declined.into(),
-            })),
-        ),
-        JobCompleteCommand::YieldJobCompleteCommand(done) => (
-            done.job_id,
-            done.job_type.as_str(),
-            stored(done.result.map(|result| match result {
-                YieldJobResult::YieldJobDone(made) => made.into(),
-                YieldJobResult::JobDeclined(declined) => declined.into(),
-            })),
-        ),
+        JobSettleCommand::CompletedJobSettleCommand(done) => done._user_id.clone(),
+        JobSettleCommand::FailedJobSettleCommand(failed) => failed._user_id.clone(),
+        JobSettleCommand::ReleasedJobSettleCommand(released) => released._user_id.clone(),
+    }
+}
+
+/// The line's answer, or that there was none by `latest`. The Archivist is
+/// waited for no longer than that, so it is the queue's store that kept it.
+async fn in_time<T>(
+    latest: Instant,
+    answers: oneshot::Receiver<Result<T, Refusal>>,
+) -> Result<T, Refusal> {
+    match tokio::time::timeout_at(latest, answers).await {
+        Ok(Ok(answer)) => answer,
+        Ok(Err(_)) | Err(_) => Err(Refusal::coded(
+            dispatcher_messages_refusals_no_answer_in_time("queue's store"),
+            CommandErrorCode::PeerUnavailable,
+        )),
     }
 }

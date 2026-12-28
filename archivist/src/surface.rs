@@ -1,18 +1,19 @@
 //! The Archivist's HTTP surface: its health, its event log read by position, a
-//! resource's content, description and anchored text, a conversation and its
-//! runs, and the uploads that store content and record it: a resource's, one
-//! more file's of a resource, a conversation's message, and a text a model is
-//! given.
+//! resource's content and description, a conversation and its runs, and the
+//! uploads that store content and record it: a resource's, one more file's of a
+//! resource, a conversation's message, and a text a model is given.
 
 mod file;
 
+use crate::anchored::{self, NotAdded as NoTextAdded, SentText};
 use crate::archivist::{Archivist, Refusal, display, read_as, representation_of, text};
 use crate::browse::RunRead;
 use crate::conversations::{GivenText, Message, NoText, NotAdded, NotKept};
+use crate::jobs::{ForJob, NotWritten, Unfit};
 use crate::representations::{
     Addition, SentFile, Unaddable, add, bring, refuse_unsendable, said_made_with,
 };
-use crate::{anchored, browse, commands, content, conversations};
+use crate::{browse, commands, content, conversations};
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Path, Query, Request, State};
@@ -24,17 +25,14 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::sync::RwLockWriteGuard;
-use xynolog::gateway_http::{MessageUploadField, RepresentationUploadField, ResourceUploadField};
+use xynolog::channels::{Channel, YieldCreate};
+use xynolog::gateway_http::{
+    AnchoredTextUploadField, MessageUploadField, RepresentationUploadField, ResourceUploadField,
+};
 use xynolog::media_types::{base_media_type, capabilities_of};
 use xynolog::roles::{XYNOLOG_SERVICE_ROLE, has_role};
 use xynolog::service_texts::{
-    archivist_messages_http_anchored_text_no_entry,
-    archivist_messages_http_anchored_text_not_a_write,
-    archivist_messages_http_anchored_text_read_failed,
-    archivist_messages_http_anchored_text_stored_not_found,
-    archivist_messages_http_anchored_text_write_not_found,
     archivist_messages_http_annotations_not_found, archivist_messages_http_content_no_checksum,
     archivist_messages_http_content_no_representation, archivist_messages_http_content_no_resource,
     archivist_messages_http_content_read_failed,
@@ -44,13 +42,14 @@ use xynolog::service_texts::{
     archivist_messages_http_given_made_otherwise, archivist_messages_http_given_no_text,
     archivist_messages_http_given_not_json, archivist_messages_http_given_not_multipart,
     archivist_messages_http_given_refused, archivist_messages_http_given_unattributed,
-    archivist_messages_http_jsonld_not_found, archivist_messages_http_message_another,
-    archivist_messages_http_message_misplaced, archivist_messages_http_message_not_an_id,
-    archivist_messages_http_message_not_multipart, archivist_messages_http_message_refused,
-    archivist_messages_http_message_unattributed,
+    archivist_messages_http_jsonld_not_found, archivist_messages_http_message_anchored_text_type,
+    archivist_messages_http_message_another, archivist_messages_http_message_misplaced,
+    archivist_messages_http_message_not_an_id, archivist_messages_http_message_not_multipart,
+    archivist_messages_http_message_refused, archivist_messages_http_message_unattributed,
     archivist_messages_http_message_unsupported_media,
     archivist_messages_http_principal_events_bad_request,
     archivist_messages_http_principal_events_read_failed,
+    archivist_messages_http_representation_anchored_text_type,
     archivist_messages_http_representation_no_resource,
     archivist_messages_http_representation_not_multipart,
     archivist_messages_http_representation_place_empty,
@@ -62,25 +61,30 @@ use xynolog::service_texts::{
     archivist_messages_http_resource_events_bad_request,
     archivist_messages_http_resource_events_read_failed,
     archivist_messages_http_run_read_no_conversation, archivist_messages_http_run_read_not_found,
-    archivist_messages_http_stream_listing_failed, archivist_messages_http_upload_key_reused,
-    archivist_messages_http_upload_not_multipart, archivist_messages_http_upload_place_empty,
-    archivist_messages_http_upload_place_invalid, archivist_messages_http_upload_place_taken,
-    archivist_messages_http_upload_refused, archivist_messages_http_upload_unattributed,
+    archivist_messages_http_stream_listing_failed,
+    archivist_messages_http_upload_anchored_text_type,
+    archivist_messages_http_upload_job_made_another,
+    archivist_messages_http_upload_job_not_for_this, archivist_messages_http_upload_job_not_held,
+    archivist_messages_http_upload_key_reused, archivist_messages_http_upload_not_multipart,
+    archivist_messages_http_upload_place_empty, archivist_messages_http_upload_place_invalid,
+    archivist_messages_http_upload_place_taken, archivist_messages_http_upload_refused,
+    archivist_messages_http_upload_source_not_found, archivist_messages_http_upload_unattributed,
     archivist_messages_http_upload_unsupported_media,
     archivist_messages_http_vocabulary_events_bad_request,
     archivist_messages_http_vocabulary_events_read_failed,
 };
 use xynolog::types::{
-    AddRepresentationResponse, AnchoredTextAbsent, AnchoredTextAbsentKind, AnchoredTextEntries,
-    ArchivistEventsResponse, ArchivistHealth, ArchivistHealthActorsItem,
-    ArchivistMessagesUnauthorized, ArchivistStream, ArchivistStreamName, ArchivistStreamsResponse,
-    ContentFormat, ConversationId, CreateResourceResponse, ErrorResponse, GivenTextUpload,
-    MessageUpload, PrincipalDid, RepresentationNotFound, RepresentationNotFoundCode, ResourceId,
-    RunId, TurnId,
+    AddRepresentationResponse, AnchoredTextUpload, ArchivistEventsResponse, ArchivistHealth,
+    ArchivistHealthActorsItem, ArchivistMessagesUnauthorized, ArchivistStream, ArchivistStreamName,
+    ArchivistStreamsResponse, CommandErrorCode, ContentFormat, ConversationId,
+    CreateResourceResponse, ErrorResponse, GivenTextUpload, Instrument, JobAttempt, MessageUpload,
+    PrincipalDid, RepresentationNotFound, RepresentationNotFoundCode, RepresentationRel,
+    ResourceId, RunId, TurnId,
 };
 use xynolog_archivist_record::log::Events;
 use xynolog_archivist_record::names::Place;
 use xynolog_archivist_record::{Object, ids};
+use xynolog_core::ids::resource_named_by;
 use xynolog_core::streams::StreamName;
 use xynolog_http_service::{IssuerVerifier, bearer_token};
 
@@ -117,18 +121,14 @@ impl Unauthorized {
     }
 }
 
-/// The limits the Archivist's API states: the most each operation that takes
-/// a JSON body is sent, the most events one answer of a stream of each kind
-/// holds, and how long a read of anchored text waits for the Smelter
-/// (`x-xynolog-limits`); and the characters the `Idempotency-Key` of each kind of upload may have.
+/// The limits the Archivist's API states: the most events one answer of a stream
+/// of each kind holds (`x-xynolog-limits`), and the characters the
+/// `Idempotency-Key` of each kind of upload may have.
 pub struct Limits {
-    anchored_text: usize,
-    stamp: usize,
     resource_events: usize,
     vocabulary_events: usize,
     principal_events: usize,
     conversation_events: usize,
-    settle_wait: Duration,
     upload_key: RangeInclusive<usize>,
     representation_key: RangeInclusive<usize>,
 }
@@ -137,11 +137,11 @@ impl Limits {
     /// Read from the Archivist's API document; one it does not state is a
     /// document the Archivist was not built against, and it does not start.
     pub fn of(document: &Value) -> Result<Limits, String> {
-        let limit = |path: &str, method: &str, key: &str| -> Result<usize, String> {
-            document["paths"][path][method]["x-xynolog-limits"][key]
+        let most_events = |path: &str| -> Result<usize, String> {
+            document["paths"][path]["get"]["x-xynolog-limits"]["maxEvents"]
                 .as_u64()
                 .and_then(|limit| usize::try_from(limit).ok())
-                .ok_or_else(|| format!("the Archivist's API states no {key} for {method} {path}"))
+                .ok_or_else(|| format!("the Archivist's API states no maxEvents for get {path}"))
         };
         let key = |path: &str| -> Result<RangeInclusive<usize>, String> {
             let schema = document["paths"][path]["post"]["parameters"]
@@ -165,21 +165,10 @@ impl Limits {
             Ok(shortest as usize..=longest as usize)
         };
         Ok(Limits {
-            anchored_text: limit("/resources/{id}/anchored-text", "put", "maxBodyBytes")?,
-            stamp: limit("/anchored-text/stamp", "put", "maxBodyBytes")?,
-            resource_events: limit("/events/resources/{resourceId}", "get", "maxEvents")?,
-            vocabulary_events: limit("/events/vocabulary", "get", "maxEvents")?,
-            principal_events: limit("/events/principals/{principalDid}", "get", "maxEvents")?,
-            conversation_events: limit(
-                "/events/conversations/{conversationId}",
-                "get",
-                "maxEvents",
-            )?,
-            settle_wait: Duration::from_secs(limit(
-                "/resources/{id}/anchored-text",
-                "get",
-                "settleWaitSeconds",
-            )? as u64),
+            resource_events: most_events("/events/resources/{resourceId}")?,
+            vocabulary_events: most_events("/events/vocabulary")?,
+            principal_events: most_events("/events/principals/{principalDid}")?,
+            conversation_events: most_events("/events/conversations/{conversationId}")?,
             upload_key: key("/resources")?,
             representation_key: key("/resources/{id}/representations")?,
         })
@@ -623,49 +612,23 @@ async fn conversation_run(
     }
 }
 
-async fn anchored_text(
-    State(surface): Shared,
-    Path(resource_id): Path<String>,
-    headers: HeaderMap,
-) -> Response {
-    if let Some(refusal) = refusal(&surface, &headers).await {
-        return refusal;
-    }
-    // An absence is an answer here, never a 404: an id the record cannot
-    // hold is as unknown as one it does not.
-    if !ids::is_safe(&resource_id) {
-        return json_reply(
-            StatusCode::OK,
-            &AnchoredTextAbsent {
-                kind: AnchoredTextAbsentKind::Unknown,
-            },
-        );
-    }
-    match anchored::anchored_text(&surface.archivist, &resource_id, surface.limits.settle_wait)
-        .await
-    {
-        Ok(answer) => json_reply(StatusCode::OK, &answer),
-        Err(refusal) => {
-            xynolog_logging::error(
-                "Anchored-text read failed",
-                json!({ "component": "archivist", "resourceId": resource_id, "error": refusal.message }),
-            );
-            error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &archivist_messages_http_anchored_text_read_failed(),
-            )
-        }
-    }
-}
-
 fn bad(message: impl AsRef<str>) -> Response {
     error(StatusCode::BAD_REQUEST, message.as_ref())
 }
 
-/// The id of the resource `principal`'s upload under `key` records. The
-/// resource is the Archivist's memory of the key, for as long as it is held.
+/// The id of the resource `principal`'s upload under `key` records, where it is
+/// for no job. The resource is the Archivist's memory of the key, for as long as it
+/// is held.
 fn keyed_id(principal: &str, key: &str) -> ResourceId {
-    content::named_by([principal, key])
+    resource_named_by([principal, key])
+}
+
+/// The attempt that a field of an upload names.
+fn attempt_in(sent: &str) -> Result<JobAttempt, String> {
+    let attempt = sent.parse().ok().filter(|attempt| *attempt > 0);
+    attempt
+        .map(JobAttempt)
+        .ok_or_else(|| "attempt is not the number of an attempt".to_owned())
 }
 
 /// What an upload says of `member`, as a command holds it: nothing where it
@@ -697,6 +660,10 @@ fn stated(
         | ResourceUploadField::GenerationPrompt
         | ResourceUploadField::JobId
         | ResourceUploadField::CloneToken => Ok(text().map(|text| json!(text))),
+        ResourceUploadField::Attempt => {
+            let attempt = text().map(|sent| attempt_in(sent)).transpose()?;
+            Ok(attempt.map(|attempt| json!(attempt)))
+        }
         ResourceUploadField::IsDraft | ResourceUploadField::ArchiveOriginal => {
             Ok(text().map(|text| json!(text == "true")))
         }
@@ -723,17 +690,10 @@ fn stated(
 
 /// The command an upload's fields make: a copy when they carry a clone
 /// token, a new resource otherwise.
-fn recording(
-    fields: &HashMap<String, String>,
-    principal: &str,
-    roles: Vec<String>,
-) -> Result<(bool, Object), String> {
+fn recording(fields: &HashMap<String, String>, principal: &str) -> Result<(bool, Object), String> {
     let copies = stated(fields, ResourceUploadField::CloneToken)?.is_some();
     let mut command = Object::new();
     command.insert("_userId".into(), json!(principal));
-    if !copies && !roles.is_empty() {
-        command.insert("_roles".into(), json!(roles));
-    }
     let mut source = Object::new();
     for member in ResourceUploadField::ALL {
         let read = match member {
@@ -819,8 +779,6 @@ impl Attributed {
 struct Sent {
     /// Who the gateway says it is from.
     principal: String,
-    /// The roles they hold.
-    roles: Vec<String>,
     key: String,
     request: Request,
 }
@@ -853,16 +811,9 @@ impl Sent {
                 lengths.end()
             ));
         }
-        let roles = header_text(headers, "xynolog-roles")
-            .split(',')
-            .map(str::trim)
-            .filter(|role| !role.is_empty())
-            .map(str::to_owned)
-            .collect();
         let key = key.to_owned();
         Ok(Sent {
             principal,
-            roles,
             key,
             request,
         })
@@ -966,6 +917,9 @@ fn upload_unaddable(why: Unaddable) -> Response {
     match why {
         Unaddable::Fields(problems) => bad(format!("representationFields: {problems}")),
         Unaddable::MediaType(base) => bad(archivist_messages_http_upload_unsupported_media(&base)),
+        Unaddable::AnchoredTextType(base) => {
+            bad(archivist_messages_http_upload_anchored_text_type(&base))
+        }
         Unaddable::NoPlace(refusal) => bad(archivist_messages_http_upload_place_invalid(&refusal)),
         Unaddable::Taken(uri) => error(
             StatusCode::CONFLICT,
@@ -1019,12 +973,15 @@ async fn recorded(archivist: &Archivist, sent: Sent) -> Response {
     if capabilities_of(&base).is_none() {
         return bad(archivist_messages_http_upload_unsupported_media(&base));
     }
+    if anchored::is_its_media_type(&base) {
+        return bad(archivist_messages_http_upload_anchored_text_type(&base));
+    }
     let shown_at = &fields[ResourceUploadField::StorageUri.name()];
     let shown = match archivist.content.place_sent(shown_at) {
         Ok(place) => place,
         Err(why) => return bad(archivist_messages_http_upload_place_invalid(&why)),
     };
-    let (is_clone, mut command) = match recording(&fields, &sent.principal, sent.roles) {
+    let (is_clone, mut command) = match recording(&fields, &sent.principal) {
         Ok(recording) => recording,
         Err(why) => return bad(why),
     };
@@ -1037,9 +994,12 @@ async fn recorded(archivist: &Archivist, sent: Sent) -> Response {
         Err(why) => return upload_unaddable(why),
     };
 
-    // The key names the resource, so an upload sent again finds the one its
-    // first attempt recorded, and is held to it before anything is stored.
-    let resource_id = keyed_id(&sent.principal, &sent.key);
+    // Its job names the resource, or else its key does, so an upload sent again
+    // finds the one its first attempt recorded, and is held to it before anything
+    // is stored.
+    let named = commands::named_by_its_job(&command);
+    let is_for_a_job = named.is_some();
+    let resource_id = named.unwrap_or_else(|| keyed_id(&sent.principal, &sent.key));
     let _resource = archivist.resources.hold(&resource_id).await;
     let _places = archivist
         .places
@@ -1053,16 +1013,17 @@ async fn recorded(archivist: &Archivist, sent: Sent) -> Response {
         )
         .await;
     // One with further files takes its files out again when it is refused. So
-    // does one that makes a copy: its clone token may be spent or run out until
-    // the copy is recorded, and without it nothing records the file.
-    let (_shared, alone) = match additions.is_empty() && !is_clone {
+    // does one that makes a copy, and one for a job: until the resource is
+    // recorded the clone token may be spent or run out, or the job end, and
+    // then nothing records the file.
+    let (_shared, alone) = match additions.is_empty() && !is_clone && !is_for_a_job {
         true => (Some(archivist.files.read().await), None),
         false => (None, Some(archivist.files.write().await)),
     };
-    let made_by_this_upload: Result<bool, Unaddable> = async {
+    let made_by_this_upload: Result<bool, NotRecorded> = async {
         let made = archivist.events(&resource_id, Events::first)?;
         if let Some(made) = &made
-            && !commands::repeats(archivist, &command, is_clone, made)?
+            && !commands::repeats(archivist, &command, is_clone, made, &resource_id)?
         {
             return Ok(false);
         }
@@ -1085,6 +1046,7 @@ async fn recorded(archivist: &Archivist, sent: Sent) -> Response {
                 commands::clone_create(archivist, &command, &resource_id)
                     .await
                     .map(drop)
+                    .map_err(NotWritten::from)
             } else {
                 commands::yield_create(archivist, &command, &resource_id)
                     .await
@@ -1117,8 +1079,66 @@ async fn recorded(archivist: &Archivist, sent: Sent) -> Response {
             StatusCode::UNPROCESSABLE_ENTITY,
             &archivist_messages_http_upload_key_reused(),
         ),
-        Err(why) => upload_unaddable(why),
+        Err(why) => unrecorded(why),
     }
+}
+
+/// Why an upload records no resource.
+enum NotRecorded {
+    /// One of its files is refused.
+    File(Unaddable),
+    Resource(NotWritten),
+}
+
+impl From<Unaddable> for NotRecorded {
+    fn from(why: Unaddable) -> NotRecorded {
+        NotRecorded::File(why)
+    }
+}
+
+impl From<NotWritten> for NotRecorded {
+    fn from(why: NotWritten) -> NotRecorded {
+        NotRecorded::Resource(why)
+    }
+}
+
+impl<E: Into<Refusal>> From<E> for NotRecorded {
+    fn from(why: E) -> NotRecorded {
+        NotRecorded::Resource(NotWritten::Refused(why.into()))
+    }
+}
+
+/// The answer to an upload that records no resource.
+fn unrecorded(why: NotRecorded) -> Response {
+    let why = match why {
+        NotRecorded::File(why) => return upload_unaddable(why),
+        NotRecorded::Resource(NotWritten::Refused(refusal)) => {
+            return match refusal.code {
+                Some(CommandErrorCode::NotFound) => error(
+                    StatusCode::NOT_FOUND,
+                    &archivist_messages_http_upload_source_not_found(),
+                ),
+                _ => upload_refused(&refusal),
+            };
+        }
+        NotRecorded::Resource(NotWritten::ForItsJob(why)) => why,
+    };
+    let refusal = why.of_a_command(YieldCreate::NAME);
+    let (status, message) = match why {
+        Unfit::Unassigned { .. } | Unfit::HeldBy { .. } | Unfit::NotOpen { .. } => (
+            StatusCode::PRECONDITION_FAILED,
+            archivist_messages_http_upload_job_not_held(&refusal),
+        ),
+        Unfit::HalfCited | Unfit::Sourceless | Unfit::NotForThis { .. } => (
+            StatusCode::BAD_REQUEST,
+            archivist_messages_http_upload_job_not_for_this(&refusal),
+        ),
+        Unfit::MadeAnother { .. } => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            archivist_messages_http_upload_job_made_another(&refusal),
+        ),
+    };
+    error(status, &message)
 }
 
 /// The refusal of a file added to a resource.
@@ -1127,6 +1147,9 @@ fn unaddable(why: Unaddable) -> Response {
         Unaddable::Fields(problems) => bad(problems),
         Unaddable::MediaType(base) => bad(
             archivist_messages_http_representation_unsupported_media(&base),
+        ),
+        Unaddable::AnchoredTextType(base) => bad(
+            archivist_messages_http_representation_anchored_text_type(&base),
         ),
         Unaddable::NoPlace(refusal) => bad(archivist_messages_http_representation_place_invalid(
             &refusal,
@@ -1188,6 +1211,10 @@ async fn added(archivist: &Archivist, resource_id: &str, sent: Sent) -> Response
     let Some(form) = Form::read(sent.request).await else {
         return bad(archivist_messages_http_representation_not_multipart());
     };
+    let rel = form.fields.get(RepresentationUploadField::Rel.name());
+    if rel.is_some_and(|rel| rel == RepresentationRel::AnchoredText.as_str()) {
+        return text_added(archivist, resource_id, &sent.principal, view, form).await;
+    }
     let (file, mut fields) = match form.held_to("RepresentationUpload") {
         Ok(held) => held,
         Err(problems) => return bad(problems),
@@ -1208,6 +1235,90 @@ async fn added(archivist: &Archivist, resource_id: &str, sent: Sent) -> Response
         ),
         Err(why) => unaddable(why),
     }
+}
+
+/// Give a content of a resource the anchored text that `form` is, which
+/// `principal` sent, and answer it. The caller holds the resource, whose view is
+/// `view`.
+async fn text_added(
+    archivist: &Archivist,
+    resource_id: &str,
+    principal: &str,
+    view: Object,
+    form: Form,
+) -> Response {
+    let stated = Value::Object(form.as_an_object());
+    let (bytes, fields) = match form.held_to("AnchoredTextUpload") {
+        Ok(held) => held,
+        Err(problems) => return bad(problems),
+    };
+    let AnchoredTextUpload {
+        // The schema admits one of each.
+        format: _,
+        rel: _,
+        content_checksum,
+        replaces,
+        job_id,
+        attempt,
+        language,
+        instrument: _,
+        file: _,
+    } = match xynolog::read_as(stated) {
+        Ok(stated) => stated,
+        Err(problems) => return bad(problems),
+    };
+    let instrument = match made_with(&fields, AnchoredTextUploadField::Instrument.name()) {
+        Ok(instrument) => instrument,
+        Err(why) => return bad(why),
+    };
+    let attempt = match attempt.as_deref().map(attempt_in).transpose() {
+        Ok(attempt) => attempt,
+        Err(why) => return bad(why),
+    };
+    let job = match ForJob::named(job_id, attempt) {
+        Ok(job) => job,
+        Err(why) => return text_unfit(&why),
+    };
+    let sent = SentText {
+        bytes,
+        content_checksum,
+        replaces,
+        job,
+        language,
+        instrument,
+    };
+    let _files = archivist.files.read().await;
+    match anchored::add(archivist, principal, resource_id, view, sent).await {
+        Ok(representation) => json_reply(
+            StatusCode::OK,
+            &AddRepresentationResponse { representation },
+        ),
+        Err(NoTextAdded::ForItsJob(why)) => text_unfit(&why),
+        Err(NoTextAdded::Unfit(why)) => bad(why),
+        Err(NoTextAdded::Replaced(why)) => error(StatusCode::CONFLICT, &why),
+        Err(NoTextAdded::Failed(refusal)) => unaddable(Unaddable::Failed(refusal)),
+    }
+}
+
+/// The refusal of an anchored text that is not one its sender may add for its job.
+fn text_unfit(why: &Unfit) -> Response {
+    let status = match why {
+        Unfit::Unassigned { .. } | Unfit::HeldBy { .. } | Unfit::NotOpen { .. } => {
+            StatusCode::PRECONDITION_FAILED
+        }
+        _ => StatusCode::BAD_REQUEST,
+    };
+    error(status, &why.of_a_text())
+}
+
+/// What the field `instrument` of an upload says it was made with. A blank one is
+/// refused: it is no list.
+fn made_with(
+    fields: &HashMap<String, String>,
+    instrument: &str,
+) -> Result<Option<Vec<Instrument>>, String> {
+    let sent = fields.get(instrument);
+    sent.map(|sent| said_made_with(sent)).transpose()
 }
 
 async fn put_message(
@@ -1247,14 +1358,12 @@ async fn said(
         format,
         prior_turn_id,
         run_id,
-        // A blank one is refused: it is no list.
         instrument: _,
     } = match xynolog::read_as(stated) {
         Ok(stated) => stated,
         Err(problems) => return bad(problems),
     };
-    let instrument = fields.get(MessageUploadField::Instrument.name());
-    let instrument = match instrument.map(|sent| said_made_with(sent)).transpose() {
+    let instrument = match made_with(&fields, MessageUploadField::Instrument.name()) {
         Ok(instrument) => instrument,
         Err(why) => return bad(why),
     };
@@ -1264,6 +1373,9 @@ async fn said(
     let base = base_media_type(&format);
     if capabilities_of(&base).is_none() {
         return bad(archivist_messages_http_message_unsupported_media(&base));
+    }
+    if anchored::is_its_media_type(&base) {
+        return bad(archivist_messages_http_message_anchored_text_type(&base));
     }
     let not_an_id = |name| bad(archivist_messages_http_message_not_an_id(name));
     let Ok(conversation_id) = ConversationId::new(conversation_id) else {
@@ -1354,190 +1466,6 @@ async fn given(archivist: &Archivist, sent: Attributed) -> Response {
     }
 }
 
-/// The whole body of a request, as JSON, from an admitted caller, of no
-/// more than `limit` bytes. A body whose length says it is more is refused
-/// before any of it is read. Otherwise the body is taken before anything is
-/// answered: a caller still sending when the answer closes the connection
-/// reads no answer.
-async fn admitted_json(
-    surface: &Surface,
-    request: Request,
-    limit: usize,
-) -> Result<Value, Box<Response>> {
-    let (parts, body) = request.into_parts();
-    let declared = parts
-        .headers
-        .get(header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u64>().ok());
-    if declared.is_some_and(|length| length > limit as u64) {
-        return Err(Box::new(too_large(limit)));
-    }
-    // Past the limit, or cut off: either way no body of at most `limit` bytes arrived.
-    let bytes = axum::body::to_bytes(body, limit).await;
-    if let Some(refusal) = refusal(surface, &parts.headers).await {
-        return Err(Box::new(refusal));
-    }
-    let Ok(bytes) = bytes else {
-        return Err(Box::new(too_large(limit)));
-    };
-    serde_json::from_slice(&bytes).map_err(|_| Box::new(bad("The body is not JSON")))
-}
-
-fn too_large(limit: usize) -> Response {
-    error(
-        StatusCode::PAYLOAD_TOO_LARGE,
-        &format!("The body is larger than {limit} bytes, this operation's maxBodyBytes"),
-    )
-}
-
-fn is_checksum(text: &str) -> bool {
-    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-fn no_content() -> Response {
-    StatusCode::NO_CONTENT.into_response()
-}
-
-async fn store_anchored_text(
-    State(surface): Shared,
-    Path(resource_id): Path<String>,
-    request: Request,
-) -> Response {
-    let write = match admitted_json(&surface, request, surface.limits.anchored_text).await {
-        Ok(write) => write,
-        Err(answer) => return *answer,
-    };
-    if let Some(problems) = xynolog_core::spec::problems("AnchoredTextWrite", &write) {
-        return bad(archivist_messages_http_anchored_text_not_a_write(&problems));
-    }
-    if !ids::is_safe(&resource_id) {
-        return error(
-            StatusCode::NOT_FOUND,
-            &archivist_messages_http_anchored_text_write_not_found(),
-        );
-    }
-    let (Some(checksum), Some(entry)) = (
-        write["contentChecksum"].as_str(),
-        write["entry"].as_object(),
-    ) else {
-        return bad(archivist_messages_http_anchored_text_not_a_write(
-            "its contentChecksum is not text, or its entry is not an object",
-        ));
-    };
-    match anchored::store(&surface.archivist, &resource_id, checksum, entry) {
-        Ok(anchored::Checked::Done(())) => no_content(),
-        Ok(anchored::Checked::Unheld) => error(
-            StatusCode::NOT_FOUND,
-            &archivist_messages_http_anchored_text_write_not_found(),
-        ),
-        Ok(anchored::Checked::Stale(has)) => stale(has.as_deref(), checksum),
-        Err(refusal) => {
-            xynolog_logging::error(
-                "Anchored-text entry not stored",
-                json!({ "component": "archivist", "resourceId": resource_id, "error": refusal.message }),
-            );
-            error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
-        }
-    }
-}
-
-/// The content a caller read is not the resource's: the answer names the
-/// checksum the resource's content has.
-fn stale(has: Option<&str>, checksum: &str) -> Response {
-    error(
-        StatusCode::CONFLICT,
-        &match has {
-            Some(has) => format!(
-                "The resource's content is {has}, not {checksum}: derive its text from what it is now"
-            ),
-            None => format!("The resource has no content to be {checksum}"),
-        },
-    )
-}
-
-async fn stored_anchored_text(
-    State(surface): Shared,
-    Path(resource_id): Path<String>,
-    Query(query): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-) -> Response {
-    if let Some(refusal) = refusal(&surface, &headers).await {
-        return refusal;
-    }
-    let Some(checksum) = query
-        .get("contentChecksum")
-        .filter(|c| is_checksum(c))
-        .cloned()
-    else {
-        return bad("contentChecksum must be 64 lowercase hexadecimal digits");
-    };
-    if !ids::is_safe(&resource_id) {
-        return error(
-            StatusCode::NOT_FOUND,
-            &archivist_messages_http_anchored_text_stored_not_found(),
-        );
-    }
-    match anchored::stored(&surface.archivist, &resource_id, &checksum) {
-        Ok(anchored::Checked::Done(Some(entry))) => json_reply(StatusCode::OK, &entry),
-        Ok(anchored::Checked::Done(None)) => error(
-            StatusCode::NOT_FOUND,
-            &archivist_messages_http_anchored_text_no_entry(),
-        ),
-        Ok(anchored::Checked::Unheld) => error(
-            StatusCode::NOT_FOUND,
-            &archivist_messages_http_anchored_text_stored_not_found(),
-        ),
-        Ok(anchored::Checked::Stale(has)) => stale(has.as_deref(), &checksum),
-        Err(refusal) => {
-            xynolog_logging::error(
-                "Anchored-text entry read failed",
-                json!({ "component": "archivist", "resourceId": resource_id, "error": refusal.message }),
-            );
-            error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
-        }
-    }
-}
-
-async fn anchored_text_keys(State(surface): Shared, headers: HeaderMap) -> Response {
-    if let Some(refusal) = refusal(&surface, &headers).await {
-        return refusal;
-    }
-    match anchored::keys(&surface.archivist) {
-        Ok(checksums) => json_reply(StatusCode::OK, &AnchoredTextEntries { checksums }),
-        Err(refusal) => {
-            xynolog_logging::error(
-                "Anchored-text keys not listed",
-                json!({ "component": "archivist", "error": refusal.message }),
-            );
-            error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
-        }
-    }
-}
-
-async fn state_anchored_text_stamp(State(surface): Shared, request: Request) -> Response {
-    let stated = match admitted_json(&surface, request, surface.limits.stamp).await {
-        Ok(stated) => stated,
-        Err(answer) => return *answer,
-    };
-    if let Some(problems) = xynolog_core::spec::problems("AnchoredTextStamp", &stated) {
-        return bad(format!("The body is no AnchoredTextStamp: {problems}"));
-    }
-    let Some(stamp) = stated["stamp"].as_str() else {
-        return bad("The body is no AnchoredTextStamp");
-    };
-    match anchored::state_stamp(&surface.archivist, stamp) {
-        Ok(()) => no_content(),
-        Err(refusal) => {
-            xynolog_logging::error(
-                "Anchored-text stamp not stated",
-                json!({ "component": "archivist", "stamp": stamp, "error": refusal.message }),
-            );
-            error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
-        }
-    }
-}
-
 pub fn router(surface: Arc<Surface>) -> Router {
     Router::new()
         .route("/health", get(health))
@@ -1554,16 +1482,6 @@ pub fn router(surface: Arc<Surface>) -> Router {
         .route("/resources/{id}/content", get(content))
         .route("/resources/{id}/jsonld", get(described))
         .route("/resources/{id}/annotations", get(annotations))
-        .route(
-            "/resources/{id}/anchored-text",
-            get(anchored_text).put(store_anchored_text),
-        )
-        .route("/anchored-text/entries", get(anchored_text_keys))
-        .route(
-            "/resources/{id}/anchored-text/stored",
-            get(stored_anchored_text),
-        )
-        .route("/anchored-text/stamp", put(state_anchored_text_stamp))
         .route("/conversations/{conversationId}", get(conversation))
         .route(
             "/conversations/{conversationId}/runs/{runId}",

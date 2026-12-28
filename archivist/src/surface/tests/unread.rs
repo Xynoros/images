@@ -2,6 +2,7 @@
 //! the log that is no event, a view, a directory of views, the content.
 
 use super::{Kb, PERSON, PICTURE, PLACE, addition, by_hand, object, upload};
+use crate::jobs::testing::{stands, taken};
 use crate::surface::{added, content_of, recorded};
 use crate::{browse, bus};
 use axum::http::{HeaderMap, StatusCode};
@@ -12,7 +13,7 @@ use std::path::Path;
 use xynolog::bus::operation;
 use xynolog::channels::{
     BrowseAnnotationHistoryRequested, BrowseAnnotationRequested, BrowseDirectoryRequested,
-    BrowseEventsRequested, BrowseResourcesRequested, Channel, JobAssign, MarkAdded, MarkCommit,
+    BrowseEventsRequested, BrowseResourcesRequested, Channel, MarkAdded, MarkCommit,
     YieldCloneTokenRequested, YieldCreate,
 };
 use xynolog::service_texts::{
@@ -32,19 +33,6 @@ pub(super) async fn asked(kb: &Kb, channel: &str, command: Value) -> Result<Valu
         true => Ok(reply.payload),
         false => Err(reply.payload),
     }
-}
-
-/// Assign `job-1`, a job of `SOFTWARE`'s that `PERSON` asked for, on `resource`.
-async fn assign(kb: &Kb, resource: &str) {
-    let assigned = json!({
-        "_userId": SOFTWARE,
-        "resourceId": resource,
-        "jobId": "job-1",
-        "jobType": "mark",
-        "holder": SOFTWARE,
-        "requester": PERSON,
-    });
-    bus::handle(&kb.archivist, JobAssign::NAME, &object(assigned)).await;
 }
 
 pub(super) fn annotation(id: &str, resource: &str) -> Value {
@@ -85,7 +73,8 @@ fn a_line_that_lacks_a_member_of_an_event_is_passed_over_by_every_reader() {
     by_hand(async {
         let kb = Kb::new();
         let resource = annotated(&kb).await;
-        assign(&kb, &resource).await;
+        let does = json!({ "jobType": "mark" });
+        let attempt = taken(&kb.archivist, &resource, "job-1", SOFTWARE, does).await;
         let events = || kb.events_of(&resource);
         let recorded = events();
         assert_eq!(recorded.len(), 3);
@@ -131,10 +120,13 @@ fn a_line_that_lacks_a_member_of_an_event_is_passed_over_by_every_reader() {
             all.expect("its events are answered")["response"]["total"],
             json!(3)
         );
+        let job = stands(&kb.archivist, &resource, "job-1").await;
+        assert_eq!(job["count"], json!(1));
         let by_job = json!({
             "_userId": SOFTWARE,
             "resourceId": resource,
             "jobId": "job-1",
+            "attempt": attempt,
             "annotations": [annotation("ann-2", &resource)],
         });
         asked(&kb, MarkCommit::NAME, by_job)
@@ -269,7 +261,10 @@ fn a_request_reads_of_a_log_what_it_needs_and_no_more() {
     by_hand(async {
         let kb = Kb::new();
         let resource = annotated(&kb).await;
-        assign(&kb, &resource).await;
+        let does = json!({ "jobType": "mark" });
+        let attempt = taken(&kb.archivist, &resource, "job-1", SOFTWARE, does).await;
+        let does = json!({ "jobType": "yield", "yields": "resource" });
+        let making = taken(&kb.archivist, &resource, "job-2", SOFTWARE, does).await;
         let stream = StreamName::Resource(resource.parse().expect("it is a resource's id"));
         let log = kb.archivist.record().log.stream_dir(&stream);
         unreadable(&log.join(archivist_layout_event_file_name(2)));
@@ -285,7 +280,7 @@ fn a_request_reads_of_a_log_what_it_needs_and_no_more() {
         assert_eq!(events(json!({ "limit": 2 })).await, Ok(json!(2)));
         let of_a_type = json!({ "limit": 1, "type": MarkAdded::NAME });
         assert_eq!(events(of_a_type).await, Ok(json!(1)));
-        for all in [json!({}), json!({ "limit": 4 }), json!({ "limit": 0 })] {
+        for all in [json!({}), json!({ "limit": 5 }), json!({ "limit": 0 })] {
             assert!(events(all.clone()).await.is_err(), "{all}");
         }
         let summary = SHOWN.to_owned() + ".md";
@@ -295,11 +290,12 @@ fn a_request_reads_of_a_log_what_it_needs_and_no_more() {
             "name": "A summary",
             "storageUri": summary,
             "format": "text/markdown",
-            "jobId": "job-1",
+            "jobId": "job-2",
+            "attempt": making,
             "generatedFrom": { "resourceId": resource },
         });
         let made = asked(&kb, YieldCreate::NAME, of_the_job).await;
-        assert!(made.is_ok(), "{made:?}");
+        assert!(made.is_err(), "{made:?}");
         let again = [("storageUri", SHOWN), ("format", "image/png")];
         let again = recorded(&kb.archivist, upload(SHOWN, &again, PICTURE, &[])).await;
         assert_eq!(again.status(), StatusCode::OK);
@@ -311,12 +307,14 @@ fn a_request_reads_of_a_log_what_it_needs_and_no_more() {
             "_userId": SOFTWARE,
             "resourceId": resource,
             "jobId": "job-1",
+            "attempt": attempt,
             "annotations": [annotation("ann-2", &resource)],
         });
         let batch = asked(&kb, MarkCommit::NAME, by_job).await;
         assert!(batch.is_err(), "{batch:?}");
         std::fs::remove_file(log.join(archivist_layout_event_file_name(2))).expect("removed");
-        assert_eq!(kb.events_of(&resource).len(), 3);
+        assert_eq!(kb.events_of(&resource).len(), 4);
+        assert_eq!(kb.archivist.streams().expect("they are listed").len(), 1);
     });
 }
 

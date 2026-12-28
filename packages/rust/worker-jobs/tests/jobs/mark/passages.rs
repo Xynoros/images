@@ -40,24 +40,22 @@ async fn a_highlighting_job_commits_a_highlight_of_each_passage_and_reports_as_d
         assert!(annotation.get("body").is_none());
     }
     // D15: the job's result is its counts.
-    assert_eq!(ran.result(), json!({ "found": 2, "persisted": 2 }));
-    // D17: loading at 10, analyzing at 30, the count after the piece, and the end. Every report repeats what the job
-    // was asked with.
-    let echo = json!({ "requestParams": [{ "label": "density", "value": "5" }] });
+    assert_eq!(ran.result(), json!({ "found": 2 }));
+    // D17: loading at 10, analyzing at 30, the count after the piece, and the end.
     assert_eq!(
         rig.reports(),
         [
-            report(10, json!({ "code": "loading" }), echo.clone()),
-            report(30, json!({ "code": "analyzing" }), echo.clone()),
+            report(10, json!({ "code": "loading" }), json!({})),
+            report(30, json!({ "code": "analyzing" }), json!({})),
             report(
                 60,
                 json!({ "code": "creating-annotations", "count": 2 }),
-                echo.clone()
+                json!({})
             ),
             report(
                 100,
                 json!({ "code": "complete-created", "count": 2, "motivation": "highlighting" }),
-                echo,
+                json!({}),
             ),
         ]
     );
@@ -86,7 +84,7 @@ async fn a_comment_s_body_is_a_list_of_one_textual_body_in_the_job_s_language_or
             annotation["body"],
             json!([textual("interesting point", "commenting", Some(language))])
         );
-        assert_eq!(ran.result(), json!({ "found": 1, "persisted": 1 }));
+        assert_eq!(ran.result(), json!({ "found": 1 }));
     }
 }
 
@@ -113,7 +111,7 @@ async fn an_assessment_s_body_is_one_textual_body_and_no_list() {
             annotation["body"],
             textual("dubious", "assessing", Some(language))
         );
-        assert_eq!(ran.result(), json!({ "found": 1, "persisted": 1 }));
+        assert_eq!(ran.result(), json!({ "found": 1 }));
     }
 }
 
@@ -169,7 +167,7 @@ async fn an_annotation_says_nothing_of_its_making_and_its_batch_says_what_the_jo
 async fn two_highlights_of_a_pdf_at_two_places_are_two_annotations() {
     // A span of a PDF has no position selector (D10). Two that differ only in where they are must not be taken for one.
     let run_at = |start: u64, end: u64, x: u64, y: u64, width: u64| json!({ "start": start, "end": end, "page": 1, "x": x, "y": y, "width": width, "height": 12 });
-    let rig = Rig::of_pdf(json!({
+    let outcome = json!({
         "kind": "extracted",
         "method": "pdf-text-layer",
         "text": "alpha beta\ngamma alpha",
@@ -177,7 +175,8 @@ async fn two_highlights_of_a_pdf_at_two_places_are_two_annotations() {
             run_at(0, 5, 72, 720, 40), run_at(6, 10, 118, 720, 34),
             run_at(11, 16, 72, 700, 45), run_at(17, 22, 125, 700, 42),
         ],
-    }));
+    });
+    let rig = Rig::of_pdf().with_text(outcome);
     let model = Model::saying(vec![vec![
         json!({ "exact": "alpha", "suffix": " beta" }),
         json!({ "exact": "alpha", "prefix": "gamma " }),
@@ -204,7 +203,7 @@ async fn two_highlights_of_a_pdf_at_two_places_are_two_annotations() {
             .iter()
             .all(|annotation| selector(annotation, "TextPositionSelector").is_none())
     );
-    assert_eq!(ran.result(), json!({ "found": 2, "persisted": 2 }));
+    assert_eq!(ran.result(), json!({ "found": 2 }));
 }
 
 // ── what is anchored, and where ─────────────────────────────────────────
@@ -275,7 +274,7 @@ async fn each_piece_is_committed_as_it_lands_and_a_span_two_pieces_both_see_is_c
 
     assert_eq!(words_of(&rig.batches()), [["marker 001"], ["marker 002"]]);
     // Counted twice as found, and committed once.
-    assert_eq!(ran.result(), json!({ "found": 3, "persisted": 2 }));
+    assert_eq!(ran.result(), json!({ "found": 3 }));
     let stood: Vec<_> = cuts
         .iter()
         .zip([(1, 1), (3, 2), (3, 2), (3, 2), (3, 2), (3, 2)])
@@ -311,7 +310,7 @@ async fn two_proposals_alike_in_one_piece_are_one_annotation_and_two_comments_on
     ];
     let ran = rig.ran(highlighting(), &Model::saying(vec![twice])).await;
     assert_eq!(words_of(&rig.batches()), [["one phrase"]]);
-    assert_eq!(ran.result(), json!({ "found": 2, "persisted": 1 }));
+    assert_eq!(ran.result(), json!({ "found": 2 }));
 
     // D5: alike in motivation, place and body. These differ in body.
     let rig = Rig::of("A critical finding.");
@@ -334,67 +333,16 @@ async fn two_proposals_alike_in_one_piece_are_one_annotation_and_two_comments_on
         bodies,
         ["first", "second"].map(|said| json!([textual(said, "commenting", Some("en"))]))
     );
-    assert_eq!(ran.result(), json!({ "found": 2, "persisted": 2 }));
+    assert_eq!(ran.result(), json!({ "found": 2 }));
 }
 
 // ── D17: what a job of one unit reports ─────────────────────────────────
 
 #[tokio::test(start_paused = true)]
-async fn every_report_repeats_the_job_s_instructions_tone_and_density_in_that_order() {
+async fn a_job_s_reports_say_what_it_is_doing_and_where_it_stands_and_nothing_of_what_it_was_asked()
+{
     let rig = Rig::of("A critical finding.");
-    let params = json!({
-        "motivation": "commenting", "instructions": "Focus on methodology", "tone": "scholarly",
-        "density": 5,
-    });
-    let model = Model::saying(vec![vec![
-        json!({ "exact": "critical", "comment": "note" }),
-    ]]);
-
-    rig.ran(params, &model).await.result();
-
-    let echo = json!([
-        { "label": "instructions", "value": "Focus on methodology" },
-        { "label": "tone", "value": "scholarly" },
-        { "label": "density", "value": "5" },
-    ]);
-    let reports = rig.reports();
-    assert_eq!(reports.len(), 4);
-    assert!(
-        reports.iter().all(|said| said["requestParams"] == echo),
-        "{reports:?}"
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn what_is_repeated_is_the_job_s_own_words_less_the_white_space_at_their_ends_and_a_density_as_json_writes_it()
- {
-    let rig = Rig::of("A critical finding.");
-    // The next line (U+0085) is white space, and the byte order mark (U+FEFF) is not.
-    let params = json!({
-        "motivation": "highlighting", "density": 2.5,
-        "instructions": "\u{85}  Mark the Führer-era citations \u{feff} \u{2003}",
-    });
-
-    rig.ran(params, &Model::finding_nothing()).await.result();
-
-    assert_eq!(
-        rig.reports()[0],
-        report(
-            10,
-            json!({ "code": "loading" }),
-            json!({ "requestParams": [
-                { "label": "instructions", "value": "Mark the Führer-era citations \u{feff}" },
-                { "label": "density", "value": "2.5" },
-            ] }),
-        )
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_job_asked_with_nothing_to_repeat_states_no_request_params_and_blank_instructions_are_nothing()
- {
-    let rig = Rig::of("A critical finding.");
-    let params = json!({ "motivation": "assessing", "instructions": " \n\t" });
+    let params = json!({ "motivation": "assessing", "instructions": "Be fair", "density": 5 });
     let model = Model::saying(vec![vec![
         json!({ "exact": "critical", "assessment": "weak" }),
     ]]);
@@ -458,11 +406,7 @@ async fn what_was_proposed_is_found_and_what_made_no_annotation_is_an_error_on_t
             .await;
         // Five proposed, two recorded, three that made nothing. A job of one motivation says nothing of categories or of
         // pieces kept under-reported.
-        assert_eq!(
-            ran.result(),
-            json!({ "found": 5, "persisted": 2, "errors": 3 }),
-            "{unit}"
-        );
+        assert_eq!(ran.result(), json!({ "found": 5, "errors": 3 }), "{unit}");
         // The cursor carries the same three: one observation of one piece.
         let [(_, cursors)] = &rig.checkpoints()[..] else {
             panic!("{unit}: one checkpoint")
@@ -487,11 +431,7 @@ async fn a_resumed_job_s_counts_begin_at_its_unit_s_cursor_and_nothing_before_it
             .resumed(json!({ "motivation": unit }), left, &model)
             .await;
 
-        assert_eq!(
-            ran.result(),
-            json!({ "found": 6, "persisted": 3, "errors": 3 }),
-            "{unit}"
-        );
+        assert_eq!(ran.result(), json!({ "found": 6, "errors": 3 }), "{unit}");
         assert!(model.prompts()[0].contains("gamma delta"));
         assert!(!model.prompts()[0].contains("alpha"));
         // Its first piece is cut at seven tenths of the cursor's size. The cursor of every unit the record names is
@@ -514,10 +454,7 @@ async fn a_unit_whose_cursor_stands_at_the_end_asks_nothing_and_is_counted_by_it
     let ran = rig.resumed(highlighting(), ended, &model).await;
 
     assert_eq!(model.asked(), []);
-    assert_eq!(
-        ran.result(),
-        json!({ "found": 4, "persisted": 2, "errors": 2 })
-    );
+    assert_eq!(ran.result(), json!({ "found": 4, "errors": 2 }));
     // Nothing was stated by this attempt, so a failure would have carried nothing.
     assert_eq!((rig.checkpoints(), &ran.stood), (vec![], &json!({})));
 }

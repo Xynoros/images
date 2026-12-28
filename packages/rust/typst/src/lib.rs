@@ -18,17 +18,17 @@
 //! compiler has [`PDF_COMPILE_TIMEOUT`], after which it is ended and the
 //! source is as one refused: a source of 64000 tokens of prose compiles in
 //! under a fifth of a second, so one that reaches it is at fault, and is not
-//! only long. One that has the compiler ask for more than [`LARGEST_MEMORY`]
-//! is refused too, in what the compiler said as it ended. And a source
-//! reaches nothing but itself: the compiler reads no file outside the
+//! only long. One that has the compiler ask for more than [`LARGEST_MEMORY`],
+//! or print more than [`LARGEST_PDF`], is as one refused too, and so is one
+//! whose compiler ends by itself before it has said whether it compiles. And a
+//! source reaches nothing but itself: the compiler reads no file outside the
 //! source's directory, is told nothing of the Worker's environment, and is
 //! given a proxy that refuses every fetch of a package.
 //!
 //! **What fails.** A compiler that can't be run, and one that exits well and
-//! prints no PDF, more than [`LARGEST_PDF`], or anything other than what it
-//! was asked, is [`CompilerFailed`]: the source is not at fault, and no
-//! repair of it would help. A caller who stops waiting for a compile ends the
-//! program making it.
+//! prints no PDF, or anything other than what it was asked, is
+//! [`CompilerFailed`]: the source is not at fault, and no repair of it would
+//! help. A caller who stops waiting for a compile ends the program making it.
 //!
 //! **Where a cited claim ended.** A PDF that cites is compiled with the end
 //! of each claim marked, and the compiler is then asked where each mark
@@ -45,12 +45,12 @@
 use serde::Deserialize;
 use std::fmt;
 use std::io::ErrorKind;
-use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
-use std::process::ExitStatus;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
-use xynolog::service_texts::worker_messages_said_compile_timed_out;
+use xynolog::service_texts::{
+    worker_messages_said_compile_outgrew, worker_messages_said_compile_timed_out,
+};
 use xynolog::text_offsets::Offsets;
 use xynolog::timing::PDF_COMPILE_TIMEOUT;
 use xynolog_bounded_program::{Asked, Limits, Program, Unanswered};
@@ -88,12 +88,17 @@ const SOURCE: &str = "doc.typ";
 /// The label every mark carries, and the one the compiler is asked about.
 const LABEL: &str = "xynolog-citation";
 
+/// The status the compiler exits with where it refuses a source. It ends any
+/// other way before it has said whether the source compiles, as where it is
+/// refused memory.
+const REFUSES: i32 = 1;
+
 /// How many characters of what the compiler printed a failure quotes.
 const QUOTED: usize = 400;
 
 /// A source the compiler refused, by what the compiler said: its standard
-/// error as it said it, or where it said nothing there, the status it exited
-/// with. Of a source still compiling after [`PDF_COMPILE_TIMEOUT`], it says so.
+/// error, as it said it. Of a source whose compile was ended, or ended by
+/// itself, it says that (WORKER-SERVICE.md Y19).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused(pub String);
 
@@ -224,7 +229,7 @@ impl TypstCompiler {
     }
 
     /// What the program prints on its standard output, asked `arguments`
-    /// where `source` is, or what it said where it exited with a failure.
+    /// where `source` is, or what is said of a source it did not compile.
     async fn run(
         &self,
         source: &str,
@@ -232,6 +237,8 @@ impl TypstCompiler {
     ) -> Result<Result<Vec<u8>, Refused>, CompilerFailed> {
         let ran = self
             .program
+            .turn()
+            .await
             .answer(Asked {
                 arguments,
                 files: vec![(SOURCE, source.as_bytes().to_vec())],
@@ -240,19 +247,16 @@ impl TypstCompiler {
             .await;
         let refused = match ran {
             Ok(printed) => return Ok(Ok(printed)),
-            Err(Unanswered::Failed { status, said }) if said.is_empty() => format!(
-                "{PROGRAM} exited with status {} and said nothing",
-                number_of(status)
-            ),
-            Err(Unanswered::Failed { said, .. }) => String::from_utf8_lossy(&said).into_owned(),
+            Err(Unanswered::Failed { status, said })
+                if status.code() == Some(REFUSES) && !said.is_empty() =>
+            {
+                String::from_utf8_lossy(&said).into_owned()
+            }
+            Err(Unanswered::Failed { .. } | Unanswered::TooMuchOutput) => {
+                worker_messages_said_compile_outgrew()
+            }
             Err(Unanswered::OutOfTime) => {
                 worker_messages_said_compile_timed_out(&PDF_COMPILE_TIMEOUT.as_secs().to_string())
-            }
-            Err(Unanswered::TooMuchOutput) => {
-                return Err(CompilerFailed(format!(
-                    "`{PROGRAM} {}` printed more than {LARGEST_PDF} bytes",
-                    arguments[0]
-                )));
             }
             Err(Unanswered::NoDirectory(error)) => {
                 return Err(CompilerFailed(format!(
@@ -279,16 +283,6 @@ impl TypstCompiler {
         };
         Ok(Err(Refused(refused)))
     }
-}
-
-/// The status a program exited with; of one that a signal ended, the signal's
-/// number, negated.
-fn number_of(status: ExitStatus) -> i32 {
-    status.code().unwrap_or_else(|| {
-        -status
-            .signal()
-            .expect("a program that exited with no status was ended by a signal")
-    })
 }
 
 /// The mark of the end numbered `citation`: a point the compiler records

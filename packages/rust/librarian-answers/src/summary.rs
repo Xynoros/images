@@ -1,6 +1,7 @@
 //! An annotation's summary: what a model says of a passage where it stands.
 
 use xynolog::annotations::entity_types;
+use xynolog::client::XynologClient;
 use xynolog::types::{
     ContextualSummaryResponse, ContextualSummaryResponseContext,
     ContextualSummaryResponseRelevantFields, GatherSummaryRequest,
@@ -10,20 +11,23 @@ use xynolog_service::content::ContentReads;
 
 use crate::gathering::{Ungathered, refuse_on_another_resource};
 use crate::prompts::{AnnotationSummary, NEAR};
-use crate::reads::{AnchoredText, Record};
+use crate::reads::{Record, SmeltWaits};
 use crate::replies::ask_for_text;
 use crate::resource_text::text_of;
+use crate::settling::Settling;
 use crate::window::annotation_context;
 
 /// The summary of the annotation a `gather:summary-requested` names, with
 /// the passage it is of. Nothing here is gone without: what is not there,
-/// and what fails, each fail the request.
+/// and what fails, each fail the request. What it waits for the text is what
+/// is left of `settling`.
 pub async fn summarize(
     request: &GatherSummaryRequest,
     record: &impl Record,
     content: &impl ContentReads,
-    anchored: &impl AnchoredText,
+    client: &XynologClient,
     model: &impl InferenceClient,
+    settling: &mut Settling<'_, impl SmeltWaits>,
 ) -> Result<ContextualSummaryResponse, Ungathered> {
     let resource_id = &request.resource_id;
     let Some(held) = record.described(resource_id).await? else {
@@ -40,7 +44,7 @@ pub async fn summarize(
     refuse_on_another_resource(&annotation, resource_id)?;
 
     let resource = held.resource;
-    let Some(text) = text_of(&resource, content, anchored).await? else {
+    let Some(text) = text_of(&resource, content, client, settling).await? else {
         return Err(Ungathered::Absent(
             "Resource content not found: no text for this media (not decoded, and no derived text yet)"
                 .to_owned(),

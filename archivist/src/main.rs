@@ -14,6 +14,7 @@ mod bus;
 mod commands;
 mod content;
 mod conversations;
+mod jobs;
 mod locks;
 mod representations;
 mod serve;
@@ -275,12 +276,7 @@ async fn serve(
         json!({ "component": "archivist", "port": port }),
     );
     xynolog_logging::info("Archivist serving", json!({ "component": "archivist" }));
-    let stopping = archivist.clone();
-    serve::serve(listener, surface::router(surface), async move {
-        stop_signal().await;
-        stopping.smelt.stop_waiting();
-    })
-    .await;
+    serve::serve(listener, surface::router(surface), stop_signal()).await;
     xynolog_logging::info("Shutting down", json!({ "component": "archivist" }));
     staging.dispose().await;
     Ok(())

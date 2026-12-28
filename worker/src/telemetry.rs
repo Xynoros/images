@@ -13,16 +13,18 @@ use xynolog::claims::HeldJob;
 use xynolog::types::{JobId, KbDid, ResourceId};
 use xynolog_worker_jobs::mark::motivation_of;
 use xynolog_worker_jobs::telemetry::{of_kb, spanning};
+use xynolog_worker_jobs::work::yields_of;
 
 const OUTCOME: &str = "xynolog.job.outcome";
 const DURATION: &str = "xynolog.job.duration";
 
-/// How a held job ended. A job that was declined is one that completed.
+/// How an attempt at a job ended. A job that was declined is one that
+/// completed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum JobOutcome {
     Completed,
     Failed,
-    Cancelled,
+    Released,
 }
 
 impl JobOutcome {
@@ -30,7 +32,7 @@ impl JobOutcome {
         match self {
             JobOutcome::Completed => "completed",
             JobOutcome::Failed => "failed",
-            JobOutcome::Cancelled => "cancelled",
+            JobOutcome::Released => "released",
         }
     }
 }
@@ -49,12 +51,10 @@ impl NamedJob {
         let record = job.record();
         let job_type = record.job_type.as_str();
         let mut filed = vec![of_kb(kb), KeyValue::new("job.type", job_type)];
-        if let HeldJob::Mark(job) = job {
-            filed.push(KeyValue::new(
-                "job.motivation",
-                motivation_of(job.description()),
-            ));
-        }
+        filed.push(match job {
+            HeldJob::Mark(job) => KeyValue::new("job.motivation", motivation_of(job.description())),
+            HeldJob::Yield(job) => KeyValue::new("job.yields", yields_of(job.description())),
+        });
         NamedJob {
             job_type,
             job_id: record.job_id.clone(),
@@ -63,12 +63,12 @@ impl NamedJob {
         }
     }
 
-    /// `held`, everything done of the job from its claim to its settle, in
-    /// the job's span: a failure it ends with is the span's.
-    pub(crate) async fn in_its_span<Settled, Failure: std::error::Error + 'static>(
+    /// `held`, everything done of the job from its claim to its end, in the
+    /// job's span: a failure it ends with is the span's.
+    pub(crate) async fn in_its_span<Outcome, Failure: std::error::Error + 'static>(
         &self,
-        held: impl Future<Output = Result<Settled, Failure>>,
-    ) -> Result<Settled, Failure> {
+        held: impl Future<Output = Result<Outcome, Failure>>,
+    ) -> Result<Outcome, Failure> {
         let mut attributes = self.filed.clone();
         attributes.push(KeyValue::new("job.id", self.job_id.as_str().to_owned()));
         attributes.push(KeyValue::new(
@@ -110,7 +110,7 @@ impl Drop for Counting<'_> {
         filed.push(KeyValue::new("job.outcome", self.outcome.as_str()));
         meter
             .u64_counter(OUTCOME)
-            .with_description("The jobs a worker concluded, by how")
+            .with_description("The attempts a worker ended, by how")
             .build()
             .add(1, &filed);
         meter

@@ -3,10 +3,11 @@ name = "xynolog-pdfium-reader"
 edition = "2024"
 publish = false
 license = "Apache-2.0"
-description = "The Smelter's PDF reader: it asks the xynolog-pdfium program, run once for each question about a document. No unsafe code, and PDFium is not linked."
+description = "The Worker's PDF reader: it asks the xynolog-pdfium program, run once for each question about a document. No unsafe code, and PDFium is not linked."
 
 [dependencies]
 tokio = { workspace = true, features = ["rt", "sync"] }
+xynolog.workspace = true
 xynolog-bounded-program.workspace = true
 xynolog-pdf-text.workspace = true
 

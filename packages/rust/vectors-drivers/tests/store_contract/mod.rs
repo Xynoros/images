@@ -28,8 +28,8 @@ use xynolog_protocol_data::{
     VectorsStoreCasesWritesItem as Write, vectors_payload_cases, vectors_store_cases,
 };
 use xynolog_vectors::store::{
-    AnnotationPayload, AnnotationStamp, Declined, EmbeddingChunk, ResourceStamp, SearchFilter,
-    SearchOptions, VectorSearchResult, VectorStore,
+    AnnotationPayload, AnnotationStamp, Declined, EmbeddingChunk, ResourcePayload, ResourceStamp,
+    SearchFilter, SearchOptions, VectorSearchResult, VectorStore,
 };
 
 /// How closely a score is compared: the tables state one to six decimal places.
@@ -85,10 +85,13 @@ where
                     .upsert_resource_vectors(
                         &resource_id,
                         &chunks,
-                        &given.content_checksum,
-                        &given.media_type,
-                        &given.entity_types,
-                        given.machine_read == Some(true),
+                        &ResourcePayload {
+                            content_checksum: given.content_checksum.clone(),
+                            anchored_text_checksum: given.anchored_text_checksum.clone(),
+                            media_type: given.media_type.clone(),
+                            entity_types: given.entity_types.clone(),
+                            machine_read: given.machine_read == Some(true),
+                        },
                     )
                     .await
                     .expect("the put is written");
@@ -186,6 +189,7 @@ where
                 let resource_id = resource(&given.resource_id);
                 let declined = Declined {
                     content_checksum: given.content_checksum.clone(),
+                    anchored_text_checksum: given.anchored_text_checksum.clone(),
                     media_type: given.media_type.clone(),
                     reason: given.reason.clone(),
                 };
@@ -324,10 +328,13 @@ async fn written<S: VectorStore>(store: &S, write: &Write) {
                 .upsert_resource_vectors(
                     &resource(&put.resource_id),
                     &chunks,
-                    &put.content_checksum,
-                    &put.media_type,
-                    &put.entity_types,
-                    put.machine_read.is_some(),
+                    &ResourcePayload {
+                        content_checksum: put.content_checksum.clone(),
+                        anchored_text_checksum: put.anchored_text_checksum.clone(),
+                        media_type: put.media_type.clone(),
+                        entity_types: put.entity_types.clone(),
+                        machine_read: put.machine_read.is_some(),
+                    },
                 )
                 .await
         }
@@ -378,6 +385,7 @@ async fn written<S: VectorStore>(store: &S, write: &Write) {
         Write::ResourceDeclined(declined) => {
             let remembered = Declined {
                 content_checksum: declined.content_checksum.clone(),
+                anchored_text_checksum: declined.anchored_text_checksum.clone(),
                 media_type: declined.media_type.clone(),
                 reason: declined.reason.clone(),
             };
@@ -499,11 +507,14 @@ async fn answered<S: VectorStore>(store: &S, read: &Read, what: &str) {
             let answered: BTreeMap<String, Value> = remembered
                 .iter()
                 .map(|(of, declined)| {
-                    let written = json!({
+                    let mut written = json!({
                         "contentChecksum": declined.content_checksum,
                         "mediaType": declined.media_type,
                         "reason": declined.reason,
                     });
+                    if let Some(checksum) = &declined.anchored_text_checksum {
+                        written["anchoredTextChecksum"] = json!(checksum);
+                    }
                     (of.as_str().to_owned(), written)
                 })
                 .collect();
@@ -643,6 +654,9 @@ fn written_stamp(stamp: &ResourceStamp) -> Value {
     written.insert("entityTypes".into(), json!(stamp.entity_types));
     if let Some(checksum) = &stamp.content_checksum {
         written.insert("contentChecksum".into(), json!(checksum));
+    }
+    if let Some(checksum) = &stamp.anchored_text_checksum {
+        written.insert("anchoredTextChecksum".into(), json!(checksum));
     }
     if let Some(media_type) = &stamp.media_type {
         written.insert("mediaType".into(), json!(media_type));

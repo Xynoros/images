@@ -3,18 +3,18 @@ name = "xynolog-tesseract"
 edition = "2024"
 publish = false
 license = "Apache-2.0"
-description = "The Smelter's OCR engine: the `tesseract` program, run once for each image. No unsafe code, and no library of Tesseract's is linked."
+description = "The Worker's OCR engine: the `tesseract` program, run once for each image. No unsafe code, and no library of Tesseract's is linked."
 
 [dependencies]
-# The digest of the language data, which the stamp names.
+# The digest of the language data, which the engine's version names.
 sha2.workspace = true
 tokio = { workspace = true, features = ["rt", "sync"] }
+xynolog.workspace = true
 xynolog-bounded-program.workspace = true
 xynolog-pdf-text.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros", "time"] }
-xynolog.workspace = true
-# The legible scan's image, decoded as the Smelter decodes it.
+# The legible scan's image, decoded as the Worker decodes it.
 xynolog-pdfium-reader.workspace = true
 xynolog-protocol-data.workspace = true

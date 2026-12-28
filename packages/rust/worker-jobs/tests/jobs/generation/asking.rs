@@ -11,7 +11,7 @@ use xynolog::service_texts::{
     worker_messages_errors_limits_refused, worker_messages_errors_over_window,
     worker_messages_said_limits_from_anthropic,
 };
-use xynolog::timing::GENERATION_STALL_ASSUMED_TOKENS_COUNT;
+use xynolog::timing::GENERATION_TOKENS_COUNT;
 use xynolog::types::{FailureClass, InferenceLimits, SupportedMediaType};
 use xynolog_inference::client::Limits;
 use xynolog_inference::error::{InferenceError, ProviderStatusError};
@@ -20,7 +20,7 @@ use xynolog_worker_jobs::failure::{CallError, WorkError};
 use xynolog_worker_jobs::generation::prompt::generation_prompt;
 
 use super::compiler::Compiler;
-use super::made::{DoesYieldJobs, context, generating, job, params_of, pdf_job};
+use super::made::{DoesYieldJobs, context, finding_no_text, generating, job, params_of, pdf_job};
 use super::writer::{Asked, Writer};
 use xynolog_worker_jobs::testing::recorded::{recorded_kb, spans_of};
 use xynolog_worker_jobs::testing::{Rig, window};
@@ -32,7 +32,7 @@ fn prompt_of(job: &Value, written_as: SupportedMediaType) -> String {
 #[tokio::test(start_paused = true)]
 async fn a_generation_is_one_call_for_text_with_the_job_s_length_and_temperature() {
     // Y2.
-    let assumed = GENERATION_STALL_ASSUMED_TOKENS_COUNT as u64;
+    let assumed = GENERATION_TOKENS_COUNT as u64;
     for (stated, max_tokens, temperature) in [
         (json!({ "maxTokens": 300, "temperature": 0.2 }), 300, 0.2),
         // A job that states neither is given the length the spec assumes of one and a temperature of 0.7.
@@ -226,7 +226,9 @@ async fn a_generation_is_ended_at_the_ten_minutes_every_call_to_a_model_has() {
     let (_claims, held) = rig.yielding(job(json!({}))).await;
     let began = Instant::now();
 
-    let made = rig.generated(&held, &writer, &Compiler::recording()).await;
+    let made = rig
+        .generated(&held, &writer, &Compiler::recording(), &finding_no_text())
+        .await;
 
     assert!(matches!(
         made.failure(),
@@ -249,7 +251,8 @@ async fn a_job_that_is_dropped_ends_its_generation() {
     let rig = Rig::for_a_job();
     let (_claims, held) = rig.yielding(job(json!({}))).await;
     let compiler = Compiler::recording();
-    let generating = rig.generated(&held, &writer, &compiler);
+    let readers = finding_no_text();
+    let generating = rig.generated(&held, &writer, &compiler, &readers);
     assert!(timeout(Duration::from_secs(30), generating).await.is_err());
     assert_eq!((writer.asked().len(), writer.unanswered()), (1, 1));
     assert!(rig.uploads().is_empty());

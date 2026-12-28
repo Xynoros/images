@@ -12,16 +12,17 @@ use xynolog::types::{
 use xynolog_graph::store::{EntityTypeCount, GraphConnection};
 use xynolog_librarian_answers::gathering::{Sources, Ungathered};
 use xynolog_librarian_answers::reads::{Described, Projection};
+use xynolog_librarian_answers::settling::Settling;
 use xynolog_librarian_answers::{annotation_gather, resource_gather};
 use xynolog_service::content::Content;
 
 use crate::doubles::{
-    Anchored, Around, ById, Counted, Embedding, Graph, HeldRecord, Index, Model, Served, Signal,
-    Smelt, Weave, described, id,
+    Around, ById, Counted, Embedding, Graph, HeldRecord, Index, Model, Served, Signal, Smelt, Text,
+    Texts, Weave, described, id,
 };
 use crate::table::{read, wire};
 
-/// The settle bound a test's gather is handed.
+/// The settle bound a test's request is handed.
 pub const SETTLE: Duration = Duration::from_secs(15);
 
 /// A resource whose description says where its bytes, a plain text, are
@@ -41,6 +42,16 @@ pub fn stored(resource: &str, name: &str, more: Value) -> ResourceDescriptor {
     described(resource, stated)
 }
 
+/// The same, where its bytes are a PDF's, whose text is not its bytes.
+pub fn stored_pdf(resource: &str, name: &str) -> ResourceDescriptor {
+    let display = json!({
+        "rel": "display", "mediaType": "application/pdf",
+        "storageUri": format!("file://{resource}"),
+        "checksum": checksum(resource),
+    });
+    stored(resource, name, json!({"representations": [display]}))
+}
+
 pub fn checksum(resource: &str) -> String {
     format!("sum-of-{resource}")
 }
@@ -58,7 +69,7 @@ pub fn tag(value: &str) -> Value {
 pub struct World {
     pub record: HeldRecord,
     pub content: Served,
-    pub anchored: Anchored,
+    pub texts: Texts,
     pub graph: Graph,
     pub weave: Weave,
     pub index: Index,
@@ -76,7 +87,7 @@ impl World {
         World {
             record: HeldRecord::default(),
             content: Served::default(),
-            anchored: Anchored::default(),
+            texts: Texts::none(),
             graph: Graph {
                 entity_types: Some(Vec::new()),
                 ..Graph::default()
@@ -148,6 +159,11 @@ impl World {
         );
     }
 
+    /// What a PDF says of its text each time it is asked.
+    pub fn has_text(&mut self, resource: &str, texts: &[Text]) {
+        self.texts.says(resource, &checksum(resource), texts);
+    }
+
     pub fn counts(&mut self, entity_types: &[(&str, u64)]) {
         let counts = entity_types
             .iter()
@@ -160,18 +176,34 @@ impl World {
 
     pub fn sources(
         &self,
-    ) -> Sources<'_, HeldRecord, Served, Anchored, Graph, Weave, Index, Model, Counted<Projection>>
-    {
+    ) -> Sources<'_, HeldRecord, Served, Graph, Weave, Index, Model, Counted<Projection>> {
         Sources {
             record: &self.record,
             content: &self.content,
-            anchored: &self.anchored,
+            client: &self.texts.client,
             graph: &self.graph,
             weave: &self.weave,
             vectors: &self.index,
             model: &self.model,
             degraded: &self.degraded,
         }
+    }
+
+    pub fn settling(&self) -> Settling<'_, Smelt> {
+        Settling::within(&self.smelt, SETTLE)
+    }
+
+    /// What the Smelter was waited for, in order: whose decision, and how
+    /// many seconds the wait was given.
+    pub fn waited(&self) -> Vec<(String, f64)> {
+        let asked = self.smelt.asked.all();
+        asked
+            .into_iter()
+            .map(|(resource, of, within)| {
+                assert_eq!(of, checksum(resource.as_str()));
+                (resource.to_string(), within.as_secs_f64().round())
+            })
+            .collect()
     }
 
     pub async fn around_annotation(
@@ -183,6 +215,7 @@ impl World {
             request,
             &sources,
             &self.embedding,
+            &mut self.settling(),
         ))
         .await
     }
@@ -200,8 +233,7 @@ impl World {
         sent(resource_gather::gather(
             &request,
             &sources,
-            &self.smelt,
-            SETTLE,
+            &mut self.settling(),
         ))
         .await
     }

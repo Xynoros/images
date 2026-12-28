@@ -4,174 +4,154 @@
 //! gateway refuses such a payload before it is published, so only a frame
 //! that did not pass a gateway carries one, and only a test below the bus can
 //! send it. Each case has its control: the same frame with ids that pass
-//! reaches the queue, so a silent queue is the handler's doing.
+//! reaches the queue, which is away and says so.
 
 mod support;
 
 use serde_json::{Value, json};
-use xynolog::service_texts::dispatcher_messages_refusals_job_not_found;
-use xynolog_dispatcher_handlers::handlers::Reply;
+use support::{ALICE, BOB, World, failure};
 
-const ALICE: &str = "did:web:example.org:users:alice";
+const AWAY: &str = "the broker is away";
 
-/// What the handlers answer to `payload` on `channel`, and what they asked a
-/// queue that holds nothing.
-async fn handled(channel: &str, payload: Value) -> (Vec<Reply>, Vec<String>) {
-    support::handled(Ok(Vec::new()), channel, payload).await
+/// A request, by whom, and how it is refused.
+struct Case {
+    channel: &'static str,
+    by: &'static str,
+    request: Value,
+    refused: &'static str,
 }
 
-/// The one reply, on `channel`, correlated; its message.
-fn refusal(replies: &[Reply], channel: &str) -> String {
-    let [reply] = replies else {
-        panic!("one reply, not {replies:?}");
-    };
-    assert_eq!(reply.channel, channel);
-    assert_eq!(reply.correlation_id.as_deref(), Some("c1"));
-    reply.payload["message"]
-        .as_str()
-        .expect("a failure has a message")
-        .to_owned()
+fn create(resource_id: &str) -> Value {
+    json!({ "key": "a-key", "job": {
+        "jobType": "mark", "resourceId": resource_id, "params": { "motivation": "highlighting" },
+    } })
 }
 
-fn create(resource_id: &str, user_id: &str) -> Value {
-    json!({
-        "jobType": "mark",
-        "resourceId": resource_id,
-        "params": { "motivation": "highlighting" },
-        "_userId": user_id,
-    })
+#[tokio::test(start_paused = true)]
+async fn a_request_that_carries_an_id_that_is_not_one_is_refused_before_the_queue_is_asked() {
+    let w = World::new();
+    w.queue.is_away(Some(AWAY));
+    let end = |job_id: &str| json!({ "jobId": job_id, "attempt": 1, "outcome": "completed" });
+    let of = |job_id: &str| json!({ "jobId": job_id });
+    for (case, passes) in [
+        (
+            Case {
+                channel: "job:create",
+                by: ALICE,
+                request: create(".."),
+                refused: "a job:create that is not a JobCreateCommand: ",
+            },
+            create("res-1"),
+        ),
+        (
+            Case {
+                channel: "job:create",
+                by: "alice",
+                request: create("res-1"),
+                refused: "a job:create that is not a JobCreateCommand: ",
+            },
+            create("res-1"),
+        ),
+        (
+            Case {
+                channel: "job:take",
+                by: ALICE,
+                request: json!({ "jobId": "a b", "lastAttempt": 0 }),
+                refused: "a job:take that is not a JobTakeCommand: ",
+            },
+            json!({ "jobId": "job-1", "lastAttempt": 0 }),
+        ),
+        (
+            Case {
+                channel: "job:claim",
+                by: "",
+                request: json!({ "worker": "one" }),
+                refused: "a job:claim that is not a JobClaimCommand: ",
+            },
+            json!({ "worker": "one" }),
+        ),
+        (
+            Case {
+                channel: "job:settle",
+                by: ALICE,
+                request: end("a b"),
+                refused: "a job:settle that is not a JobSettleCommand: ",
+            },
+            end("job-1"),
+        ),
+        // A cancellation names its job, whatever else it states.
+        (
+            Case {
+                channel: "job:cancel-requested",
+                by: ALICE,
+                request: json!({}),
+                refused: "a job:cancel-requested that is not a JobCancelRequest: ",
+            },
+            of("job-1"),
+        ),
+        (
+            Case {
+                channel: "job:cancel-requested",
+                by: ALICE,
+                request: of(""),
+                refused: "a job:cancel-requested that is not a JobCancelRequest: ",
+            },
+            of("job-1"),
+        ),
+        (
+            Case {
+                channel: "job:status-requested",
+                by: ALICE,
+                request: of("a/b"),
+                refused: "a job:status-requested that is not a JobStatusRequest: ",
+            },
+            of("job-1"),
+        ),
+    ] {
+        let Case {
+            channel,
+            by,
+            request,
+            refused,
+        } = case;
+        let refusal = w.sends(by, channel, request.clone()).await;
+        let refusal = refusal.expect_err("it is refused");
+        let message = refusal["message"].as_str().expect("its message");
+        assert!(message.starts_with(refused), "{request}: {message}");
+        assert_eq!(refusal.get("code"), None, "{request}");
+
+        assert_eq!(
+            w.sends(ALICE, channel, passes).await,
+            failure(AWAY, Some("peer-unavailable")),
+            "{channel}: the queue is asked"
+        );
+    }
 }
 
-#[tokio::test]
-async fn a_create_for_a_resource_id_that_is_not_one_is_refused_and_queues_nothing() {
-    let (replies, asked) = handled("job:create", create("..", ALICE)).await;
-    let message = refusal(&replies, "job:create-failed");
-    assert!(
-        message.starts_with("a job:create that is not a JobCreateCommand: ")
-            && message.contains("ResourceId"),
-        "{message}"
-    );
-    assert_eq!(asked, [] as [&str; 0]);
-
-    let (replies, asked) = handled("job:create", create("r1", ALICE)).await;
-    assert_eq!(replies[0].channel, "job:created");
-    assert_eq!(asked, ["create for r1"]);
-}
-
-#[tokio::test]
-async fn a_create_by_a_user_id_that_is_not_a_did_is_refused_and_queues_nothing() {
-    let (replies, asked) = handled("job:create", create("r1", "alice")).await;
-    let message = refusal(&replies, "job:create-failed");
-    assert!(
-        message.starts_with("a job:create that is not a JobCreateCommand: ")
-            && message.contains("UserId"),
-        "{message}"
-    );
-    assert_eq!(asked, [] as [&str; 0]);
-}
-
-#[tokio::test]
-async fn a_claim_by_a_user_id_that_is_not_a_did_is_refused_before_the_queue_is_asked() {
-    let claim = |user_id: &str| json!({ "accepts": [{ "jobType": "yield" }], "_roles": ["xynolog-worker"], "_userId": user_id });
-    let (replies, asked) = handled("job:claim", claim("")).await;
-    let message = refusal(&replies, "job:claim-failed");
-    assert!(
-        message.starts_with("a job:claim that is not a JobClaimCommand: "),
-        "{message}"
-    );
-    assert_eq!(asked, [] as [&str; 0]);
-
-    let (_, asked) = handled("job:claim", claim(ALICE)).await;
-    assert_eq!(asked, [r#"claim [{"jobType":"yield"}]"#]);
-}
-
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_one_way_command_for_a_job_id_that_is_not_one_is_dropped() {
-    // Each command, and what it asks the queue of a job whose id passes: a
-    // completion reads the job before it completes it.
-    let commands: [(&str, Value, &[&str]); 5] = [
-        (
-            "job:complete",
-            json!({ "resourceId": "r1", "jobType": "mark" }),
-            &["get job-1", "complete job-1 with {}"],
-        ),
-        (
-            "job:fail",
-            json!({ "resourceId": "r1", "jobType": "mark", "error": "it broke" }),
-            &["fail job-1"],
-        ),
+    let w = World::new();
+    let id = w.created("res-1").await;
+    w.takes(BOB, &id, 0).await.expect("it is his");
+    for (channel, rest) in [
         (
             "job:report-progress",
-            json!({ "resourceId": "r1", "jobType": "mark", "percentage": 50 }),
-            &["progress job-1"],
+            json!({ "attempt": 1, "progress": { "percentage": 50 } }),
         ),
         (
             "job:checkpoint",
-            json!({ "completedUnits": ["u1"] }),
-            &["checkpoint job-1"],
+            json!({ "attempt": 1, "completedUnits": ["u1"] }),
         ),
-        (
-            "job:cancel",
-            json!({ "resourceId": "r1", "jobType": "mark" }),
-            &["cancel job-1"],
-        ),
-    ];
-    for (channel, rest, asks) in commands {
-        let with = |job_id: &str| {
+    ] {
+        let of = |job_id: &str| {
             let mut payload = rest.clone();
             payload["jobId"] = json!(job_id);
             payload
         };
-        let (replies, asked) = handled(channel, with("a b")).await;
-        assert_eq!(replies, [], "{channel} is never answered");
-        assert_eq!(asked, [] as [&str; 0], "{channel} for `a b`");
-
-        let (replies, asked) = handled(channel, with("job-1")).await;
-        assert_eq!(replies, [], "{channel} is never answered");
-        assert_eq!(asked, asks, "{channel} for `job-1`");
+        let held = w.queue.record(&id);
+        w.tells(BOB, channel, of("a b")).await;
+        assert_eq!(w.queue.record(&id), held, "{channel} for `a b`");
+        w.tells(BOB, channel, of(&id)).await;
+        assert_ne!(w.queue.record(&id), held, "{channel} for the job");
     }
-}
-
-/// A cancellation names its job. A request that names none is no
-/// `JobCancelRequest`, whatever else it states: it is refused, and the queue
-/// is not asked.
-#[tokio::test]
-async fn a_cancel_request_that_names_no_job_is_refused_before_the_queue_is_asked() {
-    for unnamed in [
-        json!({}),
-        json!({ "jobType": "mark" }),
-        json!({ "jobId": "" }),
-        json!({ "jobId": "", "jobType": "mark" }),
-    ] {
-        let (replies, asked) = handled("job:cancel-requested", unnamed.clone()).await;
-        let message = refusal(&replies, "job:cancel-failed");
-        assert!(
-            message.starts_with("a job:cancel-requested that is not a JobCancelRequest: "),
-            "{unnamed}: {message}"
-        );
-        assert_eq!(asked, [] as [&str; 0], "{unnamed}");
-    }
-
-    let named = json!({ "jobId": "job-1", "_userId": ALICE });
-    let (replies, asked) = handled("job:cancel-requested", named).await;
-    assert_eq!(replies[0].channel, "job:cancel-ok");
-    assert_eq!(asked, [format!("cancel job-1 for {ALICE}")]);
-}
-
-#[tokio::test]
-async fn a_status_request_for_a_job_id_that_is_not_one_is_refused_before_the_queue_is_asked() {
-    let (replies, asked) = handled("job:status-requested", json!({ "jobId": "a/b" })).await;
-    let message = refusal(&replies, "job:status-failed");
-    assert!(
-        message.starts_with("a job:status-requested that is not a JobStatusRequest: "),
-        "{message}"
-    );
-    assert_eq!(asked, [] as [&str; 0]);
-
-    let (replies, asked) = handled("job:status-requested", json!({ "jobId": "job-1" })).await;
-    assert_eq!(
-        refusal(&replies, "job:status-failed"),
-        dispatcher_messages_refusals_job_not_found()
-    );
-    assert_eq!(asked, ["get job-1"]);
 }

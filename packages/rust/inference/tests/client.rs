@@ -41,6 +41,10 @@ impl InferenceClient for Echo {
         })
     }
 
+    async fn known_limits(&self) -> Limits {
+        self.limits().await.expect("it states them")
+    }
+
     async fn holds_to_a_schema(&self) -> Result<(), InferenceError> {
         Err(StructuredUnsupportedError::new("an echo holds nothing".to_owned()).into())
     }
@@ -83,6 +87,7 @@ async fn heard(client: impl InferenceClient) -> String {
         client.verify_detection_yield(),
         client.sends_temperature(),
         client.limits().await.expect("its limits"),
+        client.known_limits().await,
         client.holds_to_a_schema().await.expect_err("no schema"),
         client
             .generate_text("asked", 100, 0.5)

@@ -28,7 +28,8 @@ use xynolog_vectors::payload::{
     annotation_stamp_of, chunk_key, chunk_payload, qdrant_id, resource_of, result_of, stamp_of,
 };
 use xynolog_vectors::store::{
-    AnnotationPayload, AnnotationStamp, EmbeddingChunk, ResourceStamp, VectorSearchResult,
+    AnnotationPayload, AnnotationStamp, EmbeddingChunk, ResourcePayload, ResourceStamp,
+    VectorSearchResult,
 };
 
 fn protocol() -> PathBuf {
@@ -76,6 +77,9 @@ fn written_stamp(stamp: &ResourceStamp) -> Value {
     written.insert("entityTypes".into(), json!(stamp.entity_types));
     if let Some(checksum) = &stamp.content_checksum {
         written.insert("contentChecksum".into(), json!(checksum));
+    }
+    if let Some(checksum) = &stamp.anchored_text_checksum {
+        written.insert("anchoredTextChecksum".into(), json!(checksum));
     }
     if let Some(media_type) = &stamp.media_type {
         written.insert("mediaType".into(), json!(media_type));
@@ -126,10 +130,13 @@ fn every_case_of_the_payload_table_is_answered_as_it_states() {
                     let payload = chunk_payload(
                         &resource_id,
                         &chunk,
-                        &given.content_checksum,
-                        &given.media_type,
-                        &given.entity_types,
-                        given.machine_read == Some(true),
+                        &ResourcePayload {
+                            content_checksum: given.content_checksum.clone(),
+                            anchored_text_checksum: given.anchored_text_checksum.clone(),
+                            media_type: given.media_type.clone(),
+                            entity_types: given.entity_types.clone(),
+                            machine_read: given.machine_read == Some(true),
+                        },
                     );
                     let key = chunk_key(&resource_id, chunk.chunk_index);
                     assert_eq!(qdrant_id(&key), point.qdrant_id, "{why}");

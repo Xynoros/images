@@ -48,8 +48,8 @@ impl std::error::Error for InferenceTimeoutError {}
 /// While the call is awaited `on_heartbeat` is called every
 /// [`INFERENCE_HEARTBEAT`]. It says the job is alive, and nothing of how far
 /// the call has got: nobody knows that. Unsaid, a text that is one piece
-/// would be silent from the job's first call to its last, and whoever follows
-/// the job would take that for a job that died. The call is a span of `kb`'s,
+/// would be silent from the job's first call to its last, and be taken for
+/// one that stalled. The call is a span of `kb`'s,
 /// `inference:text`, from the request to its answer or its bound.
 ///
 /// A caller that stops waiting ends the call, and nothing reports of it

@@ -21,11 +21,12 @@ xynolog-logging.workspace = true
 xynolog-observability.workspace = true
 xynolog-service.workspace = true
 xynolog-service-account.workspace = true
+xynolog-steward.workspace = true
 xynolog-telemetry.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tikv-jemallocator.workspace = true
-tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "process", "rt", "time"] }

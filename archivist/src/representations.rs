@@ -1,6 +1,7 @@
 //! The files of a resource, its display and those beside it: what one may be,
 //! where it may be, and putting it there.
 
+use crate::anchored;
 use crate::archivist::{
     Archivist, Refusal, read_as, recorded, representation_of, representations, text,
 };
@@ -14,6 +15,8 @@ use xynolog::media_types::{base_media_type, capabilities_of};
 use xynolog::types::{Instrument, Representation, RepresentationAddedPayload};
 use xynolog_archivist_record::Object;
 use xynolog_archivist_record::names::{Apart, Place, too_long};
+use xynolog_archivist_record::record::Record;
+use xynolog_archivist_record::view;
 
 /// A file somebody sent, and where it goes.
 pub struct SentFile {
@@ -65,6 +68,8 @@ pub enum Unaddable {
     Fields(String),
     /// Its media type, which is not one Xynolog knows.
     MediaType(String),
+    /// Its media type, which is an anchored text's, and it is none.
+    AnchoredTextType(String),
     /// Its storage URI names no place in the working tree: the refusal.
     NoPlace(String),
     /// Its storage URI, where another file is.
@@ -103,6 +108,9 @@ impl Addition {
         let base = base_media_type(format);
         if capabilities_of(&base).is_none() {
             return Err(Unaddable::MediaType(base));
+        }
+        if anchored::is_its_media_type(&base) {
+            return Err(Unaddable::AnchoredTextType(base));
         }
         let place = archivist
             .content
@@ -272,10 +280,26 @@ pub struct Placed {
     instrument: Option<Vec<Instrument>>,
 }
 
+/// Record in `record` what `user` added to `resource_id`, and answer it as a view shows it:
+/// when it was added, by whom and with what is the event's to say, and not its
+/// payload's.
+pub fn record_added(
+    archivist: &Archivist,
+    record: &mut Record,
+    user: &str,
+    resource_id: &str,
+    instrument: Option<&[Instrument]>,
+    payload: &RepresentationAddedPayload,
+) -> Result<Representation, Refusal> {
+    let event = recorded::<YieldRepresentationAdded>(Some(resource_id), user, instrument, payload);
+    let added = archivist.append_to(record, vec![event], |stored| {
+        stored.first().and_then(view::added)
+    })?;
+    read_as(json!(added), "a recorded representation")
+}
+
 impl Placed {
-    /// Record it as one of `resource_id`'s representations, added by `user`,
-    /// and answer the representation as the view shows it: what it was made with
-    /// is the event's to say, and not its payload's.
+    /// Record it as one of `resource_id`'s representations, added by `user`.
     pub async fn record(
         self,
         archivist: &Archivist,
@@ -291,17 +315,11 @@ impl Placed {
             instrument,
             ..
         } = self;
-        let payload = RepresentationAddedPayload { representation };
-        archivist.append(vec![recorded::<YieldRepresentationAdded>(
-            Some(resource_id),
-            user,
-            instrument.as_deref(),
-            &payload,
-        )])?;
-        Ok(Representation {
-            instrument,
-            ..payload.representation
-        })
+        let payload = RepresentationAddedPayload::new(representation);
+        let instrument = instrument.as_deref();
+        Ok(archivist.holding(|record| {
+            record_added(archivist, record, user, resource_id, instrument, &payload)
+        })?)
     }
 }
 

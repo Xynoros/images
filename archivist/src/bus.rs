@@ -5,7 +5,7 @@
 //! only for a channel the bus registry declares.
 
 use crate::archivist::{Archivist, Refusal};
-use crate::{browse, commands, conversations};
+use crate::{browse, commands, conversations, jobs};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -18,11 +18,11 @@ use xynolog::channels::{
     BrowseEntityTypesRequested, BrowseEventsRequested, BrowseKbRequested, BrowseProfilesRequested,
     BrowseResourceRequested, BrowseResourcesRequested, BrowseTagSchemasRequested, Channel,
     ConversationCallTools, ConversationEndRun, ConversationReturnTool, ConversationStartRun,
-    FrameAddEntityType, FrameAddTagSchema, JobAssign, JobComplete, JobConclude, JobFail, JobStart,
-    MarkArchive, MarkBodyUpdateFailed, MarkCommit, MarkCommitOk, MarkCreateRequest, MarkDelete,
-    MarkNameConversation, MarkUnarchive, MarkUpdateBody, MarkUpdateEntityTypes, PrincipalProfile,
-    SmeltSettled, YieldAddTurn, YieldCloneCreate, YieldClonePersist, YieldCloneResourceRequested,
-    YieldCloneTokenRequested, YieldCreate, YieldUpdate,
+    FrameAddEntityType, FrameAddTagSchema, JobAppend, MarkArchive, MarkBodyUpdateFailed,
+    MarkCommit, MarkCommitOk, MarkCreateRequest, MarkDelete, MarkNameConversation, MarkUnarchive,
+    MarkUpdateBody, MarkUpdateEntityTypes, PrincipalProfile, YieldAddTurn, YieldCloneCreate,
+    YieldClonePersist, YieldCloneResourceRequested, YieldCloneTokenRequested, YieldCreate,
+    YieldUpdate,
 };
 use xynolog::errors::TransportError;
 use xynolog::service_texts::{
@@ -35,7 +35,7 @@ use xynolog_archivist_record::{Object, ids};
 
 /// The commands: each channel's frames are handled one at a time, in the
 /// order they arrive.
-pub const COMMANDS: [&str; 26] = [
+pub const COMMANDS: [&str; 22] = [
     YieldCreate::NAME,
     YieldClonePersist::NAME,
     YieldUpdate::NAME,
@@ -51,11 +51,7 @@ pub const COMMANDS: [&str; 26] = [
     FrameAddEntityType::NAME,
     FrameAddTagSchema::NAME,
     PrincipalProfile::NAME,
-    JobStart::NAME,
-    JobAssign::NAME,
-    JobComplete::NAME,
-    JobFail::NAME,
-    JobConclude::NAME,
+    JobAppend::NAME,
     YieldAddTurn::NAME,
     MarkNameConversation::NAME,
     ConversationStartRun::NAME,
@@ -64,9 +60,8 @@ pub const COMMANDS: [&str; 26] = [
     ConversationEndRun::NAME,
 ];
 
-/// The reads, and the Smelter's signal: answered as they arrive, in no
-/// particular order.
-pub const READS: [&str; 15] = [
+/// The reads: answered as they arrive, in no particular order.
+pub const READS: [&str; 14] = [
     BrowseResourceRequested::NAME,
     BrowseResourcesRequested::NAME,
     BrowseConversationsRequested::NAME,
@@ -81,7 +76,6 @@ pub const READS: [&str; 15] = [
     BrowseDirectoryRequested::NAME,
     YieldCloneTokenRequested::NAME,
     YieldCloneResourceRequested::NAME,
-    SmeltSettled::NAME,
 ];
 
 /// A reply: the channel it goes on, and what it carries.
@@ -111,15 +105,6 @@ fn refused(refusal: Refusal) -> Value {
 pub async fn handle(archivist: &Archivist, channel: &str, payload: &Object) -> Option<Reply> {
     // The channels that are no operation's request.
     match channel {
-        SmeltSettled::NAME => {
-            if let (Some(resource), Some(checksum)) = (
-                payload.get("resourceId").and_then(Value::as_str),
-                payload.get("contentChecksum").and_then(Value::as_str),
-            ) {
-                archivist.smelt.settle(resource, checksum);
-            }
-            return None;
-        }
         MarkUpdateBody::NAME => {
             return match commands::mark_update_body(archivist, payload).await {
                 Ok(()) => None,
@@ -129,18 +114,8 @@ pub async fn handle(archivist: &Archivist, channel: &str, payload: &Object) -> O
                 }),
             };
         }
-        PrincipalProfile::NAME
-        | JobStart::NAME
-        | JobAssign::NAME
-        | JobComplete::NAME
-        | JobFail::NAME
-        | JobConclude::NAME => {
-            let outcome = match channel {
-                PrincipalProfile::NAME => commands::principal_profile(archivist, payload).await,
-                JobConclude::NAME => commands::job_conclude(archivist, payload).await,
-                _ => commands::job(archivist, channel, payload).await,
-            };
-            if let Err(refusal) = outcome {
+        PrincipalProfile::NAME => {
+            if let Err(refusal) = commands::principal_profile(archivist, payload).await {
                 xynolog_logging::error(
                     "A command was not recorded",
                     json!({ "component": "stower", "channel": channel, "error": refusal.message }),
@@ -177,7 +152,10 @@ pub async fn handle(archivist: &Archivist, channel: &str, payload: &Object) -> O
     };
     let answered = match channel {
         YieldCreate::NAME => {
-            replied(commands::yield_create(archivist, payload, &ids::mint()).await)
+            let resource_id = commands::named_by_its_job(payload)
+                .map_or_else(ids::mint, |named| named.to_string());
+            let created = commands::yield_create(archivist, payload, &resource_id).await;
+            replied(created.map_err(|why| why.of_a_command(channel)))
         }
         YieldClonePersist::NAME => replied(commands::yield_clone_persist(archivist, payload).await),
         YieldUpdate::NAME => replied(commands::yield_update(archivist, payload).await),
@@ -203,6 +181,7 @@ pub async fn handle(archivist: &Archivist, channel: &str, payload: &Object) -> O
         FrameAddTagSchema::NAME => {
             replied(commands::frame_add_tag_schema(archivist, payload).await)
         }
+        JobAppend::NAME => replied(jobs::append(archivist, payload).await),
         YieldAddTurn::NAME => replied(conversations::add_turn(archivist, payload).await),
         MarkNameConversation::NAME => replied(conversations::name(archivist, payload).await),
         ConversationStartRun::NAME => replied(conversations::start_run(archivist, payload).await),

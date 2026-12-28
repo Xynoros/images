@@ -6,7 +6,7 @@ source, and a body that is the resource linked to.
 """
 
 from xynolog.annotations import body_source, target_selector, target_source
-from xynolog.types import AnnotationTarget, CreateAnnotationRequest, SpecificResource, TextualBody
+from xynolog.types import AnnotationTarget, MarkAnnotationRequest, SpecificResource, TextualBody
 
 from suite.documents import Document, upload_copy
 from suite.sign_in import Client
@@ -19,7 +19,7 @@ async def test_an_annotation_of_a_whole_resource_is_made_and_served_and_links_to
 
     # That this is answered with an id, and not refused for want of a selector, is most of the test.
     made = await client.mark.annotation(
-        CreateAnnotationRequest(
+        MarkAnnotationRequest(
             motivation="linking",
             target=AnnotationTarget(source=claim),
             body=[
