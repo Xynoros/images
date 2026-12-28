@@ -35,8 +35,9 @@
 # `xynolog status` until nothing is pending or running: a job the suite started
 # that no worker claimed, or that none finished, fails the run though every
 # test passed. On exit, when everything passed, it stops, cleans and forgets
-# that knowledge base, leaving UP's running; when anything failed it leaves it
-# running, its logs, jobs and traces there to read, and records it for DOWN.
+# that knowledge base and takes it off the Worker's list, leaving UP's running;
+# when anything failed it leaves it running, its logs, jobs and traces there to
+# read, and records it for DOWN.
 # The suite's assertions are made against a knowledge base no earlier run
 # touched: some of them hold only on a fresh one. The suite's SDK is that of
 # the artifact bundle `make build` builds the images with: the one
@@ -46,9 +47,10 @@
 #
 # DOWN stops, cleans, forgets and removes each knowledge base a failed E2E
 # left, then stops UP's stack, puts back the Worker's document as UP found it
-# (the launcher's own, if there was none), cleans the state, forgets the
-# knowledge base in the launcher's registry, removes its directory (never one
-# SMOKE_KB names), and asserts that every claimed port is released.
+# (the launcher's own, if there was none), cleans the state, takes the knowledge
+# base off the Worker's list, forgets it in the launcher's registry, removes its
+# directory (never one SMOKE_KB names), and asserts that every claimed port is
+# released.
 #
 # THE STATE between them is UP's knowledge base, at SMOKE_KB or under the
 # user's cache directory, with the machine's Worker document as UP found it
@@ -184,6 +186,12 @@ gateway_of() {
   awk '/^  gateway:/ { inside = 1; next } /^  [^ ]/ { inside = 0 } inside && /^    publicURL:/ { print $2; exit }' "$1/.xynolog/stack/knowledge-base.yaml"
 }
 
+# domain_of <directory>: that knowledge base's did:web domain, site.domain of
+# its config.
+domain_of() {
+  awk '/^site:/ { inside = 1; next } /^[^ ]/ { inside = 0 } inside && /^  domain:/ { gsub(/"/, "", $2); print $2; exit }' "$1/.xynolog/config.yaml"
+}
+
 # start_kb: start the knowledge base standing here. No --config: a new KB
 # records the config it was made with, and `start` reads that. Its defaults
 # serve inference and embedding from Ollama: the host's when one answers,
@@ -201,10 +209,14 @@ start_kb() {
 # last knowledge base recorded, so stopping E2E's leaves UP's running.
 stop_kb() { xynolog stop --root "$1" --runtime "$RUNTIME" >/dev/null 2>&1; }
 
-# forget_kb <directory> <removable>: clean a stopped knowledge base's state,
-# forget it, and remove the directory above it when the run made that.
+# forget_kb <directory> <removable>: take a stopped knowledge base off the
+# Worker's list, clean its state, forget it, and remove the directory above it
+# when the run made that. The launcher keeps that list for the machine, and a
+# clean or a forget takes nothing off it: a launcher of another version may
+# refuse the whole list, and so every start, for an entry it cannot read.
 forget_kb() {
   local dir="$1" removable="$2"
+  xynolog worker kb remove "$(domain_of "$dir" 2>/dev/null)" >/dev/null 2>&1
   xynolog clean --root "$dir" >/dev/null 2>&1
   xynolog forget "$dir" >/dev/null 2>&1
   [ "$removable" = true ] && rm -rf "$(dirname "$dir")"

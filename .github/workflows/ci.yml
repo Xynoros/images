@@ -33,11 +33,12 @@ jobs:
 
   # Every run gates upstream.lock.json and builds, restores or downloads the
   # SDK bundle, the artifact `sdk-artifacts`: the image builds install from it,
-  # the crates job resolves against it, and E2E type-checks against it.
+  # the crates job resolves against it, and the end-to-end suite is checked
+  # against it.
   sdk:
-    uses: xynolog/sdk/.github/workflows/upstream.yml@de385bd8781a904bb65732e03424ebdfe61a2030
+    uses: xynolog/sdk/.github/workflows/upstream.yml@ffc6cdbf3b744560d73cd2625d1e2ff204d25db9
     with:
-      languages: typescript python rust
+      languages: python rust
       release: false
 
   checks:
@@ -507,9 +508,10 @@ jobs:
           SDK_ARTIFACTS: ${{ runner.temp }}/sdk-artifacts
         run: make test-ollama-live
 
-  # The repository's Python tooling type-checks, lints, is formatted and passes
-  # its tests (`make test-python`, scripts/test-python.sh), against Protocol from
-  # the SDK bundle.
+  # The repository's Python, its tooling and the end-to-end suite, type-checks,
+  # lints, is formatted and passes its tests (`make test-python`,
+  # scripts/test-python.sh), against Protocol and the Python SDK from the SDK
+  # bundle.
   python:
     name: The Python projects type-check, are lint-free and formatted, and pass their tests
     needs: sdk
@@ -549,31 +551,6 @@ jobs:
         with:
           path: ~/.cache/xynolog-images/python
           key: ${{ steps.uv.outputs.cache-primary-key }}
-
-  e2e:
-    name: E2E's type check and format
-    needs: sdk
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: read
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          submodules: true
-
-      - uses: ./.github/actions/sign-in-to-ghcr
-
-      - name: Download the SDK bundle
-        uses: actions/download-artifact@v8
-        with:
-          name: sdk-artifacts
-          path: ${{ runner.temp }}/sdk-artifacts
-
-      - name: Check E2E
-        env:
-          SDK_ARTIFACTS: ${{ runner.temp }}/sdk-artifacts
-        run: make check-e2e
 
   # Protocol's conformance harness, which every service suite runs, built on
   # the Alpine release the suites' images are built on
@@ -681,7 +658,7 @@ jobs:
   gate:
     name: CI Gate
     if: always()
-    needs: [dco, labels, sdk, checks, model-catalogue, images, advisories, crates, rust, no-hard-links, locked-down, qdrant-live, bolt-live, neo4j-live, janusgraph-live, ollama-live, python, e2e, service-suites-harness, service-suites]
+    needs: [dco, labels, sdk, checks, model-catalogue, images, advisories, crates, rust, no-hard-links, locked-down, qdrant-live, bolt-live, neo4j-live, janusgraph-live, ollama-live, python, service-suites-harness, service-suites]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1

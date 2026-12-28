@@ -24,8 +24,9 @@ creates a separate knowledge base and user, then runs the
 [end-to-end specs](../../e2e/README.md) against it: less those marked `slow` and
 those marked `model`, unless the arguments after `--` have a `-m` of their own.
 It checks the job queue and removes a successful run; a failed run stays available
-for diagnosis until `down` removes it. `down` stops the stack and restores the
-Worker's document, which the launcher keeps for the whole machine.
+for diagnosis until `down` removes it. `down` stops the stack, restores the
+Worker's document and takes the stack's knowledge base off the Worker's list,
+both of which the launcher keeps for the whole machine.
 
 `make test-python` checks the smoke script against stand-ins without starting
 containers, with the repository's other Python (`scripts/test-python.sh .` runs
