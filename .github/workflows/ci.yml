@@ -36,7 +36,7 @@ jobs:
   # the crates job resolves against it, and the end-to-end suite is checked
   # against it.
   sdk:
-    uses: xynolog/sdk/.github/workflows/upstream.yml@2f096107c61cbb63e3d213537e4761b7e4c7110f
+    uses: xynolog/sdk/.github/workflows/upstream.yml@98307c4f7532be04a3430930be4801892a02effb
     with:
       languages: python rust
       release: false
