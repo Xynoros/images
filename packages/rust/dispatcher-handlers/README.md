@@ -24,7 +24,7 @@ client.
 | `queue` | `JobQueue`: what a queue must provide, whatever holds it. Records written over what was read, each account's workers, abandoned work delivered again, announcements, and retention |
 | `admission` | What `job:create` and `job:ask` check, in order, and the record each admits |
 | `room` | How large a job can get: what is counted for it when it is admitted, and how much of what its holder says there is room for |
-| `archivist`, `vocabulary` | What the Archivist is asked: to append what becomes of a job, and the knowledge base's vocabulary |
+| `archivist` | What the Archivist is asked: to append what becomes of a job, and the knowledge base's vocabulary |
 | `on_the_bus` | What is said on the bus and how what is heard there is answered: each announcement, and the reply to each request. One the gateway does not take is logged, and the next is sent |
 | `refusal` | Why a request is refused, as its failure says it |
 | `record` | A job's record: how long a queue keeps it, and how a client is given it |

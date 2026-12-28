@@ -28,9 +28,9 @@ that ended within the retention window (`timing.retentionMs`). It performs none 
 job that was not asked of somebody else by name, and may keep it for as long as they like: no clock
 takes a job back.
 
-**The record has it first.** Before the queue says that a job was asked for, given to somebody or
-ended, the [Archivist](../archivist) has appended it to the log of the job's resource
-(`job:append`). A dispatcher that stops between the two finds out from the log how the job stands.
+**The record has it first.** Before the queue says that a job was given to somebody, asked to stop
+or ended, the [Archivist](../archivist) has appended it to the log of the job's resource
+(`job:append`). Nothing is appended of a job that is only asked for. A dispatcher that stops between the two finds out from the log how the job stands.
 
 **It tells everyone how each job stands.** Each change it writes of a job, but for a checkpoint,
 is announced on `job:announce` with the whole job, and so is the queue's letting go of one, which
