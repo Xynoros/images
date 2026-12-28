@@ -20,7 +20,7 @@ use xynolog_dispatcher_handlers::archivist::{Archivist, Unrecorded};
 use xynolog_dispatcher_handlers::handlers::{Handlers, Reply};
 use xynolog_dispatcher_handlers::line::{Line, Times};
 use xynolog_dispatcher_handlers::queue::{JobQueue, QueueError, Read, Told};
-use xynolog_dispatcher_handlers::record::metadata_mut;
+use xynolog_dispatcher_handlers::record::{Version, metadata_mut};
 use xynolog_dispatcher_handlers::refusal::Refusal;
 use xynolog_dispatcher_handlers::turns::Turns;
 
@@ -151,6 +151,14 @@ impl InMemory {
 
     pub fn has(&self, record: JobRecord) {
         locked(&self.0).write(record, Told::Nobody);
+    }
+
+    /// It has the job no longer.
+    pub fn lets_go_of(&self, id: &str) {
+        let mut held = locked(&self.0);
+        let id = as_id::<JobId>(id);
+        let (_, record) = held.records.remove(&id).expect("it has the job");
+        held.turns.forget(&id, &Version::of(&record.job));
     }
 
     pub fn record(&self, id: &str) -> JobRecord {
@@ -518,7 +526,7 @@ impl World {
         let mut record = self.queue.record(&id);
         let metadata = metadata_mut(&mut record.job);
         metadata.created = created.to_owned();
-        metadata.revision += 1;
+        self.queue.lets_go_of(&id);
         self.queue.has(record);
         id
     }

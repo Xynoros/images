@@ -6,8 +6,7 @@ use crate::message::{message, written};
 use xynolog::channels::{Channel, JobTake, Request, Response};
 use xynolog::job_description::{JobRequest, job_description};
 use xynolog::types::{
-    Job, JobProgress, JobRecord, JobResult, JobRunning, JobTakeReply, MarkJobParams,
-    YieldJobRequest,
+    Job, JobRecord, JobResult, JobRunning, JobTakeReply, MarkJobParams, YieldJobRequest,
 };
 
 /// How many bytes a job can gain by its end, but for what is said of each of
@@ -82,21 +81,26 @@ fn name_to_come(job: &Job) -> usize {
 /// entity types, a tagging job's categories, and any other `mark` job's
 /// motivation. A `yield` job has none.
 pub fn units_of(job: &Job) -> Vec<String> {
-    let Ok(JobRequest::Mark(params)) = job_description(job) else {
+    units_in(job_description(job).ok().as_ref())
+}
+
+fn units_in(asked: Option<&JobRequest>) -> Vec<String> {
+    let Some(JobRequest::Mark(params)) = asked else {
         return Vec::new();
     };
     match params {
-        MarkJobParams::LinkingJobParams(linking) => linking.entity_types,
-        MarkJobParams::TaggingJobParams(tagging) => tagging.categories,
+        MarkJobParams::LinkingJobParams(linking) => linking.entity_types.clone(),
+        MarkJobParams::TaggingJobParams(tagging) => tagging.categories.clone(),
         MarkJobParams::HighlightingJobParams(params) => vec![params.motivation.as_str().to_owned()],
         MarkJobParams::CommentingJobParams(params) => vec![params.motivation.as_str().to_owned()],
         MarkJobParams::AssessingJobParams(params) => vec![params.motivation.as_str().to_owned()],
     }
 }
 
-/// Whether the job has room for this report of its progress.
-pub fn has_room_for_progress(job: &JobRunning, progress: &JobProgress) -> bool {
-    written(progress) <= SAID + said_of(&units_of(&job.clone().into()), IN_PROGRESS)
+/// How many bytes a report of its progress may be, of a job that was `asked`
+/// for so; or of one whose parameters are not its type's.
+pub fn room_for_progress(asked: Option<&JobRequest>) -> usize {
+    SAID + said_of(&units_in(asked), IN_PROGRESS)
 }
 
 /// Whether the job has room for this result.

@@ -27,7 +27,7 @@ client.
 | `archivist` | What the Archivist is asked: to append what becomes of a job, and the knowledge base's vocabulary |
 | `on_the_bus` | What is said on the bus and how what is heard there is answered: each announcement, and the reply to each request. One the gateway does not take is logged, and the next is sent |
 | `refusal` | Why a request is refused, as its failure says it |
-| `record` | A job's record: how long a queue keeps it, and how a client is given it |
+| `record` | A job's record: which of two is the later, how long a queue keeps it, and how a client is given it |
 | `message` | How large a message is, as the gateway is sent one |
 | `clock` | The times a record states, and how long ago one was |
 

@@ -49,7 +49,7 @@ use xynolog_core::jobs::metadata_of;
 use xynolog_core::nats::{self, Voice};
 use xynolog_dispatcher_handlers::clock::since;
 use xynolog_dispatcher_handlers::queue::{Announcement, JobQueue, QueueError, Read, Told};
-use xynolog_dispatcher_handlers::record::is_kept;
+use xynolog_dispatcher_handlers::record::{Version, is_kept};
 use xynolog_dispatcher_handlers::turns::Turns;
 
 /// The header the broker keeps with a job's record: the ids of the last
@@ -436,8 +436,9 @@ impl Inner {
 
     /// A named job's record. One that does not decode is the failure.
     async fn read(&self, id: &str) -> Result<Option<Read<At>>, QueueError> {
+        let last = self.version_of(id);
         let Some(stored) = self.stored(id).await? else {
-            self.forget(id);
+            self.forget(id, last.as_ref());
             return Ok(None);
         };
         let record = decode(id, &stored.payload)?;
@@ -455,10 +456,23 @@ impl Inner {
         }
     }
 
-    /// The queue has no job under `id`.
-    fn forget(&self, id: &str) {
-        if let Ok(id) = JobId::new(id.to_owned()) {
-            self.turns().forget(&id);
+    /// A named job's record, where the queue has the job still.
+    async fn kept(&self, id: &str) -> Result<Option<Read<At>>, QueueError> {
+        let read = self.read(id).await?;
+        Ok(read.filter(|read| self.keeps(&read.record.job)))
+    }
+
+    /// Which record of the job turns go by, where any does.
+    fn version_of(&self, id: &str) -> Option<Version> {
+        let id = JobId::new(id.to_owned()).ok()?;
+        self.turns().version_of(&id)
+    }
+
+    /// The queue has no job under `id`, and `last` was its last record that
+    /// anything here went by.
+    fn forget(&self, id: &str, last: Option<&Version>) {
+        if let (Ok(id), Some(last)) = (JobId::new(id.to_owned()), last) {
+            self.turns().forget(&id, last);
         }
     }
 
@@ -540,13 +554,13 @@ impl Inner {
         told: Told,
     ) -> Result<bool, QueueError> {
         let write = Uuid::new_v4().simple().to_string();
-        let revision = metadata_of(&record.job).revision;
+        let version = Version::of(&record.job);
         let is_written = match self.put(id, record, at, &write).await? {
             Written::Stored => true,
             Written::Overtaken => false,
             Written::Unanswered => {
                 if told == Told::Everyone {
-                    self.changed(id, revision);
+                    self.changed(id, version.clone());
                 }
                 let stored = self.stored(id).await?;
                 stored.is_some_and(|stored| has_write(&stored.headers, &write))
@@ -555,15 +569,15 @@ impl Inner {
         if is_written {
             self.know(&record.job);
             if told == Told::Everyone {
-                self.changed(id, revision);
+                self.changed(id, version);
             }
         }
         Ok(is_written)
     }
 
-    /// Have a job announced in its turn, which is written as its `revision`.
-    fn changed(&self, id: &str, revision: u64) {
-        self.announcing().changed(id, revision);
+    /// Have a job announced in its turn, which is written as `version`.
+    fn changed(&self, id: &str, version: Version) {
+        self.announcing().changed(id, version);
         self.turn.notify_one();
     }
 
@@ -578,9 +592,10 @@ impl Inner {
     /// again when the job's lease is next looked at.
     async fn announce(&self, id: &str) {
         let _saying = self.saying.lock().await;
+        let last = self.announcing().version_of(id);
         let job = match self.read(id).await {
             Ok(Some(read)) => read.record.job,
-            Ok(None) => return self.announce_gone(id).await,
+            Ok(None) => return self.announce_gone(id, last.as_ref()).await,
             Err(error) => {
                 return xynolog_logging::warn(
                     "A job to announce could not be read",
@@ -592,7 +607,7 @@ impl Inner {
         if !self.keeps(&job) {
             return;
         }
-        let revision = metadata_of(&job).revision;
+        let version = Version::of(&job);
         let settled = settled_by(&job);
         let said = JobAnnouncement {
             job: Some(job.clone()),
@@ -601,15 +616,16 @@ impl Inner {
         if !self.tell(said).await {
             return;
         }
-        self.announcing().said(id, revision);
+        self.announcing().said(id, version);
         if let Some(how) = settled {
             self.settle(id, how).await;
         }
     }
 
     /// Announce that the queue has no such job, where a request named it. Of
-    /// one that retention let go of, that was said.
-    async fn announce_gone(&self, id: &str) {
+    /// one that retention let go of, that was said. `last` is what was known of
+    /// it before it was found to be gone.
+    async fn announce_gone(&self, id: &str, last: Option<&Version>) {
         let named = self.announcing().is_gone(id);
         if let Some(id) = named
             .then(|| JobId::new(id.to_owned()))
@@ -618,7 +634,7 @@ impl Inner {
         {
             return;
         }
-        self.announcing().forget(id);
+        self.announcing().forget(id, last);
     }
 
     /// Have the dispatcher tell everyone, and answer whether that is done.
@@ -683,8 +699,7 @@ impl Inner {
             return;
         };
         self.held().insert(id.clone(), message);
-        self.announcing()
-            .delivered(&id, metadata_of(&record.job).revision);
+        self.announcing().delivered(&id, Version::of(&record.job));
         self.turn.notify_one();
     }
 
@@ -712,10 +727,9 @@ impl Inner {
             };
             let job = record.job;
             let settled = settled_by(&job);
-            let revision = metadata_of(&job).revision;
             let is_settled = self
                 .announcing()
-                .looked_at(&id, revision, settled.is_some());
+                .looked_at(&id, Version::of(&job), settled.is_some());
             self.turn.notify_one();
             if let Some(how) = settled.filter(|_| is_settled) {
                 self.settle(&id, how).await;
@@ -761,14 +775,20 @@ impl Inner {
             {
                 break;
             }
+            // Once the record is deleted, a job can be made again under its id
+            // and delivered: this one's lease is settled before, and only what
+            // is known of this one is forgotten after.
+            self.settle(&id, AckKind::Term).await;
             bucket
                 .purge()
                 .filter(format!("$KV.{JOBS_BUCKET}.{id}"))
                 .await
                 .map_err(|e| failed("deleting an expired job", e))?;
-            self.announcing().forget(&id);
-            self.forget(&id);
-            self.settle(&id, AckKind::Term).await;
+            let last = decode(&id, &stored.payload)
+                .ok()
+                .map(|record| Version::of(&record.job));
+            self.announcing().forget(&id, last.as_ref());
+            self.forget(&id, last.as_ref());
             deleted += 1;
         }
         if deleted > 0 {
@@ -818,6 +838,11 @@ impl JobQueue for JetStreamQueue {
         };
         let id = id.as_str();
         if !inner.written(id, &record, None, Told::Everyone).await? {
+            // Whoever asks again for one that is there does not wait for what is
+            // being announced.
+            if inner.kept(id).await?.is_some() {
+                return Ok(false);
+            }
             // One the queue keeps no longer is not there, whether or not its
             // record is: it may be let go of at this moment.
             let _saying = inner.saying.lock().await;
@@ -828,8 +853,6 @@ impl JobQueue for JetStreamQueue {
             {
                 return Ok(false);
             }
-            inner.forget(id);
-            inner.announcing().forget(id);
             let at = over.as_ref().map(|over| &over.at);
             if !inner.written(id, &record, at, Told::Everyone).await? {
                 return Ok(false);
@@ -840,8 +863,7 @@ impl JobQueue for JetStreamQueue {
     }
 
     async fn read(&self, id: &JobId) -> Result<Option<Read<At>>, QueueError> {
-        let read = self.inner.read(id.as_str()).await?;
-        Ok(read.filter(|read| self.inner.keeps(&read.record.job)))
+        self.inner.kept(id.as_str()).await
     }
 
     async fn write(&self, at: &At, record: JobRecord, told: Told) -> Result<bool, QueueError> {
