@@ -231,7 +231,9 @@ struct Inner {
     /// Told when a job gets its turn to be announced.
     turn: Notify,
     /// Held from the reading of a job until the announcement of it is
-    /// answered, so that nothing is said of a job after its letting go.
+    /// answered, so that nothing is said of a job after its letting go; and
+    /// while a job is made again in place of one that is kept no longer, so
+    /// that it is not let go of with that one.
     saying: tokio::sync::Mutex<()>,
     announcements: UnboundedSender<Announcement>,
     settings: Settings,
@@ -740,6 +742,7 @@ impl Inner {
             .await
             .map_err(|e| failed("opening the job bucket's stream", e))?;
         for id in self.keys_in(&self.kv).await? {
+            let _saying = self.saying.lock().await;
             let Some(stored) = self.stored(&id).await? else {
                 continue;
             };
@@ -753,7 +756,6 @@ impl Inner {
             {
                 continue;
             }
-            let _saying = self.saying.lock().await;
             if let Some(job_id) = job_id
                 && !self.tell(JobAnnouncement::new(job_id)).await
             {
@@ -817,16 +819,18 @@ impl JobQueue for JetStreamQueue {
         let id = id.as_str();
         if !inner.written(id, &record, None, Told::Everyone).await? {
             // One the queue keeps no longer is not there, whether or not its
-            // record is.
-            let Some(over) = inner.read(id).await? else {
-                return Ok(false);
-            };
-            if inner.keeps(&over.record.job) {
+            // record is: it may be let go of at this moment.
+            let _saying = inner.saying.lock().await;
+            let over = inner.read(id).await?;
+            if over
+                .as_ref()
+                .is_some_and(|over| inner.keeps(&over.record.job))
+            {
                 return Ok(false);
             }
             inner.forget(id);
             inner.announcing().forget(id);
-            let at = Some(&over.at);
+            let at = over.as_ref().map(|over| &over.at);
             if !inner.written(id, &record, at, Told::Everyone).await? {
                 return Ok(false);
             }

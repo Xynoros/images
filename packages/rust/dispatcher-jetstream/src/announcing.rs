@@ -97,9 +97,10 @@ impl Announcing {
         self.turns.pop_front()
     }
 
-    /// The job was announced as it stood at `revision`. A later change of it
-    /// is still to be.
+    /// The job was announced as it stood at `revision`, so the queue has it. A
+    /// later change of it is still to be.
     pub fn said(&mut self, id: &str, revision: u64) {
+        self.gone.remove(id);
         if let Some(known) = self.known.get_mut(id)
             && known.revision <= revision
         {
@@ -192,6 +193,19 @@ mod tests {
         assert_eq!(turns(&mut announcing), ["a"]);
         announcing.said("a", 4);
         assert!(announcing.looked_at("a", 4, true));
+    }
+
+    /// The queue had none as it was named, and has it by the time that is said.
+    #[test]
+    fn a_job_that_was_said_as_it_stands_is_not_gone() {
+        let mut announcing = Announcing::default();
+        announcing.gone("a");
+        announcing.changed("a", 1);
+        assert_eq!(turns(&mut announcing), ["a"]);
+        announcing.said("a", 1);
+        assert!(!announcing.is_gone("a"));
+        announcing.again_of_those_gone();
+        assert_eq!(turns(&mut announcing), [] as [&str; 0]);
     }
 
     #[test]
