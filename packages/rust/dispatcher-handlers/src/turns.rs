@@ -234,21 +234,22 @@ impl Turns {
             return Vec::new();
         }
         let known = Known::of(job);
-        let resource_id = known.makes().or(known.needs()).cloned();
-        let waited: Vec<JobId> = known
-            .makes()
-            .into_iter()
+        let (makes, needs) = (known.makes().cloned(), known.needs().cloned());
+        let waited: Vec<JobId> = makes
+            .iter()
             .flat_map(|resource_id| self.waiting_on(resource_id))
             .cloned()
             .collect();
         self.jobs.insert(id.clone(), known);
-        if let Some(resource_id) = resource_id {
+        if let Some(resource_id) = makes.clone().or(needs) {
             self.about
                 .entry(resource_id)
                 .or_default()
                 .insert(id.clone());
         }
-        waited.into_iter().filter(|id| !self.waits(id)).collect()
+        let wait_still =
+            makes.is_some_and(|resource_id| self.text_waited_for(&resource_id).is_some());
+        if wait_still { Vec::new() } else { waited }
     }
 
     /// How many jobs there are, by status.
@@ -307,14 +308,13 @@ impl Turns {
             .map(|(id, _)| id)
     }
 
-    /// Whether the job is pending, and waits for its resource's text.
-    fn waits(&self, id: &JobId) -> bool {
-        self.jobs.get(id).is_some_and(|known| {
-            known.waiting().is_some()
-                && known
-                    .needs()
-                    .is_some_and(|resource_id| self.text_waited_for(resource_id).is_some())
-        })
+    /// The job for its text that others wait for, of each resource that has
+    /// one.
+    fn texts_waited_for(&self) -> HashMap<&ResourceId, &JobId> {
+        self.about
+            .keys()
+            .filter_map(|resource_id| Some((resource_id, self.text_waited_for(resource_id)?)))
+            .collect()
     }
 
     /// The pending jobs that a claim of `claimant`'s may be given, of those
@@ -322,18 +322,31 @@ impl Turns {
     /// that others wait for has the place of the first of them, where that is
     /// before its own.
     pub fn in_order(&self, claimant: &UserId, accepts: &[JobFilter]) -> Vec<Candidate> {
+        let texts = self.texts_waited_for();
         let mut turns: Vec<(Place<'_>, &JobId, &Known)> = self
             .jobs
             .iter()
-            .filter(|(id, known)| {
+            .filter(|(_, known)| {
                 known.waiting().is_some_and(|description| {
                     accepts
                         .iter()
                         .any(|filter| job_matches_filter(filter, description))
                 }) && !known.is_asked_of_another(claimant)
-                    && !self.waits(id)
+                    && !known
+                        .needs()
+                        .is_some_and(|resource_id| texts.contains_key(resource_id))
             })
-            .map(|(id, known)| (self.turn_of(id, known, claimant), id, known))
+            .map(|(id, known)| {
+                let is_waited_for = known
+                    .makes()
+                    .is_some_and(|resource_id| texts.get(resource_id) == Some(&id));
+                let place = if is_waited_for {
+                    self.place_of_a_text(id, known, claimant)
+                } else {
+                    known.place(id, claimant)
+                };
+                (place, id, known)
+            })
             .collect();
         turns.sort_unstable_by_key(|(place, ..)| *place);
         turns
@@ -345,18 +358,19 @@ impl Turns {
             .collect()
     }
 
-    /// Where a job that waits for none stands.
-    fn turn_of<'a>(&'a self, id: &'a JobId, known: &'a Known, claimant: &UserId) -> Place<'a> {
-        let own = known.place(id, claimant);
-        let Some(resource_id) = known
+    /// Where a job stands that makes a text others wait for.
+    fn place_of_a_text<'a>(
+        &'a self,
+        id: &'a JobId,
+        known: &'a Known,
+        claimant: &UserId,
+    ) -> Place<'a> {
+        known
             .makes()
-            .filter(|resource_id| self.text_waited_for(resource_id) == Some(id))
-        else {
-            return own;
-        };
-        self.waiting_on(resource_id)
+            .into_iter()
+            .flat_map(|resource_id| self.waiting_on(resource_id))
             .map(|id| self.jobs[id].place(id, claimant))
-            .fold(own, Ord::min)
+            .fold(known.place(id, claimant), Ord::min)
     }
 
     /// Who has the job, while somebody has.
