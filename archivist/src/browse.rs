@@ -8,7 +8,8 @@ use std::collections::HashSet;
 use std::path::{Component, Path};
 use xynolog::channels::{Channel, MarkAdded, MarkBodyUpdated, MarkRemoved};
 use xynolog::service_texts::{
-    archivist_messages_refusals_path_escapes, archivist_messages_refusals_path_not_found,
+    archivist_messages_boot_no_project_file, archivist_messages_refusals_path_escapes,
+    archivist_messages_refusals_path_not_found,
 };
 use xynolog::types::{
     Annotation, AnnotationId, AttributedEvent, BrowseAnnotationHistoryResult,
@@ -609,9 +610,7 @@ pub async fn engines(archivist: &Archivist, _: &Object) -> Result<BrowseEnginesR
 
 pub async fn knowledge_base(archivist: &Archivist, _: &Object) -> Result<BrowseKbResult, Refusal> {
     let Some(domain) = kb::committed(&archivist.root)?.domain else {
-        return Err(
-            "The knowledge base commits no .xynolog/config.yaml, so declares no site.domain".into(),
-        );
+        return Err(archivist_messages_boot_no_project_file().into());
     };
     let git_branch = archivist
         .staging

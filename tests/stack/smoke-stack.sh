@@ -155,6 +155,10 @@ for TOOL in lsof nc; do
   fi
 done
 
+# Where a knowledge base has its stack documents, from its root. e2e/tests/test_stack_smoke.py holds both to Protocol's layout.
+STACK=.xyno/stack
+KNOWLEDGE_BASE=$STACK/knowledge-base.yaml
+
 STATE="${XDG_CACHE_HOME:-$HOME/.cache}/xynolog/stack-smoke"
 KB="${SMOKE_KB:-$STATE/kb}"
 LAUNCHER_HOME="$STATE/launcher"
@@ -221,20 +225,22 @@ init_kb() {
   else
     bad "xynolog init ${flags[*]} refused"; return 1
   fi
-  for doc in "$dir"/.xynolog/stack/*.yaml; do
+  for doc in "$dir/$STACK"/*.yaml; do
     sed "s#\(ghcr.io/xynolog/xynolog-[a-z]*\):latest#\1:$tag#" "$doc" > "$doc.next" && mv "$doc.next" "$doc"
   done
-  if [ "$tag" = latest ] || ! grep -q 'ghcr.io/xynolog/xynolog-[a-z]*:latest' "$dir"/.xynolog/stack/*.yaml; then
-    ok "the documents name the :$tag images"
-  else
+  if ! grep -q "ghcr.io/xynolog/xynolog-[a-z]*:$tag" "$dir/$STACK"/*.yaml; then
+    bad "no document in $dir/$STACK names a :$tag image"; return 1
+  elif [ "$tag" != latest ] && grep -q 'ghcr.io/xynolog/xynolog-[a-z]*:latest' "$dir/$STACK"/*.yaml; then
     bad "a document still names a :latest image"; return 1
+  else
+    ok "the documents name the :$tag images"
   fi
 }
 
 # gateway_of <directory>: where clients reach that knowledge base's gateway,
 # spec.gateway.publicURL of its KnowledgeBase document.
 gateway_of() {
-  awk '/^  gateway:/ { inside = 1; next } /^  [^ ]/ { inside = 0 } inside && /^    publicURL:/ { print $2; exit }' "$1/.xynolog/stack/knowledge-base.yaml"
+  awk '/^  gateway:/ { inside = 1; next } /^  [^ ]/ { inside = 0 } inside && /^    publicURL:/ { print $2; exit }' "$1/$KNOWLEDGE_BASE"
 }
 
 # claims [<argument of start>...]: the ports that start claims, as the
@@ -393,9 +399,9 @@ if [ ! -e "$LAUNCHER_HOME" ] || ! xynolog status --root "$KB" >/dev/null 2>&1; t
   echo "No healthy stack from up at $KB: bring one up first (tests/stack/smoke-stack.sh up)." >&2
   exit 1
 fi
-IMAGES=$(grep -ho -m1 'ghcr.io/xynolog/xynolog-gateway:[^[:space:]]*' "$KB/.xynolog/stack/knowledge-base.yaml" | sed 's/.*://')
+IMAGES=$(grep -ho -m1 'ghcr.io/xynolog/xynolog-gateway:[^[:space:]]*' "$KB/$KNOWLEDGE_BASE" | sed 's/.*://')
 if [ -z "$IMAGES" ]; then
-  echo "$KB/.xynolog/stack/knowledge-base.yaml names no gateway image, so the images up ran cannot be read." >&2
+  echo "$KB/$KNOWLEDGE_BASE names no gateway image, so the images up ran cannot be read." >&2
   exit 1
 fi
 head_ "The suite's SDK"
@@ -435,7 +441,7 @@ start_kb "$IMAGES" || exit 1
 # A port of its own beside up's.
 GATEWAY=$(gateway_of "$E2E_KB")
 if [ -z "$GATEWAY" ]; then
-  bad "$E2E_KB/.xynolog/stack/knowledge-base.yaml names no spec.gateway.publicURL"; exit 1
+  bad "$E2E_KB/$KNOWLEDGE_BASE names no spec.gateway.publicURL"; exit 1
 fi
 
 head_ "Someone to sign in as"

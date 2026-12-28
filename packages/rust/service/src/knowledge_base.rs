@@ -5,7 +5,7 @@
 //! that knowledge base's issuer proves it may act there. Before it touches
 //! anything it keeps for the knowledge base, it asks the knowledge base which
 //! it is (`browse:kb-requested`, which the Archivist answers from the
-//! committed `.xynolog/config.yaml`), on a stream that names the answer's
+//! committed project file), on a stream that names the answer's
 //! replies and nothing the service answers, and refuses to start where the
 //! answer is another domain than its document's. A document naming one
 //! knowledge base beside a gateway that serves another would have the

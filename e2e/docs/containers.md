@@ -95,7 +95,7 @@ template KB:
 
 ```sh
 cd /path/to/kb-template
-# The documents in .xynolog/stack/ name the :local images, and the
+# The knowledge base's stack documents name the :local images, and the
 # workers' own document names theirs (once):
 perl -pi -e 's#(xynolog-worker):\S+#$1:local#' "$(xynolog settings worker --path)"
 # xynolog start reads ANTHROPIC_API_KEY from env when --config anthropic.

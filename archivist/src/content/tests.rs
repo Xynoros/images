@@ -13,6 +13,7 @@ use xynolog::service_texts::{
     archivist_messages_refusals_storage_uri_outside,
     archivist_messages_refusals_storage_uri_scheme,
 };
+use xynolog_archivist_record::LAYOUT;
 use xynolog_archivist_record::names::Place;
 use xynolog_archivist_record::traced::{self, Seen};
 use xynolog_archivist_staging::{Bounds, staging_for};
@@ -479,7 +480,7 @@ fn a_caller_names_no_hidden_place() {
         "docs/..page.md",
         "docs/\u{feff}.pages/page.md",
         "docs/\u{200c}\u{202a}.page.md",
-        ".xynolog/config.yaml",
+        &LAYOUT.project_file,
         ".git/config",
     ] {
         for uri in [format!("file://{path}"), format!("file:///./{path}")] {

@@ -66,7 +66,7 @@ single-writer — the Archivist's staging driver runs it, so two processes on on
 the only process that stages into it.
 
 **A knowledge base need not be a git repository.** Without `git.sync: true` in its committed
-`.xynolog/config.yaml` the Archivist runs no git, and reports no branch. A project file that says
+project file the Archivist runs no git, and reports no branch. A project file that says
 `git.sync: true` over a tree that is not a git checkout stops the Archivist at boot, naming the tree
 and the two ways out: `git init`, or `git.sync` set to `false`.
 
@@ -131,11 +131,10 @@ place it: a log for each resource, one for the vocabulary, one for each person o
 each conversation, in the conversation's own directory beside the files of its messages. The
 `chosenFiles` there are the places of the files the Archivist names itself: a message, a text given
 to a model, and an anchored text, which is filed by its resource and by the content it was read
-from. An event
-file anywhere else under `.xynolog/` stops the Archivist from starting, with a message that names
-the file. The views it derives from the log go to the state volume (the document's `stateHome`), at
-its top; the Librarian reads what it needs of them over the bus. No other container mounts the state
-volume either. [Where a knowledge base lives on
+from. An event file anywhere else in the knowledge base's folder, the `folder` there, stops the
+Archivist from starting, with a message that names the file. The views it derives from the log go to
+the state volume (the document's `stateHome`), at its top; the Librarian reads what it needs of them
+over the bus. No other container mounts the state volume either. [Where a knowledge base lives on
 disk](https://github.com/xynolog/docs/blob/main/architecture/FILESYSTEM.md) has the layout.
 
 ## When it starts

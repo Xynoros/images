@@ -12,6 +12,9 @@ from pathlib import Path
 from typing import TypedDict, override
 
 SOURCE = Path(__file__).with_name("smoke-stack.sh")
+# Where the smoke looks for a knowledge base's KnowledgeBase document, which it writes from STACK.
+STACK, DOCUMENT = re.findall(r"^(?:STACK|KNOWLEDGE_BASE)=(.*)", SOURCE.read_text(), re.MULTILINE)
+KNOWLEDGE_BASE = DOCUMENT.replace("$STACK", STACK)
 ISSUER = "http://192.0.2.1:8080/realms/example.github.io-stack-smoke"
 PROTECTED_RESOURCE = {
     "resource": "https://example.github.io/stack-smoke",
@@ -44,10 +47,10 @@ elif command == "init":
     count = len(inits.read_text().splitlines()) if inits.exists() else 0
     domain = arguments[arguments.index("--domain") + 1]
     log("inits.jsonl", {"cwd": os.getcwd(), "domain": domain, "flags": arguments[1:]})
-    stack = Path.cwd() / ".xynolog/stack"
-    stack.mkdir(parents=True)
+    document = Path.cwd() / told["knowledge_base"]
+    document.parent.mkdir(parents=True)
     port = 4000 + 10 * count
-    (stack / "knowledge-base.yaml").write_text(
+    document.write_text(
         "kind: KnowledgeBase\\nspec:\\n  gateway:\\n"
         "    image: ghcr.io/xynolog/xynolog-gateway:latest\\n"
         f"    port: {port}\\n    publicURL: http://localhost:{port}\\n"
@@ -63,7 +66,7 @@ elif command == "start" and "--dry-run" in arguments:
     # Ollama's is one a start may find answering, so its line is another.
     claims = ["24106"]
     if "--worker" not in arguments:
-        gateway = (Path.cwd() / ".xynolog/stack/knowledge-base.yaml").read_text().partition("port: ")[2].split()[0]
+        gateway = (Path.cwd() / told["knowledge_base"]).read_text().partition("port: ")[2].split()[0]
         claims = ["7474 " + gateway, "8080"]
     for ports in claims if told["plan"] else []:
         print(told["plan"] + ports)
@@ -73,7 +76,7 @@ elif command == "start" and "--worker" not in arguments:
     count = len(starts.read_text().splitlines()) if starts.exists() else 0
     log("starts.jsonl", {
         "worker": (home / "workers.yaml").read_text(),
-        "gateway": (Path.cwd() / ".xynolog/stack/knowledge-base.yaml").read_text(),
+        "gateway": (Path.cwd() / told["knowledge_base"]).read_text(),
         "cwd": os.getcwd(),
     })
     # As the launcher runs a container: by the runtime's name, which its PATH finds.
@@ -217,10 +220,11 @@ class SmokeStackTest(unittest.TestCase):
         gave_back: str = ", and gave back 1 job",
         killed_at: str = "",
         launcher: str | None = None,
+        knowledge_base: str = KNOWLEDGE_BASE,
     ) -> subprocess.CompletedProcess[str]:
-        # How the launcher begins a line of ports, which command it refuses, what it says of a worker that leaves, and
-        # at which command the smoke itself is killed.
-        told = {"plan": plan, "refused": refused, "gave_back": gave_back, "killed_at": killed_at}
+        # How the launcher begins a line of ports, which command it refuses, what it says of a worker that leaves, at
+        # which command the smoke itself is killed, and where an init writes its KnowledgeBase document.
+        told = {"plan": plan, "refused": refused, "gave_back": gave_back, "killed_at": killed_at, "knowledge_base": knowledge_base}
         (self.root / "told.json").write_text(json.dumps(told))
         return subprocess.run(
             ["bash", str(self.root / "tests/stack/smoke-stack.sh"), *args],
@@ -314,6 +318,16 @@ class SmokeStackTest(unittest.TestCase):
                 assert result.returncode == 0, result.stdout + result.stderr
                 self.assert_nothing_is_left()
                 assert os.path.realpath(self.kb) in self.stopped()
+                shutil.rmtree(self.kb)
+
+    def test_up_starts_nothing_when_init_wrote_no_document_where_it_looks(self) -> None:
+        for tag in ("local", "latest"):
+            with self.subTest(tag=tag):
+                result = self.smoke("up", tag, knowledge_base="elsewhere/knowledge-base.yaml")
+                assert result.returncode == 1, result.stdout + result.stderr
+                assert f"names a :{tag} image" in result.stdout
+                assert self.starts() == []
+                self.assert_nothing_is_left()
                 shutil.rmtree(self.kb)
 
     def test_the_launcher_has_a_home_of_its_own_and_the_runtime_that_of_whoever_runs_it(self) -> None:

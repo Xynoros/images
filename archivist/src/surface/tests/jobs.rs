@@ -18,7 +18,7 @@ use xynolog::channels::{
     YieldCreate,
 };
 use xynolog::service_texts::{
-    archivist_layout_chosen_files_anchored_text_path,
+    archivist_layout_chosen_files_anchored_text_path, archivist_layout_event_file_name,
     archivist_messages_http_representation_text_attempt_not_open as text_attempt_not_open,
     archivist_messages_http_representation_text_not_the_holder as text_not_the_holder,
     archivist_messages_refusals_attempt_not_open as attempt_not_open,
@@ -27,6 +27,7 @@ use xynolog::service_texts::{
 use xynolog::types::{JobId, UserId};
 use xynolog_archivist_record::shard::shard_path;
 use xynolog_core::ids::resource_of_job;
+use xynolog_core::streams::StreamName;
 
 const WORKER: &str = "did:web:kb.example:agents:xynolog-worker";
 const ANOTHER: &str = "did:web:kb.example:users:bea%40kb.example";
@@ -322,20 +323,9 @@ fn of_26_12(resource: &str) -> Vec<(String, Value)> {
 /// The log of `resource` goes on with `lines`, and the Archivist starts again.
 fn goes_on(kb: &mut Kb, resource: &str, lines: &[(String, Value)]) {
     let first = kb.events_of(resource).len() + 1;
-    let log = std::fs::read_dir(
-        kb.base
-            .join("kb/.xynolog/events")
-            .join(shard_path(resource)),
-    )
-    .expect("the resource has a log")
-    .map(|entry| {
-        entry
-            .expect("it is listed")
-            .path()
-            .join("events-000001.jsonl")
-    })
-    .find(|file| file.exists())
-    .expect("its events are in a file");
+    let stream = StreamName::Resource(resource.parse().expect("it is a resource's id"));
+    let log = kb.archivist.record().log.stream_dir(&stream);
+    let log = log.join(archivist_layout_event_file_name(1));
     let mut held = std::fs::read_to_string(&log).expect("it is read");
     for (at, (kind, payload)) in lines.iter().enumerate() {
         let line = json!({

@@ -4,7 +4,7 @@
 
 use crate::ahead::{LARGEST_AHEAD, ahead, small};
 use crate::shard::{hashed, shard_path};
-use crate::{Object, RecordError, disk, failed};
+use crate::{LAYOUT, Object, RecordError, disk, failed};
 use jsonschema::Validator;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
@@ -13,20 +13,14 @@ use std::fs::{DirEntry, File};
 use std::io::{BufRead, BufReader, Cursor, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use xynolog::service_tables;
 use xynolog::service_texts::{
     archivist_layout_chosen_files_given_text_path, archivist_layout_event_file_name,
     archivist_layout_streams_conversation_path, archivist_layout_streams_principal_path,
     archivist_layout_streams_resource_path, archivist_messages_logged_not_an_event_fields_what,
 };
-use xynolog::types::{ArchivistLayout, ConversationId, PrincipalDid, ResourceId};
+use xynolog::types::{ConversationId, PrincipalDid, ResourceId};
 use xynolog_core::spec::spec;
 use xynolog_core::streams::StreamName;
-
-static LAYOUT: LazyLock<ArchivistLayout> = LazyLock::new(|| {
-    service_tables::archivist_layout()
-        .expect("the SDK embeds the Archivist's layout, and it reads as its type")
-});
 
 /// How many lines a file of a stream holds.
 static EVENTS_PER_FILE: LazyLock<u64> = LazyLock::new(|| LAYOUT.event_file.max_events);
@@ -578,15 +572,15 @@ impl Log {
         }
     }
 
-    /// An event file somewhere under `.xynolog/` where no stream is, by its
-    /// path in the working tree. Its events are in no view and in no read.
-    /// Of several, it is any one of them. A link to a directory is not
-    /// followed: what it leads to is not in the tree.
+    /// An event file somewhere in the knowledge base's folder where no stream
+    /// is, by its path in the working tree. Its events are in no view and in
+    /// no read. Of several, it is any one of them. A link to a directory is
+    /// not followed: what it leads to is not in the tree.
     pub fn misplaced(&self) -> Result<Option<String>, RecordError> {
         // The streams' first shards are two below. A thread keeps to what is in
         // one of them, so that a disk that reads one block at a time finds what
         // it reads next to what it has just read.
-        let mut parts = vec![PathBuf::from(".xynolog")];
+        let mut parts = vec![PathBuf::from(&LAYOUT.folder)];
         for _ in 0..2 {
             let mut below = Vec::new();
             for path in &parts {
@@ -873,6 +867,7 @@ impl Log {
 #[cfg(test)]
 mod tests {
     use super::{EVENTS_PER_FILE, Events, Log, NotAppended, StreamName};
+    use crate::LAYOUT;
     use crate::agents::a_text_made_by;
     use crate::ahead::{LARGEST_AHEAD, READ_AT_ONCE};
     use crate::record::Record;
@@ -1819,31 +1814,33 @@ mod tests {
         let shard_of_other = other.strip_suffix("/other").expect("its id is its name");
         let shard_of_another = another.strip_suffix("/c-2").expect("its id is its name");
         let empty = String::new();
+        let folder = &LAYOUT.folder;
         for (dir, held) in [
             (&somebodys, &anothers),
             (&format!("{shard_of_other}/one"), &theirs),
             (&format!("{one}/one"), &empty),
             (&format!("{shard_of_another}/c-1"), &empty),
             (&format!("{shard_of_another}/C-2"), &empty),
-            (&".xynolog/conversations".to_owned(), &empty),
-            (&".xynolog/conversations/given".to_owned(), &empty),
-            (&".xynolog/conversations/c-1".to_owned(), &empty),
+            (&format!("{folder}/conversations"), &empty),
+            (&format!("{folder}/conversations/given"), &empty),
+            (&format!("{folder}/conversations/c-1"), &empty),
             (&format!("{}/words", at(&StreamName::Vocabulary)), &empty),
-            (&".xynolog/events/__system__".to_owned(), &empty),
-            (&".xynolog/events".to_owned(), &empty),
-            (&".xynolog/principals/ab/cd/ada".to_owned(), &empty),
-            (&".xynolog/logs".to_owned(), &empty),
-            (&".xynolog".to_owned(), &empty),
+            (&format!("{folder}/events/__system__"), &empty),
+            (&format!("{folder}/events"), &empty),
+            (&format!("{folder}/principals/ab/cd/ada"), &empty),
+            (&format!("{folder}/logs"), &empty),
+            (folder, &empty),
         ] {
             assert!(is_misplaced(dir, first, held), "{dir}: {held}");
             assert!(is_misplaced(dir, second, held), "{dir}: {held}");
         }
+        let logs = &format!("{folder}/logs");
         for (dir, file) in [
-            (".xynolog", "notes.jsonl"),
-            (".xynolog/logs", "events.jsonl"),
-            (".xynolog/logs", "events-1.jsonl"),
-            ("", first.as_str()),
-            ("exports", first.as_str()),
+            (folder.as_str(), "notes.jsonl"),
+            (logs, "events.jsonl"),
+            (logs, "events-1.jsonl"),
+            ("", first),
+            ("exports", first),
         ] {
             assert!(!is_misplaced(dir, file, "kept\n"), "{dir}/{file}");
         }

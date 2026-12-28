@@ -539,7 +539,9 @@ mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, chown};
     use xynolog::channels::{MarkArchived, MarkBodyUpdated, PERSISTED_EVENT_TYPES};
+    use xynolog::service_texts::archivist_layout_streams_resource_path;
     use xynolog::types::{ResourceId, ResourceView};
+    use xynolog_archivist_record::LAYOUT;
     use xynolog_archivist_record::record::Record;
     use xynolog_core::streams::StreamName;
 
@@ -581,6 +583,12 @@ mod tests {
             Log::new(&self.root)
                 .stream_dir(&stream_of(resource))
                 .join(archivist_layout_event_file_name(1))
+        }
+
+        /// Where the shards of the resources' streams are.
+        fn events(&self) -> PathBuf {
+            let shards = archivist_layout_streams_resource_path("", "");
+            self.root.join(shards).components().collect()
         }
 
         fn holds(&self, resource: &str) -> String {
@@ -733,17 +741,17 @@ mod tests {
     fn protocols_log_is_converted_to_what_protocol_holds() {
         const GENERATOR: &str =
             r#""generator":{"@type":"Person","@id":"did:web:example.org:test-kb:users:ada"},"#;
-        let events = Path::new(".xynolog/events");
         let protocol = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../protocol");
-        let fixture = "conformance/ocaml/archivist/fixtures/typescript-tree/kb";
-        let held = files_under(&protocol.join(fixture).join(events));
+        let fixture = "conformance/ocaml/archivist/fixtures/typescript-tree/folder/events";
+        let held = files_under(&protocol.join(fixture));
         let kb = Kb::of(&[]);
+        let events = kb.events();
         let mut taken_out = 0;
         for (path, bytes) in &held {
             let text = str::from_utf8(bytes).expect("a log is text");
             taken_out += text.matches(GENERATOR).count();
             let old = text.replace(GENERATOR, "");
-            put(&kb.root.join(events).join(path), old.as_bytes());
+            put(&events.join(path), old.as_bytes());
         }
         let found = convert(&kb.root, true).expect("the log is converted");
 
@@ -751,7 +759,7 @@ mod tests {
         assert_eq!(found.refused, Vec::<String>::new());
         let changed: usize = found.changed.iter().map(|file| file.events).sum();
         assert_eq!(changed, taken_out);
-        assert_eq!(files_under(&kb.root.join(events)), held);
+        assert_eq!(files_under(&events), held);
     }
 
     #[test]
@@ -1279,7 +1287,7 @@ mod tests {
     #[test]
     fn a_root_that_is_no_knowledge_bases_is_refused() {
         let kb = Kb::of(&[(RESOURCE, &convertible())]);
-        for wrong in [kb.root.join(".xynolog"), kb.root.join("mistyped")] {
+        for wrong in [kb.root.join(&LAYOUT.folder), kb.root.join("mistyped")] {
             for confirmed in [false, true] {
                 let refused = convert(&wrong, confirmed).expect_err("it has no log");
                 let named = wrong.display().to_string();
@@ -1331,7 +1339,7 @@ mod tests {
         kept.push(r#"{"type":"mark:add"#.to_owned());
         let kept = kept.join("\n");
         let kb = Kb::of(&[(RESOURCE, &format!("{}\n{kept}", convertible()))]);
-        let no_shard = kb.root.join(".xynolog/events/no-shard");
+        let no_shard = kb.events().join("no-shard");
         put(
             &no_shard.join(archivist_layout_event_file_name(1)),
             b"its own",
