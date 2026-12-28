@@ -256,6 +256,44 @@ async fn a_table_is_read_as_its_paragraphs_of_lines_of_words() {
     );
 }
 
+/// The start of what Tesseract 5.5.5 printed of a page of Korean: it hands over
+/// one character at a time, and only its text says where a word ends.
+#[tokio::test]
+async fn characters_the_program_hands_over_one_by_one_are_after_a_space_where_its_text_has_one() {
+    let stand_in = StandIn::new("korean").await;
+    let rows = [
+        HEADER,
+        "1|1|0|0|0|0|0|0|2480|3508|-1|",
+        "2|1|1|0|0|0|283|307|1880|1386|-1|",
+        "3|1|1|1|0|0|286|307|1684|57|-1|",
+        "4|1|1|1|1|0|286|307|1684|57|-1|",
+        "5|1|1|1|1|1|286|318|40|46|93.215935|대",
+        "5|1|1|1|1|2|334|318|43|45|93.300201|한",
+        "5|1|1|1|1|3|386|317|38|45|93.171356|민",
+        "5|1|1|1|1|4|433|319|45|43|93.097404|국",
+        "5|1|1|1|1|5|485|319|30|42|93.306244|은",
+        "5|1|1|1|1|6|552|316|38|45|93.297981|민",
+        "5|1|1|1|1|7|599|317|44|45|93.289734|주",
+        "5|1|1|1|1|8|648|318|46|43|93.273582|공",
+        "5|1|1|1|1|9|700|315|44|46|93.173195|화",
+        "5|1|1|1|1|10|752|317|42|43|93.183319|국",
+        "5|1|1|1|1|11|801|314|106|47|93.306252|이다.",
+    ];
+    let engine = stand_in.engine(&printing(&rows, "대한민국은 민주공화국이다.\n"));
+    let read = engine
+        .read(image(), &ample())
+        .await
+        .expect("the image is read");
+    let words = &read.paragraphs[0].lines[0].words;
+    let after_space: Vec<&str> = words
+        .iter()
+        .filter(|word| word.after_space)
+        .map(|word| word.text.as_str())
+        .collect();
+    assert_eq!((words.len(), after_space), (11, vec!["민"]));
+    assert!(words[5].after_space);
+}
+
 /// A stand-in that answers `--version` and `--list-langs` as the program
 /// does, with English data of `data` in the test's directory.
 fn installed(stand_in: &StandIn, version: &str, listed: &str, data: &[u8]) -> PathBuf {
