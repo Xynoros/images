@@ -11,11 +11,24 @@ use tokio::time::sleep;
 use xynolog::service_texts::dispatcher_messages_refusals_job_too_large;
 use xynolog::testing::as_id;
 use xynolog::types::{JobAnnouncement, JobRecord};
+use xynolog_core::spec::problems;
 use xynolog_dispatcher_handlers::handlers::Reply;
 use xynolog_dispatcher_handlers::room::at_its_largest;
 
 /// The largest count a message holds.
 const MOST: u64 = 9_007_199_254_740_991;
+
+/// The longest name a resource may have, each of its characters written as six.
+fn longest_name() -> String {
+    let refused = |name: &str| problems("ResourceUpload/properties/name", &json!(name)).is_some();
+    let longest = "\u{1}".repeat(1024);
+    assert!(!refused(&longest), "a resource may have this name");
+    assert!(
+        refused(&format!("{longest}\u{1}")),
+        "and none that is longer"
+    );
+    longest
+}
 
 /// A job that waits, of this type and with these parameters.
 fn waiting(job_type: &str, params: Value) -> JobRecord {
@@ -64,7 +77,7 @@ fn jobs() -> Vec<(JobRecord, Vec<String>)> {
         (
             waiting(
                 "yield",
-                json!({ "yields": "resource", "title": "T".repeat(40_000), "storageUri": "file://a.md" }),
+                json!({ "yields": "resource", "title": "T", "storageUri": "file://a.md" }),
             ),
             Vec::new(),
         ),
@@ -258,7 +271,7 @@ async fn a_job_that_was_admitted_can_be_told_of_whatever_its_holder_says() {
                 held.sent("job:cancel-requested", json!({})).await;
                 held.sent("job:settle", of_length(longest)).await;
             } else {
-                let made = json!({ "resourceId": "res-made", "resourceName": "T".repeat(40_000) });
+                let made = json!({ "resourceId": "res-made", "resourceName": longest_name() });
                 held.w.records.has_made(&held.id, made);
                 held.sent(
                     "job:settle",

@@ -842,6 +842,8 @@ impl Sent {
 const FILE: &str = ResourceUploadField::File.name();
 /// The part each further file of a resource's upload is.
 const FURTHER: &str = ResourceUploadField::Representation.name();
+/// The field an upload names what it makes by, on every route that has one.
+const NAME: &str = ResourceUploadField::Name.name();
 
 /// An upload's multipart form: its fields, a blank one too, its file, and its
 /// further files in their order.
@@ -873,12 +875,13 @@ impl Form {
         Some(form)
     }
 
-    /// The form as its schema reads it: a field left blank is not sent.
+    /// The form as its schema reads it: a field left blank is not sent, except
+    /// a name, which its schema refuses for its length.
     fn as_an_object(&self) -> Object {
         let mut form: Object = self
             .fields
             .iter()
-            .filter(|(_, value)| !value.is_empty())
+            .filter(|(name, value)| !value.is_empty() || *name == NAME)
             .map(|(name, value)| (name.clone(), json!(value)))
             .collect();
         // A field of that name is no file. Of the file itself, whose bytes are
