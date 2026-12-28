@@ -158,6 +158,13 @@ FROM chef AS pdfium
 COPY packages/rust/pdfium/pdfium.json packages/rust/pdfium/fetch.sh /pdfium/
 RUN sh /pdfium/fetch.sh /tmp /opt/pdfium
 
+# The language data `tesseract` reads a scanned page with, as
+# packages/rust/tesseract/languages.json pins it: each file fetched and held to
+# its sha256 by packages/rust/tesseract/fetch.sh, and the LICENSE of them all.
+FROM chef AS tessdata-fast
+COPY packages/rust/tesseract/languages.json packages/rust/tesseract/fetch.sh /tesseract/
+RUN sh /tesseract/fetch.sh /tmp /opt/tessdata
+
 # The program the Worker runs to open a PDF (packages/rust/pdfium). It loads
 # PDFium, a shared library, so it is linked against musl dynamically, where
 # every other binary here is static, and is built apart from them. Its
@@ -202,6 +209,11 @@ COPY --from=builder --chmod=0711 /xynolog-worker /usr/local/bin/xynolog-worker
 COPY --from=pdfium /opt/pdfium /opt/pdfium
 RUN ln -s /opt/pdfium/lib/libpdfium.so /usr/lib/libpdfium.so
 COPY --from=pdf-program /xynolog-pdfium /usr/local/bin/xynolog-pdfium
+
+# The language data goes where Alpine puts the English data, which is the one
+# directory `tesseract` looks in: how it prints what it read is told by a file
+# there too. Its LICENSE is beside it.
+COPY --from=tessdata-fast /opt/tessdata /usr/share/tessdata
 
 # Typst renderer for PDF generation. Pinned to the
 # version whose PDF text-layer geometry was measured — the recorded citation

@@ -257,11 +257,42 @@ program, and links no library of Typst's.
 
 **What reads a PDF ships in the image**: `xynolog-pdfium`, built from this repository, at
 `/usr/local/bin/xynolog-pdfium`; the PDFium it links, pinned, at `/opt/pdfium`; and Alpine's
-`tesseract` with its English data, which is found on the `PATH`. No start needs them but one whose
-document has an engine that reads files.
+`tesseract`, which is found on the `PATH`, with Alpine's English data and
+[data for every other language](../packages/rust/tesseract/README.md#the-language-data) of the
+SDK's, pinned, in `/usr/share/tessdata`. No start needs them but one whose document has an engine
+that reads files. [How each moves to a newer version](#a-newer-reader-of-pdfs) is below.
 
 One of the three runs at a time, for the whole of the worker: it may use three quarters of the
 memory a Worker is given.
+
+### A newer reader of PDFs
+
+| What | Where its version is stated | What tells of a newer one |
+| --- | --- | --- |
+| PDFium | `build` in [`pdfium.json`](../packages/rust/pdfium/pdfium.json) | [pdfium-binaries' releases](https://github.com/bblanchon/pdfium-binaries/releases), several a month; [Chrome's](https://chromereleases.googleblog.com/) say which holes were closed in PDFium |
+| Every language's data but English | `commit` in [`languages.json`](../packages/rust/tesseract/languages.json) | [tessdata_fast's commits](https://github.com/tesseract-ocr/tessdata_fast/commits/main) |
+| `tesseract` and its English data | Alpine's packages, in [`runtime.Dockerfile`](runtime.Dockerfile) | Nothing has to: each new Alpine brings them, and so does [taking its fixes at once](../scripts/README.md) |
+
+Dependabot follows neither of the first two, since neither is a package of a kind it knows, so
+somebody has to look. For PDFium that matters, since it opens strangers' files. The language data
+needs no schedule: none of the files that the image has was changed after February 2018.
+
+To move one that is pinned:
+
+1. State the new build or commit in its file, and the SHA-256 of each file there. A digest is
+   taken of what was downloaded: `sha256sum <file>`.
+2. Read what changed. The licence may have, and a language's data may come from somebody else than
+   before, under terms of their own. [NOTICE](NOTICE) says what the image carries now.
+3. Run `make test-rust`. It fetches the new files and fails where one is not what its digest says,
+   where a language has no data, where PDFium's API is not the one stated, and where one of the
+   PDFs it reads gives another text than before. `scripts/check-notice-components.mjs` fails where
+   NOTICE does not name what is fetched.
+4. Read every text that came out otherwise beside its PDF, and state the new one only where it is
+   no worse.
+
+A text that a resource has already stays as it is: nothing reads a PDF again because its reader is
+newer. Each text's record names what it was read with and in which version, the language data by the
+start of its SHA-256, so it can be told which texts are of the older one.
 
 ## Working on it
 
