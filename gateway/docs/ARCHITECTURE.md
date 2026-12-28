@@ -180,13 +180,17 @@ broker could not read or write is a 503.
 first, and answers once the signal plane holds the subscription: a client sends
 its requests as soon as it is answered, and their replies reach it. A
 subscription the plane refuses is a 500. The stream then replays each
-watermarked scope's events from the Archivist and the replies named in
-`pendingReplies`, buffering live frames meanwhile, and only then drains the
-buffer and goes live, with a ping every `heartbeatSeconds`. Its frames wait in
-a queue the response body drains; the bytes not yet taken are what
-`pendingWriteBytes` bounds. Past it, or past `replayBufferEvents` during a
-replay, the connection is closed from the gateway's side and its queue freed.
-Opening and closing are presence: `session:joined`, `session:left`.
+watermarked scope's events from the Archivist. For a scope whose client has no
+position in it, it reads the number of the resource's last event and sends a
+`bus:resume-gap` that stands there, so the client asks again for what it holds
+and has a position from then on. Then come the replies named in
+`pendingReplies`. Live frames are buffered meanwhile, and only then does the
+stream drain the buffer and go live, with a ping every `heartbeatSeconds`. Its
+frames wait in a queue the response body drains; the bytes not yet taken are
+what `pendingWriteBytes` bounds. Past it, or past `replayBufferEvents` while
+live frames are buffered, the connection is closed from the gateway's side and
+its queue freed. Opening and closing are presence: `session:joined`,
+`session:left`.
 
 ## Limits
 
@@ -258,10 +262,10 @@ client retries nothing, and an upload's body is streamed, which cannot be sent
 twice. When a read's second attempt gets no answer either, or its answer does
 not begin in time, a content route answers as the `content-store-unavailable`
 row of [gateway/messages.ml](https://github.com/xynolog/protocol/blob/main/definitions/tables/gateway/messages.ml)
-states, as it does an upload that got none, and a replay sends the stream a
-`bus:resume-gap` with reason `query-error` for that scope alone. The service
-account's token is asked of the issuer on another client, which retries
-nothing.
+states, as it does an upload that got none, and a replay, or the read of where
+a scope begins, sends the stream a `bus:resume-gap` with reason `query-error`
+for that scope alone. The service account's token is asked of the issuer on
+another client, which retries nothing.
 
 Everything else the Archivist answers, it answers over the bus the gateway
 relays. The gateway makes no bus request of its own.

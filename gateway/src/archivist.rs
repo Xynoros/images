@@ -2,11 +2,11 @@
 //! (protocol/specs/src/archivist/openapi.json): an upload is stored and recorded there,
 //! bytes, a resource's JSON-LD description and its annotations are read back,
 //! and so are a conversation and a run of one, and a scope's persisted events
-//! are read for a replay. The gateway
-//! parses none of it; it forwards, and maps the answer onto its own
-//! responses. It reaches the Archivist as itself, with its service account's
-//! token, and waits for it as the Archivist's document says (its
-//! `x-xynolog-limits`).
+//! are read for a replay, or the number of the last one for where the scope
+//! begins. The gateway parses none of it; it forwards, and maps the answer
+//! onto its own responses. It reaches the Archivist as itself, with its
+//! service account's token, and waits for it as the Archivist's document says
+//! (its `x-xynolog-limits`).
 
 use crate::http::ApiError;
 use axum::body::Body;
@@ -66,6 +66,8 @@ pub struct Archivist {
     /// byte.
     uploads: reqwest::Client,
     waits: Waits,
+    /// The highest `fromSequence` a read of a stream may ask from.
+    highest_sequence: u64,
     token: ServiceToken,
 }
 
@@ -207,6 +209,22 @@ fn origin(host: &str, port: u16) -> String {
     format!("http://{host}:{port}")
 }
 
+/// The most `fromSequence` may be, as the Archivist's document states it.
+fn highest_sequence() -> Result<u64, String> {
+    spec()
+        .archivist
+        .pointer("/paths/~1events~1resources~1{resourceId}/get/parameters")
+        .and_then(Value::as_array)
+        .and_then(|parameters| {
+            parameters.iter().find(|parameter| {
+                parameter.get("name").and_then(Value::as_str) == Some("fromSequence")
+            })
+        })
+        .and_then(|parameter| parameter.pointer("/schema/maximum"))
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "The Archivist's document states no maximum of fromSequence".to_owned())
+}
+
 /// Every operation the gateway calls is one the Archivist's document declares.
 pub fn undeclared_calls() -> Vec<String> {
     let declared = Spec::operations_of(&spec().archivist);
@@ -262,6 +280,7 @@ impl Archivist {
             reads: built(reads_client(host, waits))?,
             uploads: built(reqwest::Client::builder().connect_timeout(waits.connect))?,
             waits,
+            highest_sequence: highest_sequence()?,
             token: ServiceToken::new(credential, http, &TransportTiming::default()),
         })
     }
@@ -688,6 +707,14 @@ impl Archivist {
                 _ => return Ok(events),
             }
         }
+    }
+
+    /// The sequence number of a resource's last event, 0 when it has none.
+    /// Every answer states it; one asked from the highest number there is
+    /// holds no event beside it.
+    pub async fn last_sequence(&self, resource_id: &str) -> Result<u64, String> {
+        let (_, last) = self.events_from(resource_id, self.highest_sequence).await?;
+        Ok(last)
     }
 
     /// One answer of the Archivist's to a read of a resource's stream from

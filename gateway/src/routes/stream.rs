@@ -1,8 +1,9 @@
 //! `POST /bus/subscribe`: one Server-Sent Events stream per connection,
 //! carrying every frame on the channels and scopes it names — a correlated
 //! reply only to the client and principal whose request it answers — after a
-//! replay of each watermarked scope's persisted events and of the replies it
-//! names in `pendingReplies`; then a ping every `heartbeatSeconds`. A stream is
+//! replay of each watermarked scope's persisted events, or where the scope
+//! begins for a client with no position in it, and of the replies it names in
+//! `pendingReplies`; then a ping every `heartbeatSeconds`. A stream is
 //! answered once the signal plane holds its subscription, so it carries every
 //! frame published after its answer.
 //!
@@ -42,8 +43,9 @@ use xynolog::service_texts::{
     gateway_messages_messages_no_subscription, gateway_messages_messages_streams,
 };
 use xynolog::types::{
-    BusFrame, BusResumeGap, BusResumeGapReason, BusSubscribeRequest, LimitRefusalCode, ResourceId,
-    ServiceTelemetryLogLinesBusOpsItem, SessionJoinedEvent, SessionLeftEvent, TraceCarrier, UserId,
+    BusFrame, BusResumeGap, BusResumeGapMetadata, BusResumeGapReason, BusSubscribeRequest,
+    LimitRefusalCode, ResourceId, ServiceTelemetryLogLinesBusOpsItem, SessionJoinedEvent,
+    SessionLeftEvent, TraceCarrier, UserId,
 };
 use xynolog_core::spec::spec;
 use xynolog_http_service::ConnectionAbort;
@@ -131,7 +133,7 @@ pub async fn subscribe(
         principal.did,
         client_id,
         abort,
-        !scoped.iter().all(|e| e.last_event_id.is_none()),
+        !scoped.is_empty(),
         lease,
     );
     let body = Body::from_stream(Outgoing {
@@ -162,7 +164,8 @@ struct Outbox {
     waker: Option<Waker>,
 }
 
-/// A frame that arrived while the replay ran, waiting for it to finish.
+/// A frame that arrived while the scopes were caught up, waiting for that to
+/// finish.
 struct Queued {
     /// Its publication's; a frame handed to this connection alone (a replayed
     /// event, a retained reply) is given one here.
@@ -177,8 +180,8 @@ struct Queued {
 struct Delivery {
     buffering: bool,
     buffer: Vec<Queued>,
-    /// The last persisted sequence delivered per scope: live frames a replay
-    /// already delivered are not delivered twice.
+    /// The last persisted sequence delivered per scope: a live frame a replay
+    /// already delivered, or a gap stands for, is not delivered.
     last_sequence: HashMap<ResourceId, u64>,
 }
 
@@ -479,12 +482,13 @@ impl Connection {
         self: &Arc<Self>,
         reason: BusResumeGapReason,
         scope: &ResourceId,
-        last_seen_id: &str,
+        last_seen_id: Option<&str>,
     ) {
         metrics::record_resume_gap(reason);
         let gap = BusResumeGap {
             scope: scope.clone(),
-            last_seen_id: last_seen_id.to_owned(),
+            last_seen_id: last_seen_id.map(str::to_owned),
+            metadata: None,
             reason,
         };
         let frame = serde_json::to_value(gap)
@@ -494,6 +498,59 @@ impl Connection {
                 let id = format!("e-{}", publish_id());
                 let _delivery = locked(&self.delivery);
                 self.write("bus-event", &data, Some(&id));
+            }
+            Err(error) => xynolog_logging::error(
+                "[bus FRAME-UNWRITTEN] a resume gap is no BusFrame",
+                bus(json!({ "connectionId": self.id, "scope": scope, "error": error.to_string() })),
+            ),
+        }
+    }
+
+    /// Where a scope begins for a client with no position in it: at the
+    /// resource's last event, or just before the first live one that has come
+    /// meanwhile, so every event of the scope is one the gap stands for or one
+    /// that follows it. The client may have been answered before an event that
+    /// no stream carried to it, so it asks again for what it holds of the
+    /// scope, and has a position from then on.
+    async fn begin(self: &Arc<Self>, scope: &ResourceId) {
+        let recorded = match self.app.archivist.last_sequence(scope).await {
+            Ok(recorded) => recorded,
+            Err(error) => {
+                xynolog_logging::warn(
+                    "bus scope's beginning could not be read",
+                    bus(json!({ "scope": scope, "error": error })),
+                );
+                self.resume_gap(BusResumeGapReason::QueryError, scope, None);
+                return;
+            }
+        };
+        let mut delivery = locked(&self.delivery);
+        let before_live = delivery
+            .buffer
+            .iter()
+            .filter(|frame| frame.scope.as_ref() == Some(scope))
+            .find_map(|frame| sequence_of(&frame.payload))
+            .map(|first| first.saturating_sub(1));
+        let gap = BusResumeGap {
+            scope: scope.clone(),
+            last_seen_id: None,
+            metadata: Some(BusResumeGapMetadata {
+                sequence_number: before_live.map_or(recorded, |before| before.min(recorded)),
+            }),
+            reason: BusResumeGapReason::NoLastEventId,
+        };
+        match serde_json::to_value(gap) {
+            Ok(payload) => {
+                metrics::record_resume_gap(BusResumeGapReason::NoLastEventId);
+                let frame = Queued {
+                    publish_id: publish_id(),
+                    channel: channels::BusResumeGap::NAME.to_owned(),
+                    payload: Arc::new(payload),
+                    scope: Some(scope.clone()),
+                    correlation_id: None,
+                    trace: None,
+                };
+                self.deliver(&mut delivery, frame);
             }
             Err(error) => xynolog_logging::error(
                 "[bus FRAME-UNWRITTEN] a resume gap is no BusFrame",
@@ -651,30 +708,32 @@ impl Connection {
 
     /// What the client missed, then every frame as it comes.
     async fn run(self: Arc<Self>, scoped: Vec<Scoped>, pending_replies: Vec<String>) {
-        // Each watermarked scope replays on its own; a watermark that cannot
-        // be honoured gaps only its own scope.
+        // Each scope is caught up on its own: a watermarked one replays, one
+        // without is told where it begins, and a watermark that cannot be
+        // honoured gaps only its own scope.
         for entry in &scoped {
             if self.torn_down() {
                 break;
             }
             let Some(last) = &entry.last_event_id else {
+                self.begin(&entry.scope).await;
                 continue;
             };
             match parse_persisted(last) {
                 None => self.resume_gap(
                     BusResumeGapReason::UnparseableLastEventId,
                     &entry.scope,
-                    last,
+                    Some(last),
                 ),
                 Some((scope, _)) if entry.scope != scope.as_str() => {
-                    self.resume_gap(BusResumeGapReason::ScopeMismatch, &entry.scope, last)
+                    self.resume_gap(BusResumeGapReason::ScopeMismatch, &entry.scope, Some(last))
                 }
                 Some((_, sequence)) => match sequence.checked_add(1) {
                     // The last sequence a u64 holds names none after it to replay from.
                     None => self.resume_gap(
                         BusResumeGapReason::UnparseableLastEventId,
                         &entry.scope,
-                        last,
+                        Some(last),
                     ),
                     Some(from) => match self.app.archivist.replay(&entry.scope, from).await {
                         Ok(events) => {
@@ -686,7 +745,7 @@ impl Connection {
                                 self.resume_gap(
                                     BusResumeGapReason::RetentionExceeded,
                                     &entry.scope,
-                                    last,
+                                    Some(last),
                                 );
                             }
                             let mut delivery = locked(&self.delivery);
@@ -716,7 +775,11 @@ impl Connection {
                                     json!({ "scope": entry.scope, "fromSequence": from, "error": error }),
                                 ),
                             );
-                            self.resume_gap(BusResumeGapReason::QueryError, &entry.scope, last);
+                            self.resume_gap(
+                                BusResumeGapReason::QueryError,
+                                &entry.scope,
+                                Some(last),
+                            );
                         }
                     },
                 },

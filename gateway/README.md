@@ -41,7 +41,8 @@ container mounts the KB, and it is the Archivist.
 
 - **The issuer** — for the published keys that verify every bearer, and for the token,
   granted to its own service account, with which it reaches the Archivist.
-- **The Archivist** — for every content route, and the events a resumed subscription replays
+- **The Archivist** — for every content route, the events a resumed subscription replays, and
+  where a scope begins for a subscription with no position in it
   ([the calls](docs/ARCHITECTURE.md#calls-to-the-archivist)).
 - **A NATS broker with JetStream**, when `signal.type` is `nats`.
 
