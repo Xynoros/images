@@ -27,7 +27,7 @@ use xynolog_archivist_record::view::{Contents, changes_files};
 use xynolog_archivist_record::{Object, RecordError};
 
 /// The media type of an anchored text, which no other file has.
-const MEDIA_TYPE: AnchoredTextFieldsFormat =
+pub const MEDIA_TYPE: AnchoredTextFieldsFormat =
     AnchoredTextFieldsFormat::ApplicationVndXynologAnchoredTextPlusJson;
 
 /// The schema its bytes are of, by its id.

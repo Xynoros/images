@@ -32,16 +32,14 @@ async fn read(rig: &Rig) -> (Ran, Model) {
     (ran, model)
 }
 
-/// What was read of the gateway, in order. A text is added by the test.
+/// What was asked of the gateway, in order. A text is added by the test.
 fn reads(rig: &Rig) -> Vec<&'static str> {
     let calls = rig.content.calls();
     calls
         .iter()
         .filter(|call| !matches!(call, ContentCall::PutAnchoredText { .. }))
         .map(|call| match call {
-            ContentCall::GetBinary {
-                checksum: Some(_), ..
-            } => "text",
+            ContentCall::GetAnchoredText(_) => "text",
             ContentCall::GetBinary { checksum: None, .. } => "bytes",
             other => panic!("a mark job does not ask for {other:?}"),
         })
@@ -218,7 +216,7 @@ fn held(id: &str, more: Value) -> Value {
 async fn is_let_go_of(rig: &Rig) {
     let (ran, model) = read(rig).await;
     assert_eq!(ran.released(), Vec::<String>::new());
-    assert_eq!((reads(rig), model.asked()), (vec![], vec![]));
+    assert_eq!((reads(rig), model.asked()), (vec!["text"], vec![]));
     assert_eq!((rig.reports(), rig.checkpoints()), (vec![], vec![]));
 }
 
@@ -239,10 +237,10 @@ async fn a_job_whose_pdf_a_worker_is_to_give_a_text_is_let_go_of_for_the_queue_t
 
 #[tokio::test(start_paused = true)]
 async fn a_job_whose_pdf_nobody_is_to_give_a_text_fails_by_what_became_of_the_job_for_it() {
-    // It is asked about twice: the text may have been made while the queue was asked. Nothing is read in its place.
+    // It is asked for twice: the text may have been made while the queue was asked. Nothing is read in its place.
     let rig = Rig::of_pdf();
     fails_with_nothing_read(&rig, worker_messages_errors_text_not_yet).await;
-    assert_eq!(rig.sent("browse:resource-requested").len(), 3);
+    assert_eq!(reads(&rig), ["text", "text"]);
     // The last that ended says why, whatever the order they are listed in.
     let rig = Rig::of_pdf();
     let ended = [
@@ -305,7 +303,7 @@ async fn a_text_that_is_made_while_the_queue_is_asked_is_read() {
     there.describe_after(2, &described);
     let (ran, _) = read(&there).await;
     assert_eq!(ran.result(), json!({ "found": 1 }));
-    assert_eq!(reads(&there), ["text"]);
+    assert_eq!(reads(&there), ["text", "text"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -323,7 +321,7 @@ async fn a_resource_that_was_a_pdf_and_is_not_by_the_time_its_text_is_asked_for_
 }
 
 /// Holds that a job on `rig` fails in no class, by what `words` say of the job
-/// and its resource, having read nothing and asked nothing.
+/// and its resource, having read no bytes and asked nothing of a model.
 async fn fails_with_nothing_read(rig: &Rig, words: fn(&str, &str) -> String) {
     let (ran, model) = read(rig).await;
     assert_eq!(
@@ -333,7 +331,8 @@ async fn fails_with_nothing_read(rig: &Rig, words: fn(&str, &str) -> String) {
             None
         )
     );
-    assert_eq!((reads(rig), model.asked()), (vec![], vec![]));
+    assert!(!reads(rig).contains(&"bytes"));
+    assert_eq!(model.asked(), []);
 }
 
 #[tokio::test(start_paused = true)]

@@ -12,14 +12,22 @@ use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use xynolog::service_texts::archivist_messages_http_content_range_not_satisfiable;
 
-/// The answer to a read of the file at `path`, the content of `resource_id`,
-/// that carries `headers`: the bytes the file has when it is opened, of which
-/// only those sent are read. One that cannot be read to its end closes its
-/// connection, and is logged.
+/// Which of a resource's representations a file is, as its record has it.
+pub struct Which<'a> {
+    pub media_type: &'a str,
+    pub checksum: Option<&'a str>,
+    /// Whether it was the read's `Accept` that chose it.
+    pub by_accept: bool,
+}
+
+/// The answer to a read of the file at `path`, which is `which` of the
+/// representations of `resource_id`, that carries `headers`: the bytes the file
+/// has when it is opened, of which only those sent are read. One that cannot
+/// be read to its end closes its connection, and is logged.
 pub async fn served(
     resource_id: &str,
     path: PathBuf,
-    media_type: &str,
+    which: Which<'_>,
     headers: &HeaderMap,
 ) -> std::io::Result<Response> {
     let mut file = File::open(path).await?;
@@ -63,7 +71,14 @@ pub async fn served(
     })
     .inspect_err(move |why| log_unread(&of, &why.to_string()));
     let mut response = (status, Body::from_stream(chunks)).into_response();
-    set(&mut response, header::CONTENT_TYPE, media_type)?;
+    set(&mut response, header::CONTENT_TYPE, which.media_type)?;
+    if let Some(checksum) = which.checksum {
+        let place = format!("?checksum={checksum}");
+        set(&mut response, header::CONTENT_LOCATION, &place)?;
+    }
+    if which.by_accept {
+        set(&mut response, header::VARY, "Accept")?;
+    }
     set(&mut response, header::ACCEPT_RANGES, "bytes")?;
     set(&mut response, header::CONTENT_LENGTH, &count.to_string())?;
     if let Some(range) = content_range {

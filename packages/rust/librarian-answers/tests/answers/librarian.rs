@@ -13,7 +13,7 @@
 //! folds are the real ones: a wait in a gather is ended by a signal a test
 //! delivers.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
@@ -48,11 +48,11 @@ use xynolog_protocol_data::librarian_followed;
 use xynolog_service::content::Content;
 
 use crate::doubles::{
-    Embedding, Graph, HeldProfiles, Index, Model, Served, client_over, described, hit, hold_text,
-    id, reference,
+    Embedding, Graph, HeldProfiles, Index, Model, Served, Text, client_over, described, extracted,
+    hit, id, reference,
 };
 use crate::gathering::{SETTLE, checksum, stored_pdf};
-use crate::table::{protocol, read, wire};
+use crate::table::{protocol, wire};
 
 const QUAY: &str = "res-quay";
 const FERRY: &str = "res-ferry";
@@ -124,21 +124,21 @@ impl<G: GraphReader + 'static> Given<G> {
             gatherer,
             refused,
         } = self;
-        let held = Arc::new(Mutex::new(held));
+        let held = Arc::new(held);
         let texts = InMemoryContent::new();
+        for (resource, _) in held.iter() {
+            texts.seed_anchored_text(&resource.id, Text::NotYet.answer());
+        }
         let answered = {
             let held = held.clone();
             move |operation: &str, asked: &Map<String, Value>| {
-                let held = held.lock().expect("no holder of the lock panicked");
                 answer_of(operation, asked, &held, &annotations)
             }
         };
         let transport = FaultyTransport::answering(&channels(), archivist, answered);
-        let recorded = held.clone();
         transport.refuse_when(move |operation, asked| {
-            let recorded = recorded.lock().expect("no holder of the lock panicked");
             let of_none = operation == "browse:resource-requested"
-                && !recorded
+                && !held
                     .iter()
                     .any(|(resource, _)| asked["resourceId"] == resource.id.as_str());
             of_none.then(not_found)
@@ -162,7 +162,7 @@ impl<G: GraphReader + 'static> Given<G> {
                     faulty: transport.clone(),
                     refused,
                 }),
-                &texts,
+                Arc::new(texts.clone()),
             )),
             settle_within: SETTLE,
             semantic_floor: 0.6,
@@ -170,7 +170,6 @@ impl<G: GraphReader + 'static> Given<G> {
         .await;
         World {
             transport,
-            held,
             texts,
             graph,
             weave,
@@ -223,8 +222,8 @@ fn answer_of(
 /// A Librarian that is taking frames, and what it was handed.
 struct World<G> {
     transport: FaultyTransport,
-    /// What the Archivist answers with, and the files of its texts.
-    held: Arc<Mutex<Vec<(ResourceDescriptor, u64)>>>,
+    /// What the gateway answers a read of a text with: that of each resource
+    /// that is held is still to come, until a test has it read.
     texts: InMemoryContent,
     graph: Arc<G>,
     weave: Arc<WeaveProgress>,
@@ -304,20 +303,8 @@ impl<G> World<G> {
     /// Somebody adds a text to the PDF, and the Smelter signals that it has
     /// decided of the PDF's bytes.
     fn is_read(&self, pdf: &str, words: &str) {
-        let text = json!({"method": "ocr", "text": words, "lines": []});
-        let said = hold_text(&self.texts, &id(pdf), &checksum(pdf), &text);
-        let mut held = self.held.lock().expect("no holder of the lock panicked");
-        let (resource, _) = held
-            .iter_mut()
-            .find(|(resource, _)| resource.id == id(pdf))
-            .expect("the test states the PDF");
-        let mut described = wire(resource);
-        described["representations"]
-            .as_array_mut()
-            .expect("a PDF has its file")
-            .push(said);
-        *resource = read(&described);
-        drop(held);
+        self.texts
+            .seed_anchored_text(&id(pdf), extracted(words).answer());
         let decided =
             json!({"resourceId": pdf, "contentChecksum": checksum(pdf), "outcome": "indexed"});
         self.tell("smelt:settled", decided);
