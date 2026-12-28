@@ -33,6 +33,10 @@ pub struct OcrWord {
     /// How sure the engine was of it, from 0 to 100.
     pub confidence: f64,
     pub rect: Rect,
+    /// Whether the image has a space before it, in its line. Many scripts have
+    /// none between two words, and an engine may hand over a single character
+    /// as a word. Of a line's first word it says nothing.
+    pub after_space: bool,
 }
 
 /// One line of words, in the order they are read, and the rectangle of the

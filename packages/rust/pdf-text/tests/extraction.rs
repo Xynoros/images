@@ -273,6 +273,7 @@ fn read_of(lines: &[&str]) -> OcrRead {
                         10.0 * at as f64 + 8.0,
                         top + 20.0,
                     ),
+                    after_space: true,
                 })
                 .collect();
             OcrLine {
@@ -296,6 +297,7 @@ fn one_word(text: &str, at: Rect) -> OcrRead {
                     text: text.to_owned(),
                     confidence: 90.0,
                     rect: at,
+                    after_space: false,
                 }],
             }],
         }],
@@ -313,6 +315,7 @@ fn sure(confidences: &[f64]) -> OcrRead {
             text: format!("w{index}"),
             confidence: *each,
             rect: at,
+            after_space: true,
         })
         .collect();
     OcrRead {
