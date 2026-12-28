@@ -40,13 +40,14 @@ only for a test that names it.
 
 The [spans of a failed test](jaeger.md) are kept with no fixture named.
 
-Three marks:
+Four marks:
 
 | Mark | What it says |
 |---|---|
 | `@pytest.mark.limit(seconds)` | How long the test may take, when a minute is not enough. A test over its limit fails. |
 | `@pytest.mark.slow` | It takes many minutes, so it runs only when a `-m` names it. |
 | `@pytest.mark.model` | It passes or fails on what the inference model returns. |
+| `@pytest.mark.workers` | It needs two workers, and something done to them before it, so it runs only by name with `-m workers`. |
 
 And [`suite/`](../suite), one file each:
 

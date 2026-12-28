@@ -4,17 +4,17 @@ An app that lets a person choose who does a job asks for these. An engine is a
 provider and a model, and nothing more: it is no principal, and has no
 identity.
 
-The Inference document gives each job one engine, and the stack's Worker service
-is the only account there whose workers have any. So of the workers that are at
-work, exactly one takes each job that is done with a model, and its engine is
-one of those listed. An engine that none of them has is one that only the
-Librarian's actors ask.
+The Inference document gives each job one engine, and the knowledge base's own
+worker, `local`, has them. So of what `local` runs, exactly one takes each job
+that is done with a model, and its engine is one of those listed. An engine
+that none of them has is one that only the Librarian's actors ask.
 
 The last part closes the loop. After a real job, each annotation it made names
 its generator, the agent that did the work, and what the agent did it with: an
 engine, which must be one of those listed. An engine that is used and not
 listed is the difference between what is stated and what is done that this
-looks for.
+looks for. Any other worker on here has engines of its own, so the job is asked
+of `local`.
 
 The suite's one user is an administrator. Nothing here asks for one: the
 Archivist consults no roles.
@@ -29,6 +29,7 @@ from suite.documents import Document, upload_copy
 from suite.jobs import JOBS, done, named
 from suite.sign_in import Client
 from suite.waiting import eventually
+from suite.workers import local_worker
 
 
 def by_agent(annotation: Annotation) -> bool:
@@ -55,7 +56,9 @@ async def test_each_engine_is_listed_once_and_the_one_a_workers_work_names_is_am
     engines = {(entry.engine.provider, entry.engine.model) for entry in entries}
     assert len(engines) == len(entries), "each engine is listed once"
 
-    at_work = [worker for account in await client.job.workers() for worker in account.workers if worker.id is not None]
+    local = await local_worker(client)
+    (own,) = [account for account in await client.job.workers() if account.account == local]
+    at_work = [worker for worker in own.workers if worker.id is not None]
     for job in JOBS:
         taking = [worker.engine for worker in at_work if worker.engine is not None and job in map(named, worker.accepts)]
         assert len(taking) == 1, f"{job} has one engine: {taking}"
@@ -71,7 +74,8 @@ async def test_each_engine_is_listed_once_and_the_one_a_workers_work_names_is_am
             b"Chlorophyll absorbs red and blue light most strongly.",
         ),
     )
-    done(await client.mark.delegate(resource_id, HighlightingJobParams(motivation="highlighting", source_language="en")))
+    highlighting = HighlightingJobParams(motivation="highlighting", source_language="en")
+    done(await client.mark.delegate(resource_id, highlighting, asked_of=local))
     annotations = await eventually(
         client.browse.annotations(resource_id).fresh,
         lambda served: any(map(by_agent, served)),

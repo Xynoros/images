@@ -33,7 +33,7 @@ The user must exist in the stack's issuer. The stack flow in
 The arguments are pytest's, and a path is one below `e2e/`:
 
 ```sh
-# Every spec but the slow ones
+# Every spec but the slow ones and those for two workers
 e2e/run.sh
 
 # One spec

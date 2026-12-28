@@ -4,7 +4,7 @@
 # E2E_EMAIL with E2E_PASSWORD. They write to that knowledge base, and what they
 # write stays in it.
 #
-#   e2e/run.sh                                  # every spec but the slow ones
+#   e2e/run.sh                                  # every spec but the slow ones and those for two workers
 #   e2e/run.sh specs/test_02_open_resource.py   # one of them
 #   e2e/run.sh -m slow                          # the slow ones
 #

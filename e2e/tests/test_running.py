@@ -38,6 +38,7 @@ class Summary(BaseModel):
     status: str
     startedAtIso: datetime
     endedAtIso: datetime
+    servicesQueried: list[str]
     servicesUnanswered: dict[str, str]
     windowTraceCount: int
 
@@ -65,7 +66,7 @@ def run(specs: pytest.Pytester, *arguments: str) -> pytest.RunResult:
 
 @pytest.fixture
 def jaeger(monkeypatch: pytest.MonkeyPatch) -> Generator[list[dict[str, list[str]]]]:
-    """A Jaeger with one trace, of the gateway: the queries it was asked."""
+    """A Jaeger of a machine with two workers that holds one trace, of the gateway: the queries for traces it was asked."""
     asked: list[dict[str, list[str]]] = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -75,12 +76,17 @@ def jaeger(monkeypatch: pytest.MonkeyPatch) -> Generator[list[dict[str, list[str
 
         def do_GET(self) -> None:
             url = urlsplit(self.path)
-            assert url.path == "/api/traces"
-            asked.append(parse_qs(url.query))
-            traces = [{"traceID": "4bf92f35", "spans": [{"operationName": "emit"}]}] if asked[-1]["service"] == ["xynolog-gateway"] else []
+            held: list[object] = []
+            if url.path == "/api/services":
+                held += ["xynolog-worker-local", "xynolog-smelter", "xynolog-worker-cloud", "xynolog-gateway"]
+            else:
+                assert url.path == "/api/traces"
+                asked.append(parse_qs(url.query))
+                if asked[-1]["service"] == ["xynolog-gateway"]:
+                    held.append({"traceID": "4bf92f35", "spans": [{"operationName": "emit"}]})
             self.send_response(200)
             self.end_headers()
-            self.wfile.write(json.dumps({"data": traces, "total": 0}).encode())
+            self.wfile.write(json.dumps({"data": held, "total": 0}).encode())
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         monkeypatch.setenv("JAEGER_QUERY_URL", f"http://127.0.0.1:{server.server_port}")
@@ -128,11 +134,13 @@ def test_a_failed_spec_keeps_what_the_stack_did_meanwhile(specs: pytest.Pytester
     ]
     assert (kept / "jaeger-trace-links.txt").read_text() == f"{os.environ['JAEGER_QUERY_URL']}/trace/4bf92f35\n"
 
-    assert [asking["service"] for asking in jaeger] == [["xynolog-gateway"], ["xynolog-worker"], ["xynolog-smelter"]]
+    services = ["xynolog-gateway", "xynolog-worker-cloud", "xynolog-worker-local", "xynolog-smelter"]
+    assert [asking["service"] for asking in jaeger] == [[service] for service in services], "each worker is a service of its own"
+    assert summary.servicesQueried == services
     # Microseconds, and five seconds more on each side.
     five = timedelta(seconds=5)
     window = [round(at.timestamp() * 1_000_000) for at in (summary.startedAtIso - five, summary.endedAtIso + five)]
-    assert [[int(asking["start"][0]), int(asking["end"][0])] for asking in jaeger] == [window] * 3
+    assert [[int(asking["start"][0]), int(asking["end"][0])] for asking in jaeger] == [window] * len(services)
 
 
 def test_a_spec_whose_fixture_fails_keeps_it_too(specs: pytest.Pytester, jaeger: list[dict[str, list[str]]]) -> None:
@@ -150,7 +158,7 @@ async def test_what_is_seeded(seeded: None) -> None: ...
     )
     run(specs).assert_outcomes(errors=1)
     assert summary_of(specs.path / "test-results/test_01_tried.test_what_is_seeded").status == "failed"
-    assert len(jaeger) == 3
+    assert len(jaeger) == 4
 
 
 @pytest.mark.parametrize(("attach", "of"), [("always", ["test_the_first", "test_the_second"]), ("off", [])])
@@ -161,7 +169,7 @@ def test_what_is_kept_is_what_the_run_was_told(
     written(specs, TWO_SPECS)
     run(specs).assert_outcomes(passed=1, failed=1)
     assert sorted(kept.name for kept in specs.path.glob("test-results/*")) == [f"test_01_tried.{test}" for test in of]
-    assert len(jaeger) == 3 * len(of)
+    assert len(jaeger) == 4 * len(of)
 
 
 def test_a_spec_that_is_repeated_keeps_it_of_each_time(
@@ -172,16 +180,16 @@ def test_a_spec_that_is_repeated_keeps_it_of_each_time(
     run(specs, "specs", "--count=2").assert_outcomes(passed=2)
     kept = sorted(kept.name for kept in specs.path.glob("test-results/*"))
     assert kept == ["test_01_tried.test_repeated-1-2", "test_01_tried.test_repeated-2-2"]
-    assert len(jaeger) == 3 * 2
+    assert len(jaeger) == 4 * 2
 
 
 def test_a_jaeger_that_does_not_answer_is_said_to_have_not(specs: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("JAEGER_QUERY_URL", "http://127.0.0.1:1")
-    monkeypatch.setenv("JAEGER_SERVICES", "xynolog-worker")
+    monkeypatch.setenv("JAEGER_SERVICES", "xynolog-gateway,xynolog-worker-*")
     written(specs, TWO_SPECS)
     run(specs).assert_outcomes(passed=1, failed=1)
     kept = specs.path / "test-results/test_01_tried.test_the_second"
-    assert list(summary_of(kept).servicesUnanswered) == ["xynolog-worker"]
+    assert set(summary_of(kept).servicesUnanswered) == {"xynolog-gateway", "xynolog-worker-*"}
     assert [file.name for file in kept.iterdir()] == ["jaeger-summary.json"]
 
 
@@ -237,6 +245,9 @@ def test_of_the_model() -> None: ...
 
 @pytest.mark.slow
 def test_of_many_minutes() -> None: ...
+
+@pytest.mark.workers
+def test_of_two_workers() -> None: ...
 """
 
 
@@ -244,12 +255,13 @@ def test_of_many_minutes() -> None: ...
     ("asked", "of"),
     [
         ([], {"test_of_every_run", "test_of_the_model", "test_of_another_file"}),
-        (["-m", "not slow and not model"], {"test_of_every_run", "test_of_another_file"}),
-        (["-m", "not slow and not model", "-m", "slow"], {"test_of_many_minutes"}),
-        (["-m", "not slow and not model", "specs/test_01_tried.py"], {"test_of_every_run"}),
+        (["-m", "not slow and not model and not workers"], {"test_of_every_run", "test_of_another_file"}),
+        (["-m", "not slow and not model and not workers", "-m", "slow"], {"test_of_many_minutes"}),
+        (["-m", "not slow and not model and not workers", "specs/test_01_tried.py"], {"test_of_every_run"}),
+        (["-m", "workers", "specs/test_01_tried.py::test_of_two_workers"], {"test_of_two_workers"}),
     ],
 )
-def test_a_slow_spec_runs_only_when_asked_for_and_the_last_that_asks_is_heeded(
+def test_a_spec_that_is_slow_or_needs_two_workers_runs_only_when_asked_for_and_the_last_that_asks_is_heeded(
     specs: pytest.Pytester, asked: list[str], of: set[str]
 ) -> None:
     written(specs, EACH_KIND)

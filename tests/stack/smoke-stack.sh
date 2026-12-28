@@ -2,16 +2,26 @@
 # Boot a real stack and assert what the launcher's hermetic suite cannot.
 #
 #   tests/stack/smoke-stack.sh up local          # boot and check a stack of :local images; leave it up
-#   tests/stack/smoke-stack.sh e2e               # run the end-to-end specs beside it, less the slow ones and the model's
+#   tests/stack/smoke-stack.sh e2e               # run the end-to-end specs beside it: those marked neither slow, model nor workers
 #   tests/stack/smoke-stack.sh e2e --model gemma4:26b -- -m slow specs/test_21_large_document.py
 #                                                # a knowledge base bound to another model, and pytest's arguments after --
+#   tests/stack/smoke-stack.sh workers --model gemma4:26b
+#                                                # a second worker beside the first, and the specs of the two
 #   tests/stack/smoke-stack.sh down              # stop it, and check every port is released
-#   tests/stack/smoke-stack.sh run 0.6.5 --e2e   # all three in one run
+#   tests/stack/smoke-stack.sh run 0.6.5 --e2e   # up, e2e and down in one run
 #
 # The launcher CLI is installed separately as `xynolog`; set XYNOLOG to use a
 # specific executable. This repository owns only the images and their build.
 # IMAGES is the tag `up` is given, written into the stack documents xynolog init
 # creates. For `local`, build the images first with `make build`.
+#
+# THE LAUNCHER has a home of its own here, which UP makes and DOWN removes. So
+# whatever version it is, it neither reads nor changes a person's settings,
+# keys and knowledge bases. bin/xynolog in that home is the launcher at home
+# there: every command here runs it, and a person reads a failed run with it.
+# The containers are the machine's all the same, and a launcher replaces, by
+# its name, one it has no record of. So before UP starts or stops anything it
+# asks the launcher which ports the start claims, and refuses while one is held.
 #
 # UP asserts, and nothing more: that every health gate opens against a real
 # service at a real route, and that the realm the start CREATES through
@@ -29,15 +39,14 @@
 # it has), on the images UP's documents name: its start joins the shared
 # containers UP's left running and gives it a gateway port of its own. It makes
 # a user in that knowledge base's realm with `useradd`, then runs the specs
-# against its gateway in their container (e2e/run.sh): less those marked slow
-# and those marked model, unless the arguments after --, which are pytest's,
+# against its gateway in their container (e2e/run.sh): less those marked slow,
+# model or workers, unless the arguments after --, which are pytest's,
 # have a -m of their own. Then it reads the knowledge base's job queue from
 # `xynolog status` until nothing is pending or running: a job the suite started
 # that no worker claimed, or that none finished, fails the run though every
 # test passed. On exit, when everything passed, it stops, cleans and forgets
-# that knowledge base and takes it off the Worker's list, leaving UP's running;
-# when anything failed it leaves it running, its logs, jobs and traces there to
-# read, and records it for DOWN.
+# that knowledge base, leaving UP's running; when anything failed it leaves it
+# running, its logs, jobs and traces there to read, and records it for DOWN.
 # The suite's assertions are made against a knowledge base no earlier run
 # touched: some of them hold only on a fresh one. The suite's SDK is that of
 # the artifact bundle `make build` builds the images with: the one
@@ -45,21 +54,26 @@
 # XYNOLOG_BUS_LOG reaches the suite as it is set here: with it, the suite's
 # report holds the bus log of each test's clients.
 #
-# DOWN stops, cleans, forgets and removes each knowledge base a failed E2E
-# left, then stops UP's stack, puts back the Worker's document as UP found it
-# (the launcher's own, if there was none), cleans the state, takes the knowledge
-# base off the Worker's list, forgets it in the launcher's registry, removes its
-# directory (never one SMOKE_KB names), and asserts that every claimed port is
-# released.
+# WORKERS makes a knowledge base and a user as E2E does, and tries there what
+# takes two workers: each does the job asked of it by name; and a job whose
+# worker is killed is given back when that worker is switched off, and done by
+# the other. No spec can switch a worker on or off, so each of those in
+# e2e/specs/test_32_two_workers.py runs by itself, between the launcher's
+# commands. Each step needs the one before it, so the first that fails ends the
+# run. The specs marked model are among them: the model has to be one that
+# passes those.
 #
-# THE STATE between them is UP's knowledge base, at SMOKE_KB or under the
-# user's cache directory, with the machine's Worker document as UP found it
-# beside it. The launcher keeps a KB's daemon state and secrets under a key
-# derived from its domain, and UP's domain is the same on every run, so UP
-# cleans that state before it boots (whatever an interrupted run left).
+# DOWN stops each knowledge base a failed E2E or WORKERS left, then UP's, and
+# asserts that every port their starts claimed is released. Then it removes
+# them, their stores and the launcher's home, but never a directory SMOKE_KB
+# names. While a port is held it removes nothing, so that it can be run again.
 #
-# Requires: a responding container runtime (CONTAINER_RUNTIME selects one), git, curl, nc; for E2E,
-# python3 and SDK_ARTIFACTS or SDK_REPO.
+# THE STATE between them is under the user's cache directory: the launcher's
+# home, the ports claimed, the knowledge bases left, and UP's knowledge base,
+# unless SMOKE_KB names another place for that.
+#
+# Requires: a responding container runtime (CONTAINER_RUNTIME selects one), git, curl, lsof, nc; for
+# E2E and WORKERS, python3 and SDK_ARTIFACTS or SDK_REPO.
 
 set -uo pipefail
 
@@ -68,6 +82,7 @@ usage() {
   {
     echo "usage: $SELF up <images-tag>          e.g. $SELF up local"
     echo "       $SELF e2e [--model <model>] [-- <pytest-argument>...]"
+    echo "       $SELF workers --model <model>"
     echo "       $SELF down"
     echo "       $SELF run <images-tag> [--e2e [--model <model>] [-- <pytest-argument>...]]"
   } >&2
@@ -76,7 +91,7 @@ usage() {
 COMMAND="${1:-}"
 [ $# -gt 0 ] && shift
 E2E=false
-# What follows e2e's name, which run passes on to its e2e.
+# What follows the name of e2e, which run passes on to its own, or of workers.
 E2E_OPTIONS=()
 case "$COMMAND" in
   up)
@@ -95,13 +110,16 @@ case "$COMMAND" in
   e2e)
     E2E=true
     [ $# -eq 0 ] || E2E_OPTIONS=("$@") ;;
+  workers)
+    [ $# -eq 2 ] && [ "$1" = --model ] || usage
+    E2E_OPTIONS=("$@") ;;
   down) [ $# -eq 0 ] || usage ;;
   *) usage ;;
 esac
-# The model e2e's knowledge base is bound to when init's is not the one, and pytest's arguments: a -m
-# after this one takes its place.
+# The model the run's knowledge base is bound to when init's is not the one, and e2e's arguments for
+# pytest: a -m after this one takes its place.
 E2E_KB_MODEL=
-SUITE=(-m "not slow and not model")
+SUITE=(-m "not slow and not model and not workers")
 set -- ${E2E_OPTIONS[@]+"${E2E_OPTIONS[@]}"}
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -129,21 +147,54 @@ fi
 REPO_ROOT="$(cd "$(dirname "$SELF")/../.." && pwd)"
 source "$REPO_ROOT/build-tools/container-runtime.sh"
 RUNTIME=$(detect_container_runtime) || exit 2
-XYNOLOG="${XYNOLOG:-$(command -v xynolog || true)}"
-if [ -z "$XYNOLOG" ] || [ ! -x "$XYNOLOG" ]; then
-  echo "The stack smoke test needs the xynolog CLI. Install it or set XYNOLOG to its executable path." >&2
-  exit 2
-fi
-# xynolog: the separately installed launcher CLI; show each invocation on fd 3.
+for TOOL in lsof nc; do
+  if ! command -v "$TOOL" >/dev/null; then
+    echo "The stack smoke test needs $TOOL, to see which ports are held." >&2
+    exit 2
+  fi
+done
+
+STATE="${XDG_CACHE_HOME:-$HOME/.cache}/xynolog/stack-smoke"
+KB="${SMOKE_KB:-$STATE/kb}"
+LAUNCHER_HOME="$STATE/launcher"
+# A line for each port a start claimed. Until it is there, nothing has been started.
+CLAIMED="$STATE/claimed"
+# A line for each knowledge base a failed e2e or workers left.
+LEFT="$STATE/left"
+
+# A command that names no knowledge base is for the one it runs in, unless this names another.
+unset XYNOLOG_ROOT
+
+# xynolog: the launcher, at home in LAUNCHER_HOME; show each invocation on fd 3.
 exec 3>&1
 xynolog() {
   { printf '  $ xynolog'; printf ' %q' "$@"; printf '\n'; } >&3
-  "$XYNOLOG" "$@"
+  "$LAUNCHER_HOME/bin/xynolog" "$@"
 }
 
-KB="${SMOKE_KB:-${XDG_CACHE_HOME:-$HOME/.cache}/xynolog/stack-smoke/kb}"
-# The machine's Worker document as UP found it, worker.yaml, and worker.path naming where it goes back.
-KEPT="$KB/.smoke-kept"
+# make_home <launcher>: LAUNCHER_HOME, with two programs in its bin. xynolog is
+# that launcher at home there; on Linux it looks at two XDG directories before
+# its home, so it is given neither. It finds the container runtime first on its
+# PATH, given back the home of whoever runs this: Podman keeps its images there,
+# and Docker's client which engine to ask.
+make_home() {
+  local runtime name theirs=""
+  runtime=$(command -v "$RUNTIME") && mkdir -p "$LAUNCHER_HOME/bin" || return 1
+  for name in HOME XDG_DATA_HOME XDG_STATE_HOME; do
+    [ -z "${!name:-}" ] || theirs+=$(printf ' %s=%q' "$name" "${!name}")
+  done
+  {
+    echo '#!/usr/bin/env bash'
+    printf 'exec env%s %q "$@"\n' "$theirs" "$runtime"
+  } > "$LAUNCHER_HOME/bin/$RUNTIME" || return 1
+  {
+    echo '#!/usr/bin/env bash'
+    echo 'unset XDG_DATA_HOME XDG_STATE_HOME'
+    printf 'export HOME=%q PATH=%q:"$PATH"\n' "$LAUNCHER_HOME" "$LAUNCHER_HOME/bin"
+    printf 'exec %q "$@"\n' "$1"
+  } > "$LAUNCHER_HOME/bin/xynolog" || return 1
+  chmod +x "$LAUNCHER_HOME/bin/$RUNTIME" "$LAUNCHER_HOME/bin/xynolog"
+}
 
 PASS=0; FAIL=0
 ok()    { printf '  \033[32mok\033[0m   %s\n' "$1"; PASS=$((PASS+1)); }
@@ -162,7 +213,6 @@ init_kb() {
   local flags=(--domain "$domain")
   [ $# -lt 4 ] || flags+=(--model "$4")
   head_ "A new knowledge base: xynolog init in $dir"
-  echo "  launcher: $XYNOLOG ($(xynolog --version))"
   mkdir -p "$dir" && cd "$dir" || return 1
   git init -q && git config user.email smoke@example.com && git config user.name smoke
   if xynolog init --yes "${flags[@]}" >/dev/null; then
@@ -186,10 +236,24 @@ gateway_of() {
   awk '/^  gateway:/ { inside = 1; next } /^  [^ ]/ { inside = 0 } inside && /^    publicURL:/ { print $2; exit }' "$1/.xynolog/stack/knowledge-base.yaml"
 }
 
-# domain_of <directory>: that knowledge base's did:web domain, site.domain of
-# its config.
-domain_of() {
-  awk '/^site:/ { inside = 1; next } /^[^ ]/ { inside = 0 } inside && /^  domain:/ { gsub(/"/, "", $2); print $2; exit }' "$1/.xynolog/config.yaml"
+# claims [<argument of start>...]: the ports that start claims, as the
+# launcher's own plan of it lists them. Ollama's is named apart there, and is
+# not among them: a start uses the one that answers.
+claims() {
+  local ports
+  ports=$(xynolog start --dry-run --runtime "$RUNTIME" "$@" | sed -n 's/^# require free ports: //p' | tr ' ' '\n') \
+    && [ -n "$ports" ] && printf '%s\n' "$ports"
+}
+
+# held <port>...: those that something listens on. lsof sees every address, but
+# only the listeners of whoever asks; nc sees anybody's, but only at localhost.
+held() {
+  local port
+  for port in "$@"; do
+    if [ -n "$(lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null)" ] || nc -z localhost "$port" 2>/dev/null; then
+      printf ' %s' "$port"
+    fi
+  done
 }
 
 # start_kb: start the knowledge base standing here. No --config: a new KB
@@ -209,75 +273,77 @@ start_kb() {
 # last knowledge base recorded, so stopping E2E's leaves UP's running.
 stop_kb() { xynolog stop --root "$1" --runtime "$RUNTIME" >/dev/null 2>&1; }
 
-# forget_kb <directory> <removable>: take a stopped knowledge base off the
-# Worker's list, clean its state, forget it, and remove the directory above it
-# when the run made that. The launcher keeps that list for the machine, and a
-# clean or a forget takes nothing off it: a launcher of another version may
-# refuse the whole list, and so every start, for an entry it cannot read.
-forget_kb() {
-  local dir="$1" removable="$2"
-  xynolog worker kb remove "$(domain_of "$dir" 2>/dev/null)" >/dev/null 2>&1
-  xynolog clean --root "$dir" >/dev/null 2>&1
-  xynolog forget "$dir" >/dev/null 2>&1
-  [ "$removable" = true ] && rm -rf "$(dirname "$dir")"
-}
-
-# restore_document: put the machine's Worker document back as UP found it.
-restore_document() {
-  if [ -f "$KEPT/worker.path" ]; then mv "$KEPT/worker.yaml" "$(cat "$KEPT/worker.path")"; fi
-  rm -rf "$KEPT"
-}
-
-# down_kb: each knowledge base a failed E2E left, then UP's stack, stopped and
-# gone, the machine's Worker document back. UP's stops last, since the shared
-# containers stop with the last knowledge base recorded, and before the
-# restore, so no Worker reads its document mid-restore.
-down_kb() {
-  local removable=true left
-  [ -n "${SMOKE_KB:-}" ] && removable=false
-  if [ -f "$KEPT/e2e" ]; then
-    while IFS= read -r left; do
-      [ -n "$left" ] || continue
-      stop_kb "$left"
-      forget_kb "$left" true
-      echo "  removed $left, which a failed e2e left running"
-    done < "$KEPT/e2e"
+# take_down: each knowledge base a failed run left, then UP's, stopped; then
+# everything the runs made, gone. UP's stops last, since the shared containers
+# stop with the last knowledge base recorded. A port still held may be a
+# container's that did not stop, so then what the launcher has recorded stays.
+take_down() {
+  local kb left=() store still
+  if [ -f "$LEFT" ]; then
+    while IFS= read -r kb; do left+=("$kb"); done < "$LEFT"
   fi
-  stop_kb "$KB"
-  restore_document
-  forget_kb "$KB" "$removable"
+  if [ -f "$CLAIMED" ]; then
+    for kb in ${left[@]+"${left[@]}"} "$KB"; do stop_kb "$kb"; done
+    still=$(held $(sort -nu "$CLAIMED"))
+    if [ -n "$still" ]; then
+      bad "still held:$still. Everything is kept, for another down"; return 1
+    fi
+    ok "no stack port still held"
+    # Containers wrote the stores, on Linux as users of their own, so the
+    # launcher empties them. The machine's go first: while one is there, the
+    # clean of a knowledge base runs its server, to delete its part of it.
+    for store in identity-store vectors; do xynolog clean --shared --store "$store" >/dev/null 2>&1; done
+    for kb in ${left[@]+"${left[@]}"} "$KB"; do xynolog clean --root "$kb" >/dev/null 2>&1; done
+  fi
+  for kb in ${left[@]+"${left[@]}"}; do
+    if rm -rf "$(dirname "$kb")"; then echo "  removed $kb, which a failed run left"; else bad "$kb could not be removed"; fi
+  done
+  if rm -rf "$STATE"; then ok "nothing of it is left at $STATE"; else bad "$STATE could not be removed"; fi
 }
 
 if [ "$COMMAND" = up ]; then
-  if [ -e "$KEPT" ]; then
-    echo "A stack from an earlier up is still recorded at $KB: take it down first (tests/stack/smoke-stack.sh down)." >&2
+  XYNOLOG="${XYNOLOG:-$(command -v xynolog || true)}"
+  if [ -z "$XYNOLOG" ] || [ ! -x "$XYNOLOG" ]; then
+    echo "The stack smoke test needs the xynolog CLI. Install it or set XYNOLOG to its executable path." >&2
+    exit 2
+  fi
+  # Each command runs it from a directory of its own.
+  case "$XYNOLOG" in /*) ;; *) XYNOLOG="$PWD/$XYNOLOG" ;; esac
+  if [ -e "$STATE" ]; then
+    echo "A stack from an earlier up is still recorded at $STATE: take it down first (tests/stack/smoke-stack.sh down)." >&2
     exit 1
   fi
   SUCCEEDED=false
-  trap 'cd / && [ "$SUCCEEDED" = true ] || down_kb' EXIT
-  init_kb "$KB" example.github.io:stack-smoke "$IMAGES" || exit 1
-  if xynolog clean --root "$KB" >/dev/null; then
-    ok "no state from an earlier run remains"
+  trap 'cd / && [ "$SUCCEEDED" = true ] || take_down' EXIT
+  head_ "The launcher, in a home of its own"
+  if make_home "$XYNOLOG" && VERSION=$(xynolog --version); then
+    ok "$XYNOLOG ($VERSION), at home in $LAUNCHER_HOME"
   else
-    bad "clean refused the state an earlier run left"; exit 1
+    bad "$XYNOLOG does not run at home in $LAUNCHER_HOME"; exit 1
   fi
-  # The Worker is shared by the machine, so its image is named in its own
-  # document (`settings worker --path`, which writes one where there is none).
-  # DOWN restores it.
-  mkdir -p "$KEPT" || exit 1
+  init_kb "$KB" example.github.io:stack-smoke "$IMAGES" || exit 1
+  # The workers are the machine's, so their image is named in its own document
+  # (`settings worker --path`, which writes one where there is none).
   if ! WORKER_DOC=$(xynolog settings worker --path); then
     bad "the launcher named no worker document"; exit 1
   fi
-  if ! cp "$WORKER_DOC" "$KEPT/worker.yaml"; then
-    bad "could not keep a copy of $WORKER_DOC to put back"; exit 1
-  fi
-  printf '%s' "$WORKER_DOC" > "$KEPT/worker.path"
   sed "s#\(ghcr.io/xynolog/xynolog-worker\):[^[:space:]]*#\1:$IMAGES#" "$WORKER_DOC" > "$WORKER_DOC.next" && mv "$WORKER_DOC.next" "$WORKER_DOC"
   if grep -q "image: ghcr.io/xynolog/xynolog-worker:$IMAGES\$" "$WORKER_DOC"; then
     ok "the worker's document names :$IMAGES"
   else
     bad "the worker's document ($WORKER_DOC) does not name :$IMAGES"; exit 1
   fi
+
+  head_ "Nothing runs here that the start would replace"
+  if ! PORTS=$(claims); then
+    bad "the launcher's plan of the start lists no port it claims"; exit 1
+  fi
+  HELD=$(held $PORTS)
+  if [ -n "$HELD" ]; then
+    bad "held already:$HELD. Stop what holds them first; a stack of your own, with xynolog stop"; exit 1
+  fi
+  ok "nothing holds a port it claims:$(printf ' %s' $PORTS)"
+  printf '%s\n' "$PORTS" > "$CLAIMED" || exit 1
   start_kb "$IMAGES" || exit 1
 
   head_ "Status"
@@ -306,27 +372,23 @@ if [ "$COMMAND" = up ]; then
   summary || exit 1
   SUCCEEDED=true
   echo "The stack is up from $KB. Run the e2e tier beside it with the e2e command; stop it with tests/stack/smoke-stack.sh down."
+  echo "Its launcher is $LAUNCHER_HOME/bin/xynolog."
   exit 0
 fi
 
 if [ "$COMMAND" = down ]; then
-  if [ ! -e "$KEPT" ]; then
-    echo "No stack from up is recorded at $KB: nothing to take down." >&2
+  if [ ! -e "$LAUNCHER_HOME" ]; then
+    echo "No stack from up is recorded at $STATE: nothing to take down." >&2
     exit 1
   fi
   head_ "Stop releases every claimed port"
-  down_kb
-  HELD=""
-  for p in 4000 5432 7474 6333 8080 4222 24100 24101 24102 24103 24104 24105; do
-    nc -z localhost "$p" 2>/dev/null && HELD="$HELD $p"
-  done
-  [ -z "$HELD" ] && ok "no stack port still held" || bad "still held:$HELD"
+  take_down
   summary
   exit
 fi
 
-# e2e
-if [ ! -e "$KEPT" ] || ! xynolog status --root "$KB" >/dev/null 2>&1; then
+# e2e and workers, each at a knowledge base of its own
+if [ ! -e "$LAUNCHER_HOME" ] || ! xynolog status --root "$KB" >/dev/null 2>&1; then
   echo "No healthy stack from up at $KB: bring one up first (tests/stack/smoke-stack.sh up)." >&2
   exit 1
 fi
@@ -344,22 +406,30 @@ else
   bad "no SDK artifact bundle to install it from: the reason is above"; exit 1
 fi
 RUN=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
-E2E_KB="$(mktemp -d)/kb"
-# finish_e2e: a run that passed leaves nothing behind. One that failed leaves
-# its knowledge base running, its logs, jobs and traces there to read, and
-# records it for DOWN to stop and remove.
-finish_e2e() {
+RUN_DIRECTORY=$(mktemp -d) || exit 1
+E2E_KB="$RUN_DIRECTORY/kb"
+# finish: a run that passed leaves nothing behind. One that failed leaves its
+# knowledge base running, its logs, jobs and traces there to read, and records
+# it for DOWN to stop and remove. The launcher takes a knowledge base it
+# forgets off its workers' lists.
+finish() {
   cd / || return
   if [ "$FAIL" -eq 0 ]; then
     stop_kb "$E2E_KB"
-    forget_kb "$E2E_KB" true
+    xynolog clean --root "$E2E_KB" >/dev/null 2>&1
+    xynolog forget "$E2E_KB" >/dev/null 2>&1
+    rm -rf "$RUN_DIRECTORY"
   else
-    printf '%s\n' "$E2E_KB" >> "$KEPT/e2e"
-    echo "Left the knowledge base at $E2E_KB running, to read what failed; tests/stack/smoke-stack.sh down stops and removes it."
+    printf '%s\n' "$E2E_KB" >> "$LEFT"
+    echo "Left the knowledge base at $E2E_KB running. Read what failed with its launcher, $LAUNCHER_HOME/bin/xynolog; tests/stack/smoke-stack.sh down stops and removes it."
+    [ "$COMMAND" = e2e ] || echo "The second worker may still be there for the next knowledge base too: take the stack down before another e2e or workers."
   fi
 }
-trap finish_e2e EXIT
+trap finish EXIT
 init_kb "$E2E_KB" "example.github.io:e2e-$RUN" "$IMAGES" ${E2E_KB_MODEL:+"$E2E_KB_MODEL"} || exit 1
+if ! claims >> "$CLAIMED"; then
+  bad "the launcher's plan of the start lists no port it claims"; exit 1
+fi
 start_kb "$IMAGES" || exit 1
 # A port of its own beside up's.
 GATEWAY=$(gateway_of "$E2E_KB")
@@ -367,7 +437,7 @@ if [ -z "$GATEWAY" ]; then
   bad "$E2E_KB/.xynolog/stack/knowledge-base.yaml names no spec.gateway.publicURL"; exit 1
 fi
 
-head_ "e2e/run.sh$(printf ' %q' "${SUITE[@]}"), against $GATEWAY"
+head_ "Someone to sign in as"
 # A fresh realm has no users. The suite's is made here, with a password made
 # here and known to nothing else. The password goes to useradd on stdin and to
 # the suite's container by name from this environment, never in an argument.
@@ -378,13 +448,80 @@ if ! printf '%s\n' "$E2E_PASSWORD" | xynolog useradd --email "$E2E_EMAIL" --runt
   bad "useradd refused $E2E_EMAIL, so the suite has no one to sign in as"; exit 1
 fi
 ok "useradd made $E2E_EMAIL in the realm"
-# Without fd 3: its probe of the engine leaves a sleep behind, which would hold this script's output
-# open, and whoever reads that through a pipe would wait for it.
-STARTED=$SECONDS
-if CONTAINER_RUNTIME="$RUNTIME" E2E_GATEWAY_URL="$GATEWAY" "$REPO_ROOT/e2e/run.sh" "${SUITE[@]}" 3>&-; then
-  ok "the specs passed ($((SECONDS - STARTED))s)"
+
+# suite <argument of pytest>...: the specs they choose, against the run's knowledge base.
+suite() {
+  local started=$SECONDS
+  head_ "e2e/run.sh$(printf ' %q' "$@"), against $GATEWAY"
+  # Without fd 3: its probe of the engine leaves a sleep behind, which would hold this script's output
+  # open, and whoever reads that through a pipe would wait for it.
+  if CONTAINER_RUNTIME="$RUNTIME" E2E_GATEWAY_URL="$GATEWAY" "$REPO_ROOT/e2e/run.sh" "$@" 3>&-; then
+    ok "the specs passed ($((SECONDS - started))s)"
+  else
+    bad "the specs failed ($((SECONDS - started))s): e2e/test-results holds the report, and what the stack did meanwhile"
+    return 1
+  fi
+}
+
+# told <what it has to say>... -- <argument of xynolog>...: the launcher does it, and says each of them.
+told() {
+  local expected=() output words
+  while [ "$1" != -- ]; do expected+=("$1"); shift; done
+  shift
+  if ! output=$(xynolog "$@" 2>&1); then
+    printf '%s\n' "$output"
+    bad "xynolog $* refused: its reason is above"; return 1
+  fi
+  printf '%s\n' "$output"
+  for words in "${expected[@]}"; do
+    case "$output" in
+      *"$words"*) ok "$words" ;;
+      *) bad "xynolog $* did not say \"$words\""; return 1 ;;
+    esac
+  done
+}
+
+# two_workers: the steps of WORKERS, up to the first that fails.
+two_workers() {
+  local specs=specs/test_32_two_workers.py
+  head_ "A second worker, with another model"
+  told "added second" -- worker add second --inference ollama --model gemma3:1b || return 1
+  told "second is on" -- worker kb add --worker second --root "$E2E_KB" || return 1
+  if ! claims --worker second --root "$E2E_KB" >> "$CLAIMED"; then
+    bad "the launcher's plan of the second worker lists no port it claims"; return 1
+  fi
+  told "worker local" "worker second" -- status --root "$E2E_KB" || return 1
+  suite -m workers "$specs::test_each_of_two_workers_does_the_job_asked_of_it" || return 1
+  suite -m model specs/test_18_engines.py specs/test_19_worker_vitals.py || return 1
+
+  head_ "The second worker, stopped and started by itself"
+  told "Worker second stopped" -- stop --worker second || return 1
+  told "worker second — serves" -- start --worker second --root "$E2E_KB" --runtime "$RUNTIME" || return 1
+
+  head_ "The first worker, switched off"
+  told "local is off" -- worker kb remove --worker local --root "$E2E_KB" || return 1
+  suite -m workers "$specs::test_the_second_takes_a_job_and_holds_it" || return 1
+
+  head_ "The second worker, killed with a job in hand, then switched off"
+  # Killed, since a worker that is stopped gives back its jobs itself.
+  if "$RUNTIME" kill xynolog-worker-second >/dev/null; then
+    ok "$RUNTIME killed xynolog-worker-second"
+  else
+    bad "$RUNTIME could not kill xynolog-worker-second"; return 1
+  fi
+  told "gave back 1 job" "second is off" -- worker kb remove --worker second --root "$E2E_KB" || return 1
+  suite -m workers "$specs::test_the_job_of_a_worker_switched_off_waits_again" || return 1
+
+  head_ "The first worker, switched on"
+  told "local is on" -- worker kb add --worker local --root "$E2E_KB" || return 1
+  suite -m workers "$specs::test_local_does_the_job_that_was_given_back" || return 1
+  told "removed second" -- worker remove second
+}
+
+if [ "$COMMAND" = workers ]; then
+  two_workers || exit 1
 else
-  bad "the specs failed ($((SECONDS - STARTED))s): e2e/test-results holds the report, and what the stack did meanwhile"
+  suite "${SUITE[@]}"
 fi
 
 head_ "The knowledge base's job queue, after the suite"

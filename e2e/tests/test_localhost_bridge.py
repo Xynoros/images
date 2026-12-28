@@ -19,9 +19,12 @@ eth0\t00000000\t0140A8C0\t0003\t0\t0\t0\t00000000\t0\t0\t0
 ASKING = dedent("""
     import socket, sys
     with socket.create_connection(("127.0.0.1", int(sys.argv[1]))) as asked:
-        asked.sendall(b"who is there?")
-        asked.shutdown(socket.SHUT_WR)
-        answer = b"".join(iter(lambda: asked.recv(4096), b""))
+        try:
+            asked.sendall(b"who is there?")
+            asked.shutdown(socket.SHUT_WR)
+            answer = b"".join(iter(lambda: asked.recv(4096), b""))
+        except OSError:  # Closed before it had asked, or with the question unread.
+            answer = b""
     sys.exit(3 if answer == b"who is there? the gateway" else 4 if answer == b"" else 5)
 """)
 """Asks a port of localhost, and ends with 3 when the gateway answered, 4 when nobody did."""

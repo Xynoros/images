@@ -4,7 +4,7 @@
 # named (scripts/image-names.sh reads it).
 IMAGE_NAMES := gateway archivist dispatcher smelter weaver librarian worker
 
-.PHONY: help build clean $(IMAGE_NAMES) test-rust test-python test-service-suites test-no-hard-links test-locked-down test-qdrant-live test-bolt-live test-neo4j-live test-janusgraph-live test-ollama-live stack-up e2e stack-down smoke
+.PHONY: help build clean $(IMAGE_NAMES) test-rust test-python test-service-suites test-no-hard-links test-locked-down test-qdrant-live test-bolt-live test-neo4j-live test-janusgraph-live test-ollama-live stack-up e2e e2e-workers stack-down smoke
 
 # `make help` prints the `##` lines below, in order (build-tools/make-help.awk).
 ##@ Xynolog Images: make [target] [VARIABLE=value ...]
@@ -82,9 +82,13 @@ test-ollama-live:
 stack-up:
 	@./tests/stack/smoke-stack.sh up "$(SMOKE_TAG)"
 
-## e2e: Run the end-to-end specs against a fresh KB beside the stack, less those marked slow or model
+## e2e: Run the end-to-end specs against a fresh KB beside the stack, less those marked slow, model or workers
 e2e:
 	@./tests/stack/smoke-stack.sh e2e $(if $(strip $(E2E_MODEL)),--model "$(E2E_MODEL)") $(if $(strip $(E2E_ARGS)),-- $(E2E_ARGS))
+
+## e2e-workers: Run the specs marked workers, and what is done to the workers between them, against a fresh KB beside the stack (needs E2E_MODEL)
+e2e-workers:
+	@./tests/stack/smoke-stack.sh workers --model "$(E2E_MODEL)"
 
 ## stack-down: Stop the stack and remove failed E2E KBs
 stack-down:

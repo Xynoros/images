@@ -20,6 +20,7 @@ the bundle `SDK_ARTIFACTS` names:
 make build
 make stack-up
 make e2e
+make e2e-workers E2E_MODEL=gemma4:26b   # what takes two workers
 make stack-down
 make smoke                 # self-cleaning combined flow
 ```
@@ -31,9 +32,11 @@ model, and `E2E_ARGS` holds arguments of pytest's; for example:
 make e2e E2E_MODEL=gemma4:26b E2E_ARGS='-m slow specs/test_21_large_document.py --count=5'
 ```
 
-`make e2e` expects a stack started with `make stack-up`. On failure it leaves
-the test KB running for inspection; `make stack-down` cleans up the stack and
-any failed test KBs. `make smoke` always attempts teardown.
+`make e2e` and `make e2e-workers` expect a stack started with `make stack-up`,
+which starts none while one of your own runs: stop that first. On failure they
+leave the test KB running for inspection
+([how to read it](../tests/stack/README.md)); `make stack-down` cleans up the
+stack and any failed test KBs. `make smoke` always attempts teardown.
 
 A published image tag can replace `local`. `e2e` creates a separate test KB and
 user, runs the specs in their container, and waits for its job queue to drain.
@@ -71,9 +74,10 @@ The specs write to the knowledge base, and what they write stays in it.
 > - **Container IPs change on every stack restart.** An address read even
 >   minutes earlier fails every test at its sign-in.
 > - **It splits services across hosts.** `test_19_worker_vitals` asks for the
->   worker's health at `<gateway-host>:24100`, because the published ports are
->   co-located on the host. Point the suite at the *gateway container's* IP and
->   that becomes the gateway's own `:24100`, which nothing is listening on.
+>   health of the worker `local` at `<gateway-host>:24100`, because the
+>   published ports are co-located on the host. Point the suite at the *gateway
+>   container's* IP and that becomes the gateway's own `:24100`, which nothing
+>   is listening on.
 
 > If every test fails at its sign-in with a network error, the specs'
 > container can't reach the host-published gateway — see
@@ -108,7 +112,7 @@ both open, takes a second port there, 10000 above its own: `:14000`.
 container it runs pytest, and for as long as that runs it listens on the
 container's `localhost` and forwards each port to where a container reaches it:
 the gateway's (`:4000`→`:14000`), which it takes from `E2E_GATEWAY_URL`, and
-`:24100`, the worker's health, as it is. So the suite asks for both at
+`:24100`, the worker `local`'s health, as it is. So the suite asks for both at
 `http://localhost:*`. It signs in at the issuer the gateway names,
 `http://192.168.64.1:8080`, which a container reaches without the bridge. The
 launcher's tests hold the bridge's ports to the launcher's own.
@@ -148,6 +152,11 @@ regression in that path fails that spec. What they share is in
 how a run behaves, which need no stack.
 
 Tests marked `slow` take many minutes, and run only when a `-m` names them.
+
+Tests marked `workers` need two workers there, and one of them switched off or
+killed in between, which no test can do. So each is run by itself, by name, with
+`-m workers`. [`test_32_two_workers.py`](specs/test_32_two_workers.py) says what
+comes before each, and `make e2e-workers` does all of it.
 
 Tests marked `model` pass or fail on what the inference model returns: a
 delegated job's annotations, a generation, a structured reply. A model too small

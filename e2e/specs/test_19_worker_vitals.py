@@ -10,37 +10,25 @@ the vitals are made, a provider's key among it, can be in an answer that is one.
 Times are compared with the worker's own and never with this machine's: the
 clocks of containers differ.
 
+The worker is `local`, the knowledge base's own, and the job is asked of it: a
+machine runs any number of workers, and another's work moves none of its vitals.
+
 Which engine each job has is `test_18_engines`' matter.
 """
 
 import re
 from datetime import datetime
 
-import httpx
 import pytest
+from xynolog.identifiers import UserId
 from xynolog.identity import kb_did
-from xynolog.required import read_as, said
-from xynolog.types import Engine, Fault, HighlightingJobParams, WorkerEngineHealth, WorkerHealth, WorkerKnowledgeBaseHealth
+from xynolog.types import Engine, HighlightingJobParams, WorkerEngineHealth, WorkerKnowledgeBaseHealth
 
 from suite.documents import Document, upload_copy
 from suite.jobs import JOBS, READS_FILES, done, named
-from suite.sign_in import Client, gateway
+from suite.sign_in import Client
 from suite.waiting import eventually
-
-
-async def health_of(domain: str) -> WorkerKnowledgeBaseHealth:
-    """What the worker says of the knowledge base at `domain`, where it is working.
-
-    It is at port 24100 of the gateway's host, where the launcher publishes it.
-    """
-    url = f"{gateway().protocol}://{gateway().host}:24100/health"
-    async with httpx.AsyncClient() as http:
-        answer = (await http.get(url)).raise_for_status()
-    health = read_as(WorkerHealth, answer.content, WorkerHealth.model_validate)
-    assert not isinstance(health, Fault), f"{url} is not a WorkerHealth: {said(health)}"
-    (served,) = [each for each in health.knowledge_bases if each.domain == domain]
-    assert served.state == "working", served
-    return served
+from suite.workers import local_at
 
 
 def by_engine(served: WorkerKnowledgeBaseHealth) -> dict[Engine, WorkerEngineHealth]:
@@ -61,7 +49,7 @@ def at(time: str | None) -> datetime:
 @pytest.mark.limit(120)
 async def test_the_answer_is_the_contracts_and_one_real_job_moves_its_engines_vitals(client: Client) -> None:
     domain = (await client.browse.kb()).domain
-    served = await health_of(domain)
+    served = await local_at(domain)
     assert served.did is not None
     assert re.fullmatch(f"{re.escape(kb_did(domain))}:agents:[^:]+", served.did), "the worker is one agent of the knowledge base"
     for vitals in served.engines or []:
@@ -80,11 +68,12 @@ async def test_the_answer_is_the_contracts_and_one_real_job_moves_its_engines_vi
             b"ATP synthase converts the proton gradient into chemical energy.",
         ),
     )
-    done(await client.mark.delegate(resource_id, HighlightingJobParams(motivation="highlighting", source_language="en")))
+    job = HighlightingJobParams(motivation="highlighting", source_language="en")
+    done(await client.mark.delegate(resource_id, job, asked_of=UserId(served.did)))
 
     # The client hears that the job is complete at about the time the worker writes it down, in no order.
     async def vitals_now() -> dict[Engine, WorkerEngineHealth]:
-        return by_engine(await health_of(domain))
+        return by_engine(await local_at(domain))
 
     after = await eventually(
         vitals_now,
