@@ -43,16 +43,18 @@ no library of Tesseract's, no PDF reader and no network crate.
   altogether. The program does not look for it by itself, whatever that
   repository's README says: it is named beside the first.
 - **`tests/languages.rs`** fails when the SDK gains a language that has no data
-  here, and when a file is missing where the program looks.
+  here, when a file is missing where the program looks, and when the Worker's
+  `NOTICE` does not name each file.
 
 **Where it comes from.** Google trained the files
 ([Tesseract's documentation](https://tesseract-ocr.github.io/tessdoc/Data-Files))
 and gave them out under the Apache License 2.0, which
 [Debian records](https://metadata.ftp-master.debian.org/changelogs/main/t/tesseract-lang/unstable_copyright)
-for the same files. They were trained on text from the web, drawn in some 4,500
-fonts for the languages in Latin letters
-([its README](https://github.com/tesseract-ocr/tessdata_fast#readme)). Neither
-says which texts or which fonts those were, or under what terms Google had them.
+for the same files. [The repository's README](https://github.com/tesseract-ocr/tessdata_fast#readme)
+says that the languages in Latin letters were trained with some 4,500 fonts, and
+of Japanese, its one example, that the text was what the web has in that
+language. Neither page says which texts or which fonts those were, or under what
+terms Google had them.
 Somebody else has since added settings to six of them, in the same repository
 (Hindi, Japanese, Korean, Thai and both Chinese). We found nothing there that
 puts any file the image has under other terms.

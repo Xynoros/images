@@ -1,5 +1,5 @@
 //! The language data this crate's languages.json pins: some for every
-//! language the SDK knows, and all of it installed.
+//! language the SDK knows, all of it installed, and each file credited.
 
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -51,6 +51,26 @@ fn every_file_is_some_language_s_and_only_the_english_one_is_not_pinned() {
         "the English data is pinned"
     );
     assert_eq!(data, named(&pin));
+}
+
+#[test]
+fn the_worker_s_notice_credits_every_file_and_no_other() {
+    let notice = include_str!("../../../../worker/NOTICE");
+    let (_, entry) = notice
+        .split_once("\n  tessdata-fast ")
+        .expect("NOTICE has an entry for the files");
+    let (_, listed) = entry
+        .split_once("LICENSE):\n")
+        .expect("the entry lists them after their license");
+    let (listed, _) = listed.split_once("\n\n").expect("the entry ends");
+    let credited: BTreeSet<String> = listed
+        .split('(')
+        .skip(1)
+        .filter_map(|rest| rest.split_once(')'))
+        .flat_map(|(names, _)| names.split(','))
+        .map(|name| name.trim().to_owned())
+        .collect();
+    assert_eq!(credited, keys(&pin()["files"]));
 }
 
 #[test]
