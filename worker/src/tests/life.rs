@@ -15,11 +15,12 @@ use xynolog::types::WorkerKnowledgeBaseConfig;
 use xynolog_pdf_text::scripted::ScriptedTexts;
 use xynolog_service::knowledge_base::confirming_channels;
 use xynolog_service::testing::stand_in::{self, StoodIn, Store};
+use xynolog_worker_agent::knowledge_base::KnowledgeBase;
+use xynolog_worker_agent::testing::no_compiler;
+use xynolog_worker_agent::unserved::Unserved;
 
 use crate::config::SigningKey;
-use crate::knowledge_base::KnowledgeBase;
-use crate::tests::{able_to_ask, made, no_compiler};
-use crate::unserved::Unserved;
+use crate::tests::{able_to_ask, made};
 use crate::{Entry, Means, life};
 
 const DOMAIN: &str = "a.example";

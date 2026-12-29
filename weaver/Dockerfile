@@ -112,6 +112,8 @@ COPY packages/rust/vectors-drivers/Cargo.toml packages/rust/vectors-drivers/
 COPY packages/rust/vectors-drivers/src packages/rust/vectors-drivers/src
 COPY packages/rust/weaver-follow/Cargo.toml packages/rust/weaver-follow/
 COPY packages/rust/weaver-follow/src packages/rust/weaver-follow/src
+COPY packages/rust/worker-agent/Cargo.toml packages/rust/worker-agent/
+COPY packages/rust/worker-agent/src packages/rust/worker-agent/src
 COPY packages/rust/worker-jobs/Cargo.toml packages/rust/worker-jobs/
 COPY packages/rust/worker-jobs/src packages/rust/worker-jobs/src
 WORKDIR /build/packages/rust

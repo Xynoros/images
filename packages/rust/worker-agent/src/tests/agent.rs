@@ -16,9 +16,10 @@ use xynolog_worker_jobs::testing::{Rig, window};
 
 use crate::agent::{channels, unsigned, work};
 use crate::engine::EngineAtWork;
+use crate::testing::texts;
 use crate::tests::{
     Model, a_little_passes, at, before_long, ended, ends, engine, knowledge_base, lists, marking,
-    marks, reader, sequence, texts,
+    marks, reader, sequence,
 };
 use crate::unserved::Unserved;
 

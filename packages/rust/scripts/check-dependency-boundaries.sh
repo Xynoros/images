@@ -76,6 +76,11 @@
 #     the stores and the models its configuration names. Its tests fill the
 #     stores in memory, dev-dependencies, which a check of normal
 #     dependencies does not see.
+#   - xynolog-worker-agent, the Worker's agent at a knowledge base, links no
+#     driver: no -drivers crate, neither what reads a PDF nor what reads an
+#     image, and no NATS crate. The binary, xynolog-worker, hands it each
+#     engine's model or programs. It says why a sign-in failed by the error of
+#     xynolog-http-transport, and so reaches an HTTP crate.
 #   - xynolog-worker-jobs, what the Worker does of a job, links no driver: no
 #     -drivers crate, neither what reads a PDF nor what reads an image, no HTTP
 #     or NATS crate and no OTLP exporter. It asks a model through
@@ -219,6 +224,7 @@ fi
 refuse xynolog-graph 'reqwest|hyper|axum|h2|xynolog-http-[a-z]+|async-nats|neo4rs|gremlin[a-z0-9_-]*|qdrant-client|xynolog-[a-z-]+-drivers'
 refuse xynolog-weaver-follow 'xynolog-[a-z-]+-drivers|xynolog-bolt|neo4rs|neo4j[a-z0-9_-]*|gremlin[a-z0-9_-]*|async-nats|qdrant-client'
 refuse xynolog-librarian-answers 'xynolog-[a-z-]+-drivers|xynolog-bolt|neo4rs|neo4j[a-z0-9_-]*|gremlin[a-z0-9_-]*|async-nats|qdrant-client'
+refuse xynolog-worker-agent 'xynolog-pdfium|xynolog-pdfium-reader|xynolog-tesseract|xynolog-[a-z-]+-drivers|async-nats'
 refuse xynolog-worker-jobs 'xynolog-pdfium|xynolog-pdfium-reader|xynolog-tesseract|xynolog-[a-z-]+-drivers|reqwest|hyper|axum|h2|xynolog-http-[a-z]+|async-nats|opentelemetry-otlp'
 refuse xynolog-typst 'typst[a-z0-9_-]*|reqwest|hyper|axum|h2|xynolog-http-[a-z]+|async-nats|xynolog-[a-z-]+-drivers'
 refuse xynolog-bounded-program 'xynolog|xynolog-pdf[a-z-]+|pdfium[a-z0-9_-]*|tesseract[a-z0-9_-]*|typst[a-z0-9_-]*|leptess|leptonica[a-z0-9_-]*|libloading|reqwest|hyper|axum|h2|async-nats'

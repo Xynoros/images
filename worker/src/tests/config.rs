@@ -20,10 +20,11 @@ use xynolog_inference::client::InferenceClient;
 use xynolog_inference_drivers::factory::InferenceDriver;
 use xynolog_pdf_text::program::ProgramFailed;
 use xynolog_pdf_text::scripted::ScriptedTexts;
+use xynolog_worker_agent::engine::DoesWith;
+use xynolog_worker_agent::testing::{both_programs, generations, texts};
 
 use crate::config::{SigningKey, StatedDocument, each_served_once, engines, no_text_by_a_model};
-use crate::engine::DoesWith;
-use crate::tests::{able_to_ask, both_programs, generations, made, texts};
+use crate::tests::{able_to_ask, made};
 
 const SECRET: &str = "sk-a-secret";
 

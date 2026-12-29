@@ -12,9 +12,10 @@ use xynolog::types::KbDid;
 use xynolog_worker_jobs::testing::recorded::{Attributes, counted, recorded_kb, spans_of};
 use xynolog_worker_jobs::testing::{JOB, Rig, SOURCE};
 
+use crate::testing::generations;
 use crate::tests::{
-    Model, a_little_passes, at, before_long, engine, generating, generations, giving_text,
-    knowledge_base, marking, marks, reader,
+    Model, a_little_passes, at, before_long, engine, generating, giving_text, knowledge_base,
+    marking, marks, reader,
 };
 
 /// A knowledge base named `name`, whose dispatcher has `job`, and whose

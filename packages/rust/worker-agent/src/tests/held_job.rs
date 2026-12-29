@@ -17,9 +17,10 @@ use crate::agent::channels;
 use crate::engine::{DoesWith, There};
 use crate::held_job::hold;
 use crate::interruptions::Interruptions;
+use crate::testing::{generations, texts};
 use crate::tests::{
-    Model, TEXT, a_little_passes, asking, at, before_long, ends, generating, generations,
-    giving_text, jobs_of, knowledge_base, marking, marks, reading, said, saying, sequence, texts,
+    Model, TEXT, a_little_passes, asking, at, before_long, ends, generating, giving_text, jobs_of,
+    knowledge_base, marking, marks, reading, said, saying, sequence,
 };
 
 const PASSAGE: &str = "the first program";

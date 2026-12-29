@@ -18,8 +18,8 @@ use super::*;
 use crate::chunk_size::SizingBounds;
 use crate::failure::{DeterministicJobError, UnderReportedPiece};
 
-/// The rows that are the Worker's binary's to say (`worker/src/said.rs`).
-const THE_BINARY_S: [&str; 6] = [
+/// The rows that are the Worker's agent's to say (`worker-agent/src/said.rs`).
+const THE_AGENT_S: [&str; 6] = [
     "refused",
     "trouble",
     "claim-declined",
@@ -385,7 +385,7 @@ fn each_line_a_row_states_is_said_as_the_row_states_it_and_every_row_is_someone_
 
     // A row the table gains fails here until it is said here or is another's to say.
     let every: BTreeSet<&str> = rows.iter().map(|row| row.name.as_str()).collect();
-    let elsewhere = THE_BINARY_S.into_iter().chain(THE_INFERENCE_CRATES);
+    let elsewhere = THE_AGENT_S.into_iter().chain(THE_INFERENCE_CRATES);
     for name in elsewhere {
         assert!(said.insert(name), "{name} is said here, and is no other's");
     }

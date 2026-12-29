@@ -32,7 +32,7 @@ enum Stands<Model> {
     Refused,
 }
 
-pub(crate) struct KnowledgeBase<Model> {
+pub struct KnowledgeBase<Model> {
     domain: String,
     stands: Mutex<Stands<Model>>,
     /// Told once any knowledge base of the service is confirmed.
@@ -40,7 +40,7 @@ pub(crate) struct KnowledgeBase<Model> {
 }
 
 impl<Model: InferenceClient> KnowledgeBase<Model> {
-    pub(crate) fn new(domain: String, confirmed: watch::Sender<bool>) -> KnowledgeBase<Model> {
+    pub fn new(domain: String, confirmed: watch::Sender<bool>) -> KnowledgeBase<Model> {
         KnowledgeBase {
             domain,
             stands: Mutex::new(Stands::Starting),
@@ -50,7 +50,7 @@ impl<Model: InferenceClient> KnowledgeBase<Model> {
 
     /// What the health endpoint says of it: its domain and how it stands,
     /// and, while it is working, the agent's DID there and its engines.
-    pub(crate) fn health(&self) -> WorkerKnowledgeBaseHealth {
+    pub fn health(&self) -> WorkerKnowledgeBaseHealth {
         let state = |state| WorkerKnowledgeBaseHealth::new(self.domain.clone(), state);
         match &*self.stands() {
             Stands::Starting => state(WorkerKnowledgeBaseHealthState::Starting),
@@ -65,7 +65,7 @@ impl<Model: InferenceClient> KnowledgeBase<Model> {
 
     /// The knowledge base said it is the one of its domain, where the agent
     /// is `did`: its `engines` are put to work.
-    pub(crate) fn confirmed(&self, did: &UserId, engines: Vec<Arc<EngineAtWork<Model>>>) {
+    pub fn confirmed(&self, did: &UserId, engines: Vec<Arc<EngineAtWork<Model>>>) {
         log_confirmed(&self.domain, did.as_str());
         self.now(Stands::Working {
             did: did.clone(),
@@ -80,7 +80,7 @@ impl<Model: InferenceClient> KnowledgeBase<Model> {
     /// `live` is one life of the agent, from its sign-in. Trouble ends it, and
     /// another begins after `reconnect`, twice that where the life that ended
     /// was not confirmed either, and so on up to the SDK's ceiling.
-    pub(crate) async fn served(
+    pub async fn served(
         &self,
         reconnect: Duration,
         stopping: &CancellationToken,

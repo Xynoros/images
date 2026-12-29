@@ -14,10 +14,11 @@ use xynolog_pdf_text::scripted::ScriptedTexts;
 use xynolog_worker_jobs::testing::{Rig, says_nothing_of_its_making, window};
 
 use crate::engine::{EngineAtWork, There};
+use crate::testing::{both_programs, generations, texts};
 use crate::tests::{
-    BEFORE_LONG, Model, a_little_passes, at, before_long, both_programs, ended, ends, engine,
-    generating, generations, giving_text, knowledge_base, listed, lists, marking, marks, reader,
-    said, sequence, texts, with_readers,
+    BEFORE_LONG, Model, a_little_passes, at, before_long, ended, ends, engine, generating,
+    giving_text, knowledge_base, listed, lists, marking, marks, reader, said, sequence,
+    with_readers,
 };
 
 /// How long a held job may show no activity, and how long after that it can be

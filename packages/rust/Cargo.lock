@@ -3947,7 +3947,6 @@ name = "xynolog-worker"
 version = "0.0.0"
 dependencies = [
  "futures",
- "opentelemetry",
  "reqwest",
  "rustls",
  "serde",
@@ -3966,6 +3965,25 @@ dependencies = [
  "xynolog-pdfium-reader",
  "xynolog-service",
  "xynolog-tesseract",
+ "xynolog-typst",
+ "xynolog-worker-agent",
+ "xynolog-worker-jobs",
+]
+
+[[package]]
+name = "xynolog-worker-agent"
+version = "0.0.0"
+dependencies = [
+ "opentelemetry",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "xynolog",
+ "xynolog-http-transport",
+ "xynolog-inference",
+ "xynolog-logging",
+ "xynolog-pdf-text",
+ "xynolog-service",
  "xynolog-typst",
  "xynolog-worker-jobs",
 ]

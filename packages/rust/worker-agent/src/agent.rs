@@ -22,7 +22,7 @@ use crate::unserved::Unserved;
 /// What the agent's stream names: what claiming and committing read, and the
 /// replies to what a job asks itself: a read of a resource and of an
 /// annotation, and which jobs the queue has for a resource.
-pub(crate) fn channels() -> Vec<&'static str> {
+pub fn channels() -> Vec<&'static str> {
     JOB_CLAIM_CHANNELS
         .into_iter()
         .chain(JOB_COMMIT_CHANNELS)
@@ -42,7 +42,7 @@ pub(crate) fn channels() -> Vec<&'static str> {
 /// of all, and each says that the job it holds failed. The queue is given as
 /// long to answer that as it is given to answer a claim. What it has not
 /// answered by then, the engine says in the agent's next life here.
-pub(crate) async fn work<Model: InferenceClient + 'static>(
+pub async fn work<Model: InferenceClient + 'static>(
     there: &Arc<There>,
     engines: &[Arc<EngineAtWork<Model>>],
     stopping: &CancellationToken,
@@ -81,7 +81,7 @@ pub(crate) async fn work<Model: InferenceClient + 'static>(
 /// An answer the `refresh` rule does not try again is a verdict, which the
 /// same account gets again. No answer, and one the rule tries again, is
 /// trouble.
-pub(crate) fn unsigned(failure: &AgentSignInError) -> Unserved {
+pub fn unsigned(failure: &AgentSignInError) -> Unserved {
     let said = xynolog_logging::chain(failure);
     if REFRESH.retryable(&failure.retry_facts()) {
         Unserved::Trouble(said)

@@ -28,18 +28,18 @@ use crate::said;
 
 /// Where an engine works: what every engine of one life of the agent at a
 /// knowledge base has in common.
-pub(crate) struct There {
+pub struct There {
     /// The client over the agent's stream there.
-    pub(crate) client: Arc<XynologClient>,
-    pub(crate) kb: KbDid,
-    pub(crate) domain: String,
-    pub(crate) compiler: Arc<TypstCompiler>,
+    pub client: Arc<XynologClient>,
+    pub kb: KbDid,
+    pub domain: String,
+    pub compiler: Arc<TypstCompiler>,
     /// What reads a PDF for its text: one that a job is for, and one that a
     /// job has made.
-    pub(crate) readers: Arc<dyn ReadsPdfs>,
+    pub readers: Arc<dyn ReadsPdfs>,
     /// The trouble there, once one of its engines has met some: it ends the
     /// work of all.
-    pub(crate) trouble: watch::Sender<Option<String>>,
+    pub trouble: watch::Sender<Option<String>>,
 }
 
 impl There {
@@ -69,7 +69,7 @@ impl There {
 }
 
 /// What an engine does its jobs with.
-pub(crate) enum DoesWith<Model> {
+pub enum DoesWith<Model> {
     /// The model `engine` names, which is asked.
     Model { engine: Engine, model: Arc<Model> },
     /// The programs that read a file for its text, which its jobs are said to
@@ -91,17 +91,14 @@ impl<Model: InferenceClient> DoesWith<Model> {
 /// An engine of one knowledge base, from the service's start to its end. A job
 /// whose end one life of the agent could not say is the worker's still in the
 /// next.
-pub(crate) struct ListedEngine<Model> {
+pub struct ListedEngine<Model> {
     with: Arc<DoesWith<Model>>,
     worker: Worker,
 }
 
 impl<Model> ListedEngine<Model> {
     /// The engine `stated`, which does its jobs `with` that.
-    pub(crate) fn new(
-        stated: &WorkerEngineConfig,
-        with: Arc<DoesWith<Model>>,
-    ) -> ListedEngine<Model> {
+    pub fn new(stated: &WorkerEngineConfig, with: Arc<DoesWith<Model>>) -> ListedEngine<Model> {
         let engine = match &*with {
             DoesWith::Model { engine, .. } => Some(engine.clone()),
             DoesWith::Programs(_) => None,
@@ -114,7 +111,7 @@ impl<Model> ListedEngine<Model> {
 
     /// It at work in one life of the agent, whose client is `client`. Nothing
     /// is said there, and nothing claimed, until it is put to work.
-    pub(crate) fn at_work(&self, client: &XynologClient) -> EngineAtWork<Model> {
+    pub fn at_work(&self, client: &XynologClient) -> EngineAtWork<Model> {
         EngineAtWork {
             with: self.with.clone(),
             worker: self.worker.clone(),
@@ -140,7 +137,7 @@ fn accepts(stated: &WorkerEngineConfig) -> Vec<JobFilter> {
     }
 }
 
-pub(crate) struct EngineAtWork<Model> {
+pub struct EngineAtWork<Model> {
     with: Arc<DoesWith<Model>>,
     worker: Worker,
     /// Its claims, of the jobs its document offers it and no other.

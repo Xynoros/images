@@ -37,6 +37,7 @@ members = [
     "vectors",
     "vectors-drivers",
     "weaver-follow",
+    "worker-agent",
     "worker-jobs",
     "../../archivist",
     "../../dispatcher",
@@ -86,6 +87,7 @@ xynolog-typst = { path = "typst" }
 xynolog-vectors = { path = "vectors" }
 xynolog-vectors-drivers = { path = "vectors-drivers", default-features = false }
 xynolog-weaver-follow = { path = "weaver-follow" }
+xynolog-worker-agent = { path = "worker-agent" }
 xynolog-worker-jobs = { path = "worker-jobs" }
 async-nats = { version = "0.50.0", default-features = false }
 axum = { version = "0.8.9", default-features = false }

@@ -41,6 +41,7 @@ The first four are the Rust SDK's crates, which live in the [SDK repository](htt
 | [xynolog-vectors](./vectors/README.md) | Not published | What a service asks of a vector index and an embedding provider, with no vendor in it: the traits, what a point is, and how a provider is asked |
 | [xynolog-vectors-drivers](./vectors-drivers/README.md) | Not published | The index in memory and in a Qdrant, the providers Ollama and Voyage and a mock, each vendor behind a feature of its name, and the factory that makes the store, the reader or the provider a configuration names, a reader having no write |
 | [xynolog-weaver-follow](./weaver-follow/README.md) | Not published | What the Weaver does as it follows the record: what each event asks of the graph, the reconcile a start ends with, the rebuild it answers, and what it logs |
+| [xynolog-worker-agent](./worker-agent/README.md) | Not published | The Worker's agent at each knowledge base: it claims the jobs its engines are for, has each done, and says how it ended |
 | [xynolog-worker-jobs](./worker-jobs/README.md) | Not published | What the Worker does of a job: what it asks a model for, the pieces it asks about a text in, what it reads a reply as, the citations of what it generates, and the text it gives a resource |
 
 ## Where things are
