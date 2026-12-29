@@ -29,7 +29,8 @@ components:
     from, which is the line `c:` of its entry in /lib/apk/db/installed.
   tini - MIT License
   libgcc (the GCC runtime, libgcc_s.so.1, which the `xynolog-pdfium` program unwinds through) - GPL-3.0-or-later WITH GCC-exception-3.1 License
-    Installed as Alpine Linux packages it. The GCC Runtime Library Exception
+    Installed as Alpine Linux packages it. The GPL's text, version 3.0, is
+    beside this file, in GPL-3.0.txt. The GCC Runtime Library Exception
     leaves a program linked against it under its own license. Its source is
     Alpine's (https://gitlab.alpinelinux.org/alpine/aports), at the release
     of Alpine the image is built on, which /etc/alpine-release in the image
@@ -56,10 +57,12 @@ components:
     packages it depends on, each as Alpine built it. The image's own record
     names every one of them (`apk info`), and the license Alpine states for
     each (`apk info --license <name>`). The image links none of them: the
-    Worker runs `tesseract` as a program of its own. The source of each,
-    and of Tesseract as packaged, is Alpine's
-    (https://gitlab.alpinelinux.org/alpine/aports), at the release of Alpine
-    the image is built on, which /etc/alpine-release in the image names.
+    Worker runs `tesseract` as a program of its own. glib, pango and others
+    are under the LGPL, version 2.1, whose text is beside this file, in
+    LGPL-2.1.txt. The source of each package, and of Tesseract as packaged,
+    is Alpine's (https://gitlab.alpinelinux.org/alpine/aports), at the
+    release of Alpine the image is built on, which /etc/alpine-release in the
+    image names.
   tesseract-ocr-data-eng (the English language data Tesseract reads with) - Apache-2.0 License
     Installed as Alpine Linux packages it.
   tessdata-fast (the data Tesseract reads every other language with) - Apache-2.0 License
@@ -103,9 +106,10 @@ components:
       simdutf - Apache-2.0 OR MIT
       zlib - Zlib
     And the C++ runtime it is built with, GCC's libstdc++, GPL-3.0-or-later
-    WITH GCC-exception-3.1, which /opt/pdfium/licenses does not list. That
-    directory also has the notices of Rust's standard library, which PDFium's
-    build asks for and of which libpdfium.so has no code.
+    WITH GCC-exception-3.1, which /opt/pdfium/licenses does not list. The
+    GPL's text is in GPL-3.0.txt, beside this file. /opt/pdfium/licenses also
+    has the notices of Rust's standard library, which PDFium's build asks for
+    and of which libpdfium.so has no code.
 
   Rust crates compiled into the worker's binaries and the supervisor (from crates.io):
     adler2 - 0BSD OR MIT OR Apache-2.0
