@@ -158,7 +158,7 @@ RUN addgroup --system --gid 1001 xynolog && \
     adduser --system --uid 1001 --ingroup xynolog --home /home/xynolog xynolog
 
 COPY --from=builder /xynolog-librarian /usr/local/bin/xynolog-librarian
-COPY LICENSE librarian/NOTICE /home/xynolog/
+COPY LICENSE shared/GPL-2.0.txt librarian/NOTICE /home/xynolog/
 
 # The model catalogue: what models.dev says each model of Google, OpenAI and
 # Together can take, which those providers' own APIs do not say. A model of one

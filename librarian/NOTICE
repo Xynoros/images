@@ -11,7 +11,14 @@ its service identity and integrations.
 This container image (xynolog-librarian) includes the following third-party
 components:
 
-  Alpine Linux - MIT License
+  Alpine Linux - each package's own License
+    https://alpinelinux.org
+    The image's own record names every package it has of Alpine (`apk info`),
+    and the license Alpine states for each (`apk info --license <name>`).
+    busybox and others are under the GPL, version 2.0, whose text is beside
+    this file, in GPL-2.0.txt. The source of each package is Alpine's
+    (https://gitlab.alpinelinux.org/alpine/aports), at the commit it was built
+    from, which is the line `c:` of its entry in /lib/apk/db/installed.
   tini - MIT License
 
   Rust crates compiled into the librarian binary and the supervisor (from crates.io):

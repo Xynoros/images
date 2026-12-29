@@ -161,7 +161,7 @@ RUN addgroup --system --gid 1001 xynolog && \
     adduser --system --uid 1001 --ingroup xynolog --home /home/xynolog xynolog
 
 COPY --from=builder /xynolog-archivist /usr/local/bin/xynolog-archivist
-COPY LICENSE archivist/NOTICE /home/xynolog/
+COPY LICENSE shared/GPL-2.0.txt archivist/NOTICE /home/xynolog/
 COPY --from=supervisor /xynolog-supervisor /usr/local/bin/supervise
 COPY shared/boot.sh /usr/local/bin/boot.sh
 
