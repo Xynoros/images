@@ -1,19 +1,23 @@
 //! The spec a service is built against, embedded when it is compiled: the
 //! protocol's OpenAPI document, the Archivist's, and their component schemas
-//! as validators, each as the SDK holds its text (`xynolog::schema_texts`), and
-//! each bus channel's facts, the schema its payload is validated against and
-//! who may emit it among them, as the SDK states them
-//! (`xynolog::channels::CHANNEL_FACTS`).
+//! as validators, each compiled when it is first asked for, all as the SDK
+//! holds their texts (`xynolog::schema_texts`), and each bus channel's facts,
+//! the schema its payload is validated against and who may emit it among them,
+//! as the SDK states them (`xynolog::channels::CHANNEL_FACTS`).
 
 use jsonschema::error::ValidationErrorKind;
 use jsonschema::paths::Location;
-use jsonschema::{Draft, ValidationError, Validator, ValidatorMap};
+use jsonschema::{Draft, Registry, ValidationError, Validator};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Display};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use xynolog::channels::{CHANNEL_FACTS, ChannelDelivery, ChannelEffect, MayEmit};
 use xynolog::schema_texts::{ARCHIVIST_OPENAPI, GATEWAY_OPENAPI, SERVICE_SCHEMAS};
+
+/// What the component schemas are known by among themselves, so that a `$ref`
+/// can name one from outside them. Nothing is fetched from it.
+const SCHEMAS: &str = "urn:xynolog:service-schemas";
 
 const RELEASE: &str = include_str!("../../../../version.json");
 
@@ -51,8 +55,13 @@ pub struct Spec {
     /// `x-xynolog-limits.maxBodyBytes`.
     pub largest_message: usize,
     /// The component schemas, each under `definitions`.
-    schemas: Value,
-    validators: ValidatorMap,
+    schemas: Arc<Value>,
+    /// Those same schemas, as each validator is compiled from them.
+    registry: Registry<'static>,
+    /// The validators asked for so far, each by the pointer it was asked by.
+    /// Compiling every one there could be takes longer than the rest of a
+    /// service's start, and a service asks for few of them.
+    compiled: Mutex<HashMap<String, Arc<Validator>>>,
     channels: HashMap<&'static str, Declared>,
     correlated: HashSet<String>,
     writes: HashSet<String>,
@@ -76,11 +85,12 @@ impl Spec {
                 .as_u64()
                 .and_then(|bytes| usize::try_from(bytes).ok())
                 .ok_or("the gateway's API states no maxBodyBytes for post /bus/emit")?;
-        let schemas: Value = serde_json::from_str(SERVICE_SCHEMAS).map_err(|e| e.to_string())?;
-        let validators = jsonschema::options()
-            .with_draft(Draft::Draft7)
-            .should_validate_formats(true)
-            .build_map(&schemas)
+        let schemas: Arc<Value> =
+            Arc::new(serde_json::from_str(SERVICE_SCHEMAS).map_err(|e| e.to_string())?);
+        let registry = Registry::new()
+            .draft(Draft::Draft7)
+            .add(SCHEMAS, schemas.clone())
+            .and_then(|schemas| schemas.prepare())
             .map_err(|e| e.to_string())?;
 
         let channels = CHANNEL_FACTS
@@ -109,7 +119,8 @@ impl Spec {
             archivist,
             largest_message,
             schemas,
-            validators,
+            registry,
+            compiled: Mutex::default(),
             channels,
             correlated,
             writes,
@@ -119,17 +130,36 @@ impl Spec {
     /// The validator of a component schema, by its name, or of a part of one,
     /// by the pointer that goes on from the name
     /// (`Annotation/properties/instrument`); one the spec does not declare is
-    /// a programming error.
-    pub fn validator(&self, schema: &str) -> &Validator {
-        self.validators
-            .get(&format!("#/definitions/{schema}"))
-            .unwrap_or_else(|| panic!("the spec declares no schema {schema}"))
+    /// a programming error. It is compiled when it is first asked for.
+    pub fn validator(&self, schema: &str) -> Arc<Validator> {
+        if let Some(validator) = self.compiled().get(schema) {
+            return validator.clone();
+        }
+        let validator = self
+            .compile(schema)
+            .unwrap_or_else(|e| panic!("the spec's schema {schema}: {e}"));
+        let validator = Arc::new(validator);
+        self.compiled().insert(schema.to_owned(), validator.clone());
+        validator
+    }
+
+    fn compiled(&self) -> MutexGuard<'_, HashMap<String, Arc<Validator>>> {
+        self.compiled.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The validator of one schema, with every schema a `$ref` from it follows.
+    fn compile(&self, schema: &str) -> Result<Validator, ValidationError<'static>> {
+        jsonschema::options()
+            .with_draft(Draft::Draft7)
+            .should_validate_formats(true)
+            .with_registry(&self.registry)
+            .build(&json!({ "$ref": format!("{SCHEMAS}#/definitions/{schema}") }))
     }
 
     /// Each member a component schema requires of an object, by its name, with
     /// the validator of what it must be; one the spec does not declare is a
     /// programming error.
-    pub fn required(&self, schema: &str) -> Vec<(&str, &Validator)> {
+    pub fn required(&self, schema: &str) -> Vec<(&str, Arc<Validator>)> {
         self.schema_at(&format!("/definitions/{schema}/required"))
             .as_array()
             .unwrap_or_else(|| panic!("the schema {schema} requires no list of members"))
@@ -149,15 +179,12 @@ impl Spec {
             .unwrap_or_else(|| panic!("the spec declares no schema at {path}"))
     }
 
-    /// The faults `errors`, the validator of `schema`'s of one value, tell of.
+    /// The faults `errors`, one validator's of one value, tell of.
     /// A value that has none of the shapes it may have is told so once: where
     /// each shape refuses it at a place that another of the errors finds a
     /// fault at, that fault is the one.
-    fn faults(&self, schema: &str, errors: &[ValidationError<'_>]) -> Vec<Fault> {
-        let told: Vec<Told<'_>> = errors
-            .iter()
-            .map(|error| self.told(schema, error))
-            .collect();
+    fn faults(&self, errors: &[ValidationError<'_>]) -> Vec<Fault> {
+        let told: Vec<Told<'_>> = errors.iter().map(|error| self.told(error)).collect();
         let is_told = |place: &Location| {
             told.iter().any(|told| match told {
                 Told::Faults(faults) => faults.iter().any(|fault| fault.place == *place),
@@ -186,21 +213,16 @@ impl Spec {
     /// What one of those errors tells. A value that has none of the shapes it
     /// may have is given the faults of the one it says it has; where it says
     /// none of them, or more than one, that is its one fault.
-    fn told<'e>(&self, schema: &str, error: &'e ValidationError<'_>) -> Told<'e> {
+    fn told<'e>(&self, error: &'e ValidationError<'_>) -> Told<'e> {
         let place = error.instance_path();
         let (ValidationErrorKind::AnyOf { context: refusals }
         | ValidationErrorKind::OneOfNotValid { context: refusals }) = error.kind()
         else {
             return Told::Faults(vec![Fault::at(place, error.masked())]);
         };
-        // An error's place in the schema is from the validator's own schema on
-        // until a `$ref` is followed, and from the root of them all after.
+        // From the root of the embedded schemas: every validator follows a
+        // `$ref` to its own schema first.
         let path = error.schema_path().as_str();
-        let path = if path.starts_with("/definitions/") {
-            path.to_owned()
-        } else {
-            format!("/definitions/{schema}{path}")
-        };
         let (parent, keyword) = path
             .rsplit_once('/')
             .unwrap_or_else(|| panic!("{path} names no keyword"));
@@ -230,7 +252,7 @@ impl Spec {
             _ => self.shape_left(shapes, refusals, error.instance(), place),
         };
         match shape {
-            Some(shape) => Told::Faults(self.faults(schema, &refusals[shape])),
+            Some(shape) => Told::Faults(self.faults(&refusals[shape])),
             None => Told::NoShape {
                 fault: Fault::at(place, error.masked()),
                 refusals,
@@ -331,15 +353,12 @@ impl Spec {
 /// repeats a value `instance` holds.
 pub fn problems(schema: &str, instance: &Value) -> Option<String> {
     let spec = spec();
-    let errors: Vec<ValidationError<'_>> = spec.validator(schema).iter_errors(instance).collect();
+    let validator = spec.validator(schema);
+    let errors: Vec<ValidationError<'_>> = validator.iter_errors(instance).collect();
     if errors.is_empty() {
         return None;
     }
-    let faults: Vec<String> = spec
-        .faults(schema, &errors)
-        .iter()
-        .map(Fault::to_string)
-        .collect();
+    let faults: Vec<String> = spec.faults(&errors).iter().map(Fault::to_string).collect();
     Some(faults.join("; "))
 }
 
@@ -457,32 +476,41 @@ pub fn route_mismatches<'a>(
 mod tests {
     use super::*;
 
-    // Every component schema compiles on its own, with every schema a $ref
-    // from it follows: one that cannot fails here, never at boot or on a
-    // request.
+    // Every component schema compiles, with every schema a $ref from it
+    // follows: one that cannot fails here, never at boot or on a request.
     #[test]
     fn every_component_schema_compiles() {
-        let definitions: Value =
-            serde_json::from_str(SERVICE_SCHEMAS).expect("SERVICE_SCHEMAS is JSON");
-        let names: Vec<&String> = definitions["definitions"]
+        let spec = spec();
+        if let Err(error) = jsonschema::draft7::meta::validate(&spec.schemas) {
+            panic!("the spec's schemas are not JSON Schema draft 7: {error}");
+        }
+        let components = spec
+            .schema_at("/definitions")
             .as_object()
-            .expect("SERVICE_SCHEMAS has definitions")
-            .keys()
-            .collect();
-        assert!(!names.is_empty(), "the spec declares no component schemas");
-        for name in names {
-            let mut schema = definitions.clone();
-            schema["$ref"] = json!(format!("#/definitions/{name}"));
-            if let Err(error) = jsonschema::options()
-                .with_draft(Draft::Draft7)
-                .should_validate_formats(true)
-                .build(&schema)
-            {
+            .expect("the components are an object's members");
+        assert!(
+            !components.is_empty(),
+            "the spec declares no component schemas"
+        );
+        for name in components.keys() {
+            if let Err(error) = spec.compile(name) {
                 panic!(
                     "the spec's schema {name} does not compile (a $ref it follows may be at fault): {error}"
                 );
             }
         }
+    }
+
+    // A service reads the spec before it listens, and compiling every schema
+    // in it is most of what a start would take.
+    #[test]
+    fn a_schema_is_compiled_when_it_is_first_asked_for() {
+        let spec = Spec::parse().expect("the embedded spec is read");
+        assert_eq!(spec.compiled().len(), 0, "reading the spec compiles some");
+        let first = spec.validator(INSTRUMENT);
+        let again = spec.validator(INSTRUMENT);
+        assert!(Arc::ptr_eq(&first, &again), "it is compiled once");
+        assert_eq!(spec.compiled().len(), 1, "no other schema is compiled");
     }
 
     #[test]
@@ -491,8 +519,8 @@ mod tests {
         for (channel, declared) in &spec.channels {
             if let Some(schema) = declared.schema {
                 assert!(
-                    spec.validators
-                        .get(&format!("#/definitions/{schema}"))
+                    spec.schemas
+                        .pointer(&format!("/definitions/{schema}"))
                         .is_some(),
                     "the bus registry validates {channel} against {schema}, which the spec does not declare"
                 );
@@ -902,8 +930,7 @@ mod tests {
     }
 
     // An upload's form states its instrument as text, so what an annotation's
-    // may be is asked for by itself. A validator that does not compile is left
-    // out of the map: the pointer has to be a key of it.
+    // may be is asked for by itself.
     #[test]
     fn a_part_of_a_schema_is_asked_for_by_its_pointer() {
         assert_eq!(problems(INSTRUMENT, &json!([{ "name": "A pencil" }])), None);
