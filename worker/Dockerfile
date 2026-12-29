@@ -204,7 +204,7 @@ COPY --from=tessdata-fast /opt/tessdata /usr/share/tessdata
 # (worker/README.md, What the image carries).
 COPY --from=typst /bin/typst /usr/local/bin/typst
 
-COPY LICENSE worker/NOTICE /home/xynolog/
+COPY LICENSE shared/GPL-2.0.txt worker/NOTICE /home/xynolog/
 
 # The model catalogue (packages/rust/inference/README.md), at the path that the
 # service's document names (modelCatalogue), and its licence notice.

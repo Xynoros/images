@@ -8,18 +8,19 @@ This product includes software developed by Xynolog.
 This container image (xynolog-archivist) includes the following third-party
 components:
 
-  Alpine Linux - MIT License
+  Alpine Linux - each package's own License
+    https://alpinelinux.org
+    The image's own record names every package it has of Alpine (`apk info`),
+    and the license Alpine states for each (`apk info --license <name>`).
+    busybox and others are under the GPL, version 2.0, whose text is beside
+    this file, in GPL-2.0.txt. The source of each package is Alpine's
+    (https://gitlab.alpinelinux.org/alpine/aports), at the commit it was built
+    from, which is the line `c:` of its entry in /lib/apk/db/installed.
   tini - MIT License
   git - GPL-2.0-only License
     https://git-scm.com
-    The Archivist runs `git` as a program of its own. It is installed as
-    Alpine Linux packages it, and Alpine installs with it the packages it
-    depends on, each as Alpine built it. The image's own record names every
-    one of them (`apk info`), and the license Alpine states for each
-    (`apk info --license <name>`). The source of each is Alpine's
-    (https://gitlab.alpinelinux.org/alpine/aports), at the commit it was built
-    from, which is the line `c:` of its entry in /lib/apk/db/installed in the
-    image.
+    The Archivist runs `git` as a program of its own. It and the packages it
+    depends on are Alpine's, and what is said above of those holds for them.
 
   Rust crates compiled into the archivist binary and the supervisor (from crates.io):
     ahash - MIT OR Apache-2.0
