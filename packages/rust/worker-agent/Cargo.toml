@@ -1,0 +1,33 @@
+[package]
+name = "xynolog-worker-agent"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+description = "The Worker's agent at each knowledge base: it claims the jobs its engines are for, has each done, and says how it ended. No driver."
+
+[features]
+# What the tests of the agent share with those of the binary that puts it to work.
+testing = []
+
+[dependencies]
+# The counts of the jobs held, and their spans' attributes.
+opentelemetry = { workspace = true, features = ["metrics", "trace"] }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tokio-util.workspace = true
+xynolog.workspace = true
+xynolog-http-transport.workspace = true
+xynolog-inference.workspace = true
+xynolog-logging.workspace = true
+xynolog-pdf-text.workspace = true
+xynolog-service.workspace = true
+xynolog-typst.workspace = true
+xynolog-worker-jobs.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+xynolog = { workspace = true, features = ["testing"] }
+# What a test logs, read back.
+xynolog-logging = { workspace = true, features = ["testing"] }
+# A client over the SDK's doubles, and the parties that answer it.
+xynolog-worker-jobs = { workspace = true, features = ["testing"] }

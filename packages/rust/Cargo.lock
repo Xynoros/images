@@ -3271,17 +3271,36 @@ name = "xynolog-archivist"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "reqwest",
+ "rustls",
+ "serde_json",
+ "tikv-jemallocator",
+ "tokio",
+ "xynolog",
+ "xynolog-archivist-answers",
+ "xynolog-archivist-record",
+ "xynolog-archivist-staging",
+ "xynolog-core",
+ "xynolog-http-service",
+ "xynolog-http-transport",
+ "xynolog-logging",
+ "xynolog-observability",
+ "xynolog-service",
+ "xynolog-service-account",
+]
+
+[[package]]
+name = "xynolog-archivist-answers"
+version = "0.0.0"
+dependencies = [
+ "axum",
  "futures",
  "hyper",
  "hyper-util",
  "icu_properties",
  "jiff",
  "libc",
- "opentelemetry",
- "percent-encoding",
- "reqwest",
  "ring",
- "rustls",
  "serde",
  "serde_json",
  "tikv-jemalloc-ctl",
@@ -3293,13 +3312,8 @@ dependencies = [
  "xynolog-archivist-staging",
  "xynolog-core",
  "xynolog-http-service",
- "xynolog-http-transport",
  "xynolog-logging",
- "xynolog-observability",
  "xynolog-protocol-data",
- "xynolog-service",
- "xynolog-service-account",
- "xynolog-telemetry",
 ]
 
 [[package]]
@@ -3432,14 +3446,47 @@ dependencies = [
 name = "xynolog-gateway"
 version = "0.0.0"
 dependencies = [
+ "serde_json",
+ "socket2",
+ "tikv-jemallocator",
+ "tokio",
+ "xynolog",
+ "xynolog-core",
+ "xynolog-gateway-nats",
+ "xynolog-gateway-routes",
+ "xynolog-gateway-signal",
+ "xynolog-http-service",
+ "xynolog-http-transport",
+ "xynolog-logging",
+ "xynolog-service",
+ "xynolog-service-account",
+]
+
+[[package]]
+name = "xynolog-gateway-nats"
+version = "0.0.0"
+dependencies = [
  "async-nats",
+ "base64 0.23.1",
+ "bytes",
+ "futures",
+ "serde",
+ "serde_json",
+ "tokio",
+ "xynolog-core",
+ "xynolog-gateway-signal",
+ "xynolog-logging",
+]
+
+[[package]]
+name = "xynolog-gateway-routes"
+version = "0.0.0"
+dependencies = [
  "axum",
  "base64 0.23.1",
  "bytes",
  "futures",
  "http-body",
- "hyper",
- "hyper-util",
  "jiff",
  "jsonwebtoken",
  "opentelemetry",
@@ -3449,21 +3496,28 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
- "socket2",
- "tikv-jemallocator",
  "tokio",
  "tower",
  "uuid",
  "xynolog",
  "xynolog-core",
+ "xynolog-gateway-signal",
  "xynolog-http-service",
  "xynolog-http-transport",
  "xynolog-logging",
  "xynolog-observability",
  "xynolog-protocol-data",
- "xynolog-service",
- "xynolog-service-account",
  "xynolog-telemetry",
+]
+
+[[package]]
+name = "xynolog-gateway-signal"
+version = "0.0.0"
+dependencies = [
+ "futures",
+ "serde_json",
+ "uuid",
+ "xynolog",
 ]
 
 [[package]]
@@ -3893,7 +3947,6 @@ name = "xynolog-worker"
 version = "0.0.0"
 dependencies = [
  "futures",
- "opentelemetry",
  "reqwest",
  "rustls",
  "serde",
@@ -3912,6 +3965,25 @@ dependencies = [
  "xynolog-pdfium-reader",
  "xynolog-service",
  "xynolog-tesseract",
+ "xynolog-typst",
+ "xynolog-worker-agent",
+ "xynolog-worker-jobs",
+]
+
+[[package]]
+name = "xynolog-worker-agent"
+version = "0.0.0"
+dependencies = [
+ "opentelemetry",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "xynolog",
+ "xynolog-http-transport",
+ "xynolog-inference",
+ "xynolog-logging",
+ "xynolog-pdf-text",
+ "xynolog-service",
  "xynolog-typst",
  "xynolog-worker-jobs",
 ]

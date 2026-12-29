@@ -12,19 +12,16 @@ path = "src/main.rs"
 
 [dependencies]
 futures.workspace = true
-# The counts of the jobs held, and their spans' attributes.
-opentelemetry = { workspace = true, features = ["metrics", "trace"] }
 reqwest = { workspace = true, features = ["rustls-no-provider"] }
 serde.workspace = true
 serde_json.workspace = true
 tikv-jemallocator.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync"] }
 tokio-util.workspace = true
 xynolog.workspace = true
 xynolog-bounded-program.workspace = true
 xynolog-core.workspace = true
 xynolog-http-transport.workspace = true
-xynolog-inference.workspace = true
 # Every provider's driver: an image serves whichever its document names.
 xynolog-inference-drivers = { workspace = true, features = ["anthropic", "google", "ollama", "openai", "together"] }
 xynolog-logging.workspace = true
@@ -34,15 +31,13 @@ xynolog-pdfium-reader.workspace = true
 xynolog-service.workspace = true
 xynolog-tesseract.workspace = true
 xynolog-typst.workspace = true
+xynolog-worker-agent.workspace = true
 xynolog-worker-jobs.workspace = true
 
 [dev-dependencies]
 # What a binary installs, so that a test asks by its client too.
 rustls = { workspace = true, features = ["ring", "std"] }
-tokio = { workspace = true, features = ["macros", "process", "rt", "test-util", "time"] }
-xynolog = { workspace = true, features = ["testing"] }
-# What a test logs, read back.
-xynolog-logging = { workspace = true, features = ["testing"] }
+tokio = { workspace = true, features = ["process", "time"] }
+xynolog-inference.workspace = true
 xynolog-service = { workspace = true, features = ["testing"] }
-# A client over the SDK's doubles, and the parties that answer it.
-xynolog-worker-jobs = { workspace = true, features = ["testing"] }
+xynolog-worker-agent = { workspace = true, features = ["testing"] }

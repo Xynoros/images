@@ -14,7 +14,7 @@ serves every knowledge base on its list at once, each apart from the others.
 | Image | `ghcr.io/xynolog/xynolog-worker` |
 | Port | 24100 (`/health`, and nothing else) |
 | Command | `/usr/local/bin/xynolog-worker --config /etc/xynolog/worker.json` |
-| Code | Rust: [src](src) in this directory, and its crates [worker-jobs](../packages/rust/worker-jobs/README.md), [pdf-text](../packages/rust/pdf-text/README.md), [pdfium-reader](../packages/rust/pdfium-reader/README.md), [tesseract](../packages/rust/tesseract/README.md) and [typst](../packages/rust/typst/README.md); and the program [pdfium](../packages/rust/pdfium/README.md) |
+| Code | Rust: [src](src) in this directory, and its crates [worker-agent](../packages/rust/worker-agent/README.md), [worker-jobs](../packages/rust/worker-jobs/README.md), [pdf-text](../packages/rust/pdf-text/README.md), [pdfium-reader](../packages/rust/pdfium-reader/README.md), [tesseract](../packages/rust/tesseract/README.md) and [typst](../packages/rust/typst/README.md); and the program [pdfium](../packages/rust/pdfium/README.md) |
 | Specification | [protocol/contract/WORKER-SERVICE.md](https://github.com/xynolog/protocol/blob/main/contract/WORKER-SERVICE.md) |
 | Judged by | [protocol/conformance/ocaml/worker_service](https://github.com/xynolog/protocol/blob/main/conformance/ocaml/worker_service/README.md) |
 | Published | to no package index: the image only |
@@ -311,7 +311,8 @@ Its crates are members of the Rust workspace in
 
 | Crate | What it is |
 | --- | --- |
-| `xynolog-worker`, [src](src) | The process: what it is started with, what it refuses to start on, the clients it makes, its agent at each knowledge base, its health |
+| `xynolog-worker`, [src](src) | The process: what it is started with, what it refuses to start on, the clients it makes, its health |
+| `xynolog-worker-agent`, [packages/rust/worker-agent](../packages/rust/worker-agent/README.md) | Its agent at each knowledge base: how that stands, the jobs its engines claim, and how each ends |
 | `xynolog-worker-jobs`, [packages/rust/worker-jobs](../packages/rust/worker-jobs/README.md) | What it does of a job: what it asks a model for, the pieces it asks about a text in, what it reads a reply as, the citations of what it generates, and the text it gives a resource |
 | `xynolog-pdf-text`, [packages/rust/pdf-text](../packages/rust/pdf-text/README.md) | How a PDF becomes a text: every rule of it, and nothing that opens a file |
 | `xynolog-pdfium-reader`, [packages/rust/pdfium-reader](../packages/rust/pdfium-reader/README.md) | Its reader of PDFs, which runs the program below |

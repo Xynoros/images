@@ -13,7 +13,7 @@
 //! everything it writes is its log, on stdout.
 //!
 //! It works at every knowledge base at once, apart from every other
-//! (`knowledge_base`), and answers for its health once one is confirmed. Told
+//! (`xynolog_worker_agent`), and answers for its health once one is confirmed. Told
 //! to stop, each engine gives back the job it holds, and the status is 0. Refused
 //! by every knowledge base, it has nothing left to do, and the status is 1,
 //! for whatever supervises it to start it again with a document or a grant
@@ -21,17 +21,9 @@
 
 #![forbid(unsafe_code)]
 
-mod agent;
 mod config;
-mod engine;
-mod held_job;
-mod interruptions;
-mod knowledge_base;
-mod said;
-mod telemetry;
 #[cfg(test)]
 mod tests;
-mod unserved;
 
 use std::env::{self, VarError};
 use std::io;
@@ -67,11 +59,12 @@ use xynolog_service::stopping::told_to_stop;
 use xynolog_service::stream;
 use xynolog_tesseract::TesseractEngine;
 use xynolog_typst::TypstCompiler;
+use xynolog_worker_agent::agent;
+use xynolog_worker_agent::engine::{ListedEngine, There};
+use xynolog_worker_agent::knowledge_base::KnowledgeBase;
+use xynolog_worker_agent::unserved::Unserved;
 
 use crate::config::{SigningKey, StatedDocument};
-use crate::engine::{ListedEngine, There};
-use crate::knowledge_base::KnowledgeBase;
-use crate::unserved::Unserved;
 
 // jemalloc, whose count of what is in use the heap gauge reads.
 #[global_allocator]

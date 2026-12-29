@@ -49,7 +49,7 @@ test-python:
 test-service-suites:
 	@./scripts/test-service-suites.sh
 
-## test-no-hard-links: The Archivist's storing tests (archivist/src/content/tests/storing.rs), in its toolchain's container, on a FAT file system of the run's own, which has no hard links (Docker, on Linux)
+## test-no-hard-links: The Archivist's storing tests (packages/rust/archivist-answers/src/content/tests/storing.rs), in its toolchain's container, on a FAT file system of the run's own, which has no hard links (Docker, on Linux)
 test-no-hard-links:
 	@./scripts/test-no-hard-links.sh
 

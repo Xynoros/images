@@ -12,7 +12,7 @@ knowledge base's did:web domain made safe for a name
 | Image | `ghcr.io/xynolog/xynolog-gateway` |
 | Port | 4000 |
 | Command | `/usr/local/bin/xynolog-gateway --config /etc/xynolog/gateway.json` |
-| Code | Rust, in this directory: [src](src) |
+| Code | Rust: [src](src) in this directory, and its crates [gateway-routes](../packages/rust/gateway-routes/README.md), [gateway-signal](../packages/rust/gateway-signal/README.md) and [gateway-nats](../packages/rust/gateway-nats/README.md) |
 | Specification | the OpenAPI spec, [protocol/specs/src/openapi.json](https://github.com/xynolog/protocol/blob/main/definitions/gateway/openapi.ml) |
 | Judged by | [protocol/conformance/ocaml/gateway](https://github.com/xynolog/protocol/blob/main/conformance/ocaml/gateway/README.md) |
 | Published | to no package index: the image only |

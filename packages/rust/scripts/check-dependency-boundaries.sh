@@ -3,11 +3,16 @@
 # a service's binary must, as cargo resolves each crate's normal dependencies
 # at its default features:
 #
-#   - xynolog-core, xynolog-http-service, xynolog-observability and
-#     xynolog-dispatcher-handlers reach no NATS client. xynolog-core reaches
-#     async-nats only through its `nats` feature, which a crate must ask for,
-#     so with that feature it does: the one way in, and proof the check sees it.
+#   - xynolog-core, xynolog-http-service, xynolog-observability,
+#     xynolog-dispatcher-handlers, and what the gateway answers and the plane
+#     it answers over, xynolog-gateway-routes and xynolog-gateway-signal, reach
+#     no NATS client. xynolog-core reaches async-nats only through its `nats`
+#     feature, which a crate must ask for, so with that feature it does: the
+#     one way in, and proof the check sees it.
 #     scripts/check-broker-boundary.mjs holds the source side.
+#   - The gateway's plane on NATS, xynolog-gateway-nats, is linked by its
+#     binary alone, xynolog-gateway, which chooses the plane its configuration
+#     names.
 #   - xynolog-steward asks for a job over the bus, as anyone does: it links
 #     neither of the Dispatcher's crates, no HTTP or NATS crate and no -drivers
 #     crate. Of the workspace, xynolog-dispatcher alone links it, which runs
@@ -71,6 +76,11 @@
 #     the stores and the models its configuration names. Its tests fill the
 #     stores in memory, dev-dependencies, which a check of normal
 #     dependencies does not see.
+#   - xynolog-worker-agent, the Worker's agent at a knowledge base, links no
+#     driver: no -drivers crate, neither what reads a PDF nor what reads an
+#     image, and no NATS crate. The binary, xynolog-worker, hands it each
+#     engine's model or programs. It says why a sign-in failed by the error of
+#     xynolog-http-transport, and so reaches an HTTP crate.
 #   - xynolog-worker-jobs, what the Worker does of a job, links no driver: no
 #     -drivers crate, neither what reads a PDF nor what reads an image, no HTTP
 #     or NATS crate and no OTLP exporter. It asks a model through
@@ -158,7 +168,7 @@ linkers_are() {
   fi
 }
 
-for crate in xynolog-core xynolog-http-service xynolog-observability xynolog-dispatcher-handlers; do
+for crate in xynolog-core xynolog-http-service xynolog-observability xynolog-dispatcher-handlers xynolog-gateway-routes xynolog-gateway-signal; do
   refuse "$crate" 'async-nats'
 done
 reached="$(linked xynolog-core 'async-nats' --features nats)"
@@ -166,6 +176,7 @@ if [[ -z "$reached" ]]; then
   echo "xynolog-core's nats feature no longer reaches async-nats: the check above can no longer see the broker" >&2
   status=1
 fi
+linkers_are xynolog-gateway-nats 'xynolog-gateway'
 refuse xynolog-steward 'xynolog-dispatcher-[a-z]+|reqwest|hyper|axum|h2|xynolog-http-[a-z]+|async-nats|xynolog-[a-z-]+-drivers'
 linkers_are xynolog-steward 'xynolog-dispatcher'
 refuse xynolog-logging 'reqwest|hyper|h2|async-nats|opentelemetry-otlp'
@@ -213,6 +224,7 @@ fi
 refuse xynolog-graph 'reqwest|hyper|axum|h2|xynolog-http-[a-z]+|async-nats|neo4rs|gremlin[a-z0-9_-]*|qdrant-client|xynolog-[a-z-]+-drivers'
 refuse xynolog-weaver-follow 'xynolog-[a-z-]+-drivers|xynolog-bolt|neo4rs|neo4j[a-z0-9_-]*|gremlin[a-z0-9_-]*|async-nats|qdrant-client'
 refuse xynolog-librarian-answers 'xynolog-[a-z-]+-drivers|xynolog-bolt|neo4rs|neo4j[a-z0-9_-]*|gremlin[a-z0-9_-]*|async-nats|qdrant-client'
+refuse xynolog-worker-agent 'xynolog-pdfium|xynolog-pdfium-reader|xynolog-tesseract|xynolog-[a-z-]+-drivers|async-nats'
 refuse xynolog-worker-jobs 'xynolog-pdfium|xynolog-pdfium-reader|xynolog-tesseract|xynolog-[a-z-]+-drivers|reqwest|hyper|axum|h2|xynolog-http-[a-z]+|async-nats|opentelemetry-otlp'
 refuse xynolog-typst 'typst[a-z0-9_-]*|reqwest|hyper|axum|h2|xynolog-http-[a-z]+|async-nats|xynolog-[a-z-]+-drivers'
 refuse xynolog-bounded-program 'xynolog|xynolog-pdf[a-z-]+|pdfium[a-z0-9_-]*|tesseract[a-z0-9_-]*|typst[a-z0-9_-]*|leptess|leptonica[a-z0-9_-]*|libloading|reqwest|hyper|axum|h2|async-nats'
