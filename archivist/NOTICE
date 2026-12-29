@@ -11,6 +11,15 @@ components:
   Alpine Linux - MIT License
   tini - MIT License
   git - GPL-2.0-only License
+    https://git-scm.com
+    The Archivist runs `git` as a program of its own. It is installed as
+    Alpine Linux packages it, and Alpine installs with it the packages it
+    depends on, each as Alpine built it. The image's own record names every
+    one of them (`apk info`), and the license Alpine states for each
+    (`apk info --license <name>`). The source of each is Alpine's
+    (https://gitlab.alpinelinux.org/alpine/aports), at the commit it was built
+    from, which is the line `c:` of its entry in /lib/apk/db/installed in the
+    image.
 
   Rust crates compiled into the archivist binary and the supervisor (from crates.io):
     ahash - MIT OR Apache-2.0
