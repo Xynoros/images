@@ -45,6 +45,8 @@ COPY weaver/Cargo.toml weaver/
 COPY weaver/src weaver/src
 COPY worker/Cargo.toml worker/
 COPY worker/src worker/src
+COPY packages/rust/archivist-answers/Cargo.toml packages/rust/archivist-answers/
+COPY packages/rust/archivist-answers/src packages/rust/archivist-answers/src
 COPY packages/rust/archivist-record/Cargo.toml packages/rust/archivist-record/
 COPY packages/rust/archivist-record/src packages/rust/archivist-record/src
 COPY packages/rust/archivist-staging/Cargo.toml packages/rust/archivist-staging/

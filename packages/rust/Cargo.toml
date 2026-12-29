@@ -4,6 +4,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "archivist-answers",
     "archivist-record",
     "archivist-staging",
     "bolt",
@@ -50,6 +51,7 @@ members = [
 # with `.workspace = true` and adds the features it needs.
 [workspace.dependencies]
 xynolog = "=0.8.5"
+xynolog-archivist-answers = { path = "archivist-answers" }
 xynolog-archivist-record = { path = "archivist-record" }
 xynolog-archivist-staging = { path = "archivist-staging" }
 xynolog-bolt = { path = "bolt" }

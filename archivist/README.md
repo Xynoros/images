@@ -10,15 +10,17 @@ service that serves HTTP on port 24103, and the launcher starts it with `xynolog
 | Image | `ghcr.io/xynolog/xynolog-archivist` |
 | Port | 24103 |
 | Command | `/usr/local/bin/xynolog-archivist --config /etc/xynolog/archivist.json` |
-| Code | Rust: [src](src) in this directory, and its crates [archivist-record](../packages/rust/archivist-record/README.md) and [archivist-staging](../packages/rust/archivist-staging/README.md) |
+| Code | Rust: [src](src) in this directory, and its crates [archivist-answers](../packages/rust/archivist-answers/README.md), [archivist-record](../packages/rust/archivist-record/README.md) and [archivist-staging](../packages/rust/archivist-staging/README.md) |
 | Specification | [protocol/contract/ARCHIVIST.md](https://github.com/xynolog/protocol/blob/main/contract/ARCHIVIST.md) |
 | Judged by | [protocol/conformance/ocaml/archivist](https://github.com/xynolog/protocol/blob/main/conformance/ocaml/archivist/README.md) |
 | Published | to no package index: the image only |
 
 ## What it does
 
-The binary ([src](src)) composes two crates of its own and the crates the Rust services share:
+The binary ([src](src)) composes three crates of its own and the crates the Rust services share:
 
+- [archivist-answers](../packages/rust/archivist-answers/README.md) — what it answers, over the bus and over
+  HTTP, and what it appends. The binary signs in, opens the record and hands it over.
 - [archivist-record](../packages/rust/archivist-record/README.md) — the event log, the views and the
   projections, and where each is filed. It reaches no network and runs no program; CI checks that
   it links no HTTP client or server, no broker and no git library.
@@ -175,12 +177,12 @@ start.
 
 ## Working on it
 
-Its three crates, `xynolog-archivist`, `xynolog-archivist-record` and
+Its four crates, `xynolog-archivist`, `xynolog-archivist-answers`, `xynolog-archivist-record` and
 `xynolog-archivist-staging`, are members of the Rust workspace in
 [packages/rust](../packages/rust/README.md). From there,
 
 ```bash
-cargo test -p xynolog-archivist -p xynolog-archivist-record -p xynolog-archivist-staging
+cargo test -p xynolog-archivist -p xynolog-archivist-answers -p xynolog-archivist-record -p xynolog-archivist-staging
 ```
 
 runs their tests. The [conformance suite](https://github.com/xynolog/protocol/blob/main/conformance/ocaml/archivist/README.md) holds a

@@ -1860,7 +1860,7 @@ mod tests {
     /// none, though it is sent one.
     #[tokio::test(flavor = "multi_thread")]
     async fn what_a_command_was_done_with_is_on_every_event_it_appends() {
-        let protocol = Path::new(env!("CARGO_MANIFEST_DIR")).join("../protocol");
+        let protocol = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../protocol");
         let registry = bus_registry(&protocol).expect("bus/registry.json is read as its type");
         let (field, takes) = (&registry.instrument.field, &registry.instrument.takes);
         // What is said of a job is the dispatcher's, which passes on what it was done with in the event it has appended.

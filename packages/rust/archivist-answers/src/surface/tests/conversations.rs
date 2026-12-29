@@ -159,7 +159,7 @@ fn with(value: &Value, member: &str, said: Value) -> Value {
 
 #[test]
 fn a_file_made_for_a_conversation_is_named_and_kept_as_the_table_says() {
-    let protocol = Path::new(env!("CARGO_MANIFEST_DIR")).join("../protocol");
+    let protocol = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../protocol");
     let cases = archivist_conversation_file_cases(&protocol).expect("the table is read");
     for case in &cases.messages {
         let id = resource_named_by([&case.conversation_id, &case.turn_id]);

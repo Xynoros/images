@@ -222,7 +222,7 @@ mod tests {
 
     #[test]
     fn what_a_text_s_bytes_are_said_to_be_is_a_schema_of_protocol_s() {
-        let protocol = Path::new(env!("CARGO_MANIFEST_DIR")).join("../protocol");
+        let protocol = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../protocol");
         let stated = schema(&protocol, SCHEMA).expect("the schema is read");
         assert_eq!(stated["$id"], SCHEMA);
     }

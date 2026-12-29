@@ -11,18 +11,12 @@ name = "xynolog-archivist"
 path = "src/main.rs"
 
 [dependencies]
-axum = { workspace = true, features = ["http1", "tokio", "query", "multipart"] }
-futures.workspace = true
-hyper = { workspace = true, features = ["server", "http1"] }
-hyper-util = { workspace = true, features = ["http1", "server-graceful", "service", "tokio"] }
-icu_properties = { workspace = true, features = ["compiled_data"] }
-jiff = { workspace = true, features = ["std"] }
-libc.workspace = true
-opentelemetry = { workspace = true, features = ["metrics"] }
-percent-encoding.workspace = true
 reqwest = { workspace = true, features = ["rustls-no-provider"] }
-ring.workspace = true
+serde_json.workspace = true
+tikv-jemallocator.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync"] }
 xynolog.workspace = true
+xynolog-archivist-answers.workspace = true
 xynolog-archivist-record.workspace = true
 xynolog-archivist-staging.workspace = true
 xynolog-core.workspace = true
@@ -32,19 +26,10 @@ xynolog-logging.workspace = true
 xynolog-observability.workspace = true
 xynolog-service.workspace = true
 xynolog-service-account.workspace = true
-xynolog-telemetry.workspace = true
-serde.workspace = true
-serde_json = { workspace = true, features = ["preserve_order"] }
-tikv-jemallocator.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "fs", "io-util"] }
-uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
+axum = { workspace = true, features = ["http1", "tokio"] }
 # What a binary installs, so that a test asks by its client too.
 rustls = { workspace = true, features = ["ring", "std"] }
 tokio = { workspace = true, features = ["process"] }
-xynolog-archivist-record = { workspace = true, features = ["testing"] }
-xynolog-logging = { workspace = true, features = ["testing"] }
-xynolog-protocol-data.workspace = true
-tikv-jemalloc-ctl.workspace = true
 xynolog-service = { workspace = true, features = ["testing"] }

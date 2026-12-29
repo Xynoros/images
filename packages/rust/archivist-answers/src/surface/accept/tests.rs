@@ -32,7 +32,7 @@ fn given(view: &Object, headers: &HeaderMap) -> Value {
 
 #[test]
 fn what_a_read_is_given_is_the_table_s() {
-    let protocol = Path::new(env!("CARGO_MANIFEST_DIR")).join("../protocol");
+    let protocol = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../protocol");
     let table = archivist_accept_cases(&protocol).expect("the table is read as its type");
     assert!(table.cases.len() >= 40, "it has {}", table.cases.len());
     for case in table.cases {

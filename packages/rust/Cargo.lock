@@ -3271,17 +3271,36 @@ name = "xynolog-archivist"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "reqwest",
+ "rustls",
+ "serde_json",
+ "tikv-jemallocator",
+ "tokio",
+ "xynolog",
+ "xynolog-archivist-answers",
+ "xynolog-archivist-record",
+ "xynolog-archivist-staging",
+ "xynolog-core",
+ "xynolog-http-service",
+ "xynolog-http-transport",
+ "xynolog-logging",
+ "xynolog-observability",
+ "xynolog-service",
+ "xynolog-service-account",
+]
+
+[[package]]
+name = "xynolog-archivist-answers"
+version = "0.0.0"
+dependencies = [
+ "axum",
  "futures",
  "hyper",
  "hyper-util",
  "icu_properties",
  "jiff",
  "libc",
- "opentelemetry",
- "percent-encoding",
- "reqwest",
  "ring",
- "rustls",
  "serde",
  "serde_json",
  "tikv-jemalloc-ctl",
@@ -3293,13 +3312,8 @@ dependencies = [
  "xynolog-archivist-staging",
  "xynolog-core",
  "xynolog-http-service",
- "xynolog-http-transport",
  "xynolog-logging",
- "xynolog-observability",
  "xynolog-protocol-data",
- "xynolog-service",
- "xynolog-service-account",
- "xynolog-telemetry",
 ]
 
 [[package]]
