@@ -1,7 +1,7 @@
 {
   "package": "@opencode-ai/models",
-  "version": "0.0.170",
-  "generatedAt": "2026-12-19T05:24:51.845Z",
+  "version": "0.0.172",
+  "generatedAt": "2026-12-21T05:27:48.604Z",
   "license": "MIT",
   "providers": {
     "google": {
