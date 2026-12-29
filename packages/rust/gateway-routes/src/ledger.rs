@@ -24,7 +24,6 @@
 //! (`ledger_replies`) for `replyRetentionSeconds`; recovery answers from any
 //! replica, and only to the claim's owner.
 
-use crate::signal::{Meta, SharedTable, SignalPlane, Subscription, now_ms};
 use crate::{limits, metrics};
 use futures::FutureExt;
 use futures::future::{BoxFuture, Shared};
@@ -34,6 +33,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
+use xynolog_gateway_signal::{Meta, SharedTable, SignalPlane, Subscription, now_ms};
 
 const CLAIMS: &str = "ledger_claims";
 const REPLIES: &str = "ledger_replies";

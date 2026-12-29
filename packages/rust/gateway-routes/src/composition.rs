@@ -7,10 +7,10 @@
 
 use crate::emit_keys::EmitKeys;
 use crate::ledger::Ledger;
-use crate::signal::{ClientSubscription, SignalPlane, Subscription};
 use crate::stream_counts::StreamCounts;
 use std::sync::Arc;
 use xynolog_core::spec::spec;
+use xynolog_gateway_signal::{ClientSubscription, SignalPlane, Subscription};
 
 pub struct Composition {
     pub plane: Arc<dyn SignalPlane>,

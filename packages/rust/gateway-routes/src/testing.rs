@@ -7,13 +7,13 @@ use crate::http::ResponseHeaders;
 use crate::limits::limits;
 use crate::rates::EmitRates;
 use crate::refusals::Refusals;
-use crate::signal::SignalPlane;
 use crate::tokens::KeyRing;
 use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 use xynolog::identity::kb_resource;
+use xynolog_gateway_signal::SignalPlane;
 use xynolog_http_service::{IssuerVerifier, KeyTimings};
 use xynolog_http_transport::service_account::{Credential, SecretCredential};
 

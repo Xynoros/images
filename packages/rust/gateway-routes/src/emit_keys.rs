@@ -18,7 +18,6 @@
 
 use crate::http::{ApiError, json_response};
 use crate::limits;
-use crate::signal::{SharedTable, SignalPlane, now_ms};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
@@ -31,6 +30,7 @@ use std::time::Duration;
 use xynolog::service_texts::gateway_messages_messages_idempotency_key_reused;
 use xynolog::timing::EMIT_TIMEOUT;
 use xynolog::types::BusEmitAccepted;
+use xynolog_gateway_signal::{SharedTable, SignalPlane, now_ms};
 
 const TABLE: &str = "emit_keys";
 
@@ -338,9 +338,9 @@ fn sorted(value: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::signal::in_process::InProcessPlane;
     use std::future::{Ready, ready};
     use std::sync::atomic::{AtomicBool, Ordering};
+    use xynolog_gateway_signal::in_process::InProcessPlane;
 
     const ALICE: &str = "did:web:example.org:users:alice";
     const BOB: &str = "did:web:example.org:users:bob";

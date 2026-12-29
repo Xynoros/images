@@ -4,21 +4,18 @@
  * implements an interface in front of it, and nothing else.
  *
  * The gateway reaches the broker through its signal plane (`SignalPlane` and
- * `SharedTable`, gateway/src/signal/mod.rs); the dispatcher's handlers
- * through `JobQueue` (packages/rust/dispatcher-handlers/src/queue.rs). A
- * module that used the NATS client beside them would tie the rest to the
- * broker, and nothing would say so. So:
- *
- *   - the `async_nats` crate is named only in the gateway's NATS plane, in the
- *     dispatcher's JetStream queue, and in xynolog-core's broker helpers (its
- *     `nats` feature, which a crate must ask for; CI's crate-tree check holds
- *     the crates that must not);
- *   - that plane (`signal::nats`, `NatsPlane`) is named only where the plane
- *     is chosen, the composition in app.rs.
+ * `SharedTable`, packages/rust/gateway-signal/src/lib.rs); the dispatcher's
+ * handlers through `JobQueue` (packages/rust/dispatcher-handlers/src/queue.rs).
+ * A module that used the NATS client beside them would tie the rest to the
+ * broker, and nothing would say so. So the `async_nats` crate is named only in
+ * the gateway's NATS plane, in the dispatcher's JetStream queue, and in
+ * xynolog-core's broker helpers (its `nats` feature, which a crate must ask
+ * for). packages/rust/scripts/check-dependency-boundaries.sh holds the crates
+ * that must not link it, and that the gateway's binary alone links its plane.
  *
  * Production code only: a test may name the broker, and the conformance
- * suite's harness starts one. Each allowed file must still use what it is
- * allowed, so an entry cannot outlive the implementation it was for.
+ * suite's harness starts one. Each allowed file must still use it, so an entry
+ * cannot outlive the implementation it was for.
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -30,38 +27,19 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
 const rustSource = (file) => /^(?:[^/]+\/)+src\/.*\.rs$/.test(file);
 
-const RULES = [
-  {
-    what: 'the async_nats crate',
-    uses: /\basync_nats\b/,
-    scope: rustSource,
-    allowed: ['gateway/src/signal/nats.rs', 'packages/rust/dispatcher-jetstream/src/lib.rs', 'packages/rust/core/src/nats.rs'],
-  },
-  {
-    what: "the gateway's NATS plane",
-    uses: /\bsignal::nats\b|\bNatsPlane\b/,
-    scope: rustSource,
-    allowed: ['gateway/src/app.rs', 'gateway/src/signal/nats.rs'],
-  },
-];
+const CLIENT = /\basync_nats\b/;
+const ALLOWED = ['packages/rust/gateway-nats/src/lib.rs', 'packages/rust/dispatcher-jetstream/src/lib.rs', 'packages/rust/core/src/nats.rs'];
 
 const tracked = repositoryFiles(ROOT);
-const text = new Map();
-const source = (file) => {
-  if (!text.has(file)) text.set(file, withoutComments(readFileSync(join(ROOT, file), 'utf8')));
-  return text.get(file);
-};
+const names = (file) => CLIENT.test(withoutComments(readFileSync(join(ROOT, file), 'utf8')));
 
 const problems = [];
-for (const rule of RULES) {
-  for (const file of tracked) {
-    if (!rule.scope(file) || rule.allowed.includes(file)) continue;
-    if (rule.uses.test(source(file))) problems.push(`${file} uses ${rule.what}, which only ${rule.allowed.join(' and ')} may`);
-  }
-  for (const file of rule.allowed) {
-    if (!tracked.includes(file)) problems.push(`${file} is allowed ${rule.what}, and is gone`);
-    else if (!rule.uses.test(source(file))) problems.push(`${file} is allowed ${rule.what}, and no longer uses it: drop it from the rule`);
-  }
+for (const file of tracked) {
+  if (rustSource(file) && !ALLOWED.includes(file) && names(file)) problems.push(`${file} uses the async_nats crate, which only ${ALLOWED.join(' and ')} may`);
+}
+for (const file of ALLOWED) {
+  if (!tracked.includes(file)) problems.push(`${file} is allowed the async_nats crate, and is gone`);
+  else if (!names(file)) problems.push(`${file} is allowed the async_nats crate, and no longer uses it: drop it from the rule`);
 }
 
 if (problems.length > 0) {
@@ -70,4 +48,4 @@ if (problems.length > 0) {
   console.error('  Reach the broker through SignalPlane/SharedTable (the gateway) or JobQueue (the dispatcher).');
   process.exit(1);
 }
-console.log('✓ lint:broker-boundary — async_nats only in the gateway\'s NATS plane, the dispatcher\'s JetStream queue and xynolog-core\'s broker helpers, and that plane chosen only in app.rs');
+console.log('✓ lint:broker-boundary — async_nats only in the gateway\'s NATS plane, the dispatcher\'s JetStream queue and xynolog-core\'s broker helpers');

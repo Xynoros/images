@@ -8,7 +8,6 @@ use crate::composition::Composition;
 use crate::http::{ApiError, Authenticated, conforming, idempotency_key, json_body};
 use crate::ledger::ClaimOutcome;
 use crate::principal::Principal;
-use crate::signal::{Meta, SignalPlane, Unavailable};
 use crate::{limits, metrics};
 use axum::body::Body;
 use axum::extract::State;
@@ -32,6 +31,7 @@ use xynolog::types::{
     PrincipalProfileCommand, ServiceTelemetryLogLinesBusOpsItem,
 };
 use xynolog_core::spec::spec;
+use xynolog_gateway_signal::{Meta, SignalPlane, Unavailable};
 use xynolog_observability::telemetry;
 
 const OPERATION: &str = "POST /bus/emit";
@@ -334,8 +334,6 @@ async fn answer_unanswerable(
 mod tests {
     use super::*;
     use crate::composition::compose;
-    use crate::signal::in_process::InProcessPlane;
-    use crate::signal::{ClientSubscription, IngestReceipt, SharedTable, Subscription};
     use futures::FutureExt;
     use futures::future::BoxFuture;
     use std::path::{Path, PathBuf};
@@ -344,6 +342,8 @@ mod tests {
     use std::time::Duration;
     use xynolog::identity::{agent_did, person_did};
     use xynolog::types::UserId;
+    use xynolog_gateway_signal::in_process::InProcessPlane;
+    use xynolog_gateway_signal::{ClientSubscription, IngestReceipt, SharedTable, Subscription};
     use xynolog_protocol_data::{BusRegistry, bus_registry, principals_roles};
 
     /// The in-process plane, which refuses its next publish as a plane whose
@@ -486,7 +486,7 @@ mod tests {
 
     /// Protocol's printed tree, which `make test-rust` lays over images' `protocol/`.
     fn protocol() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../protocol")
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../protocol")
     }
 
     fn registry() -> BusRegistry {

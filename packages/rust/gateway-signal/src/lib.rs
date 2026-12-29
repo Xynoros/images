@@ -1,18 +1,29 @@
 //! The signal plane: the gateway's hub role as one interface with two
-//! implementations — `nats`, the fabric every replica on one broker shares,
-//! and `in_process`, one gateway on its own. A caller cannot tell which is
+//! implementations — `xynolog-gateway-nats`, the fabric every replica on one
+//! broker shares, and `in_process`, one gateway on its own. A caller cannot tell which is
 //! installed except by `IngestReceipt::observers`, which only a fabric that
 //! can count reports.
 //!
 //! It moves frames and never reads one: a frame's `scope` is the one routing
 //! fact a plane interprets, and its `meta` (the correlation id, the trace) is
-//! carried verbatim. Entitlement is the ledger's (crate::ledger), above it.
+//! carried verbatim. Entitlement is the ledger's, above it, among the routes.
 //! Delivery is at most once, in order per channel and scope. A plane gives
 //! each frame one id as it publishes it, and delivers it under that id
 //! wherever it delivers it.
 
+#![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic
+    )
+)]
+
 pub mod in_process;
-pub mod nats;
 
 use futures::future::BoxFuture;
 use serde_json::Value;

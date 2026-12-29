@@ -18,7 +18,6 @@ use crate::http::{ApiError, Authenticated, typed_body};
 use crate::ledger::DeliveryGate;
 use crate::limits::{self, Limits};
 use crate::metrics;
-use crate::signal::{ClientSubscription, Frame, ScopedChannels, Subscription, publish_id};
 use crate::stream_counts::StreamLease;
 use axum::Extension;
 use axum::body::Body;
@@ -48,6 +47,7 @@ use xynolog::types::{
     SessionLeftEvent, TraceCarrier, UserId,
 };
 use xynolog_core::spec::spec;
+use xynolog_gateway_signal::{ClientSubscription, Frame, ScopedChannels, Subscription, publish_id};
 use xynolog_http_service::ConnectionAbort;
 
 /// Scopes on one connection past which the matrix is logged as large.
@@ -837,8 +837,6 @@ impl Connection {
 mod tests {
     use super::*;
     use crate::principal::Principal;
-    use crate::signal::in_process::InProcessPlane;
-    use crate::signal::{IngestReceipt, Meta, SharedTable, SignalPlane, Unavailable};
     use crate::testing::{DOMAIN, app};
     use axum::Router;
     use axum::routing::post;
@@ -850,6 +848,8 @@ mod tests {
     use tokio::sync::Semaphore;
     use xynolog::channels::BeckonFocus;
     use xynolog::identity::person_did;
+    use xynolog_gateway_signal::in_process::InProcessPlane;
+    use xynolog_gateway_signal::{IngestReceipt, Meta, SharedTable, SignalPlane, Unavailable};
     use xynolog_http_service::serve;
 
     /// Longer than anything here takes, so a wait for what never comes ends.

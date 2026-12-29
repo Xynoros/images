@@ -10,10 +10,18 @@
 //! A channel name carries no dots, wildcards or whitespace; a scope can carry
 //! anything, so it rides encoded whole.
 
-use super::{
-    ClientSubscription, Frame, IngestReceipt, Meta, SharedTable, SignalPlane, Subscription,
-    TableWatcher, Unavailable, publish_id,
-};
+#![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic
+    )
+)]
+
 use async_nats::StatusCode;
 use async_nats::connection::State;
 use async_nats::jetstream::{self, kv};
@@ -27,6 +35,10 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
 use xynolog_core::nats;
+use xynolog_gateway_signal::{
+    ClientSubscription, Frame, IngestReceipt, Meta, SharedTable, SignalPlane, Subscription,
+    TableWatcher, Unavailable, publish_id,
+};
 
 const PREFIX: &str = "sig.";
 

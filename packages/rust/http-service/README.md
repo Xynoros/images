@@ -16,4 +16,4 @@ you want is [`xynolog`](https://github.com/xynolog/sdk/tree/main/rust/sdk).
 
 What a response carries, how an error reads and who a token names are each
 service's own: the gateway's are in
-[its `http.rs`](../../../gateway/src/http.rs).
+[its `http.rs`](../gateway-routes/src/http.rs).

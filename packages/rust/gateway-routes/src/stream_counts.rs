@@ -12,12 +12,12 @@
 
 use crate::limits;
 use crate::principal::Principal;
-use crate::signal::{SharedTable, SignalPlane, Subscription, now_ms};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::mpsc;
+use xynolog_gateway_signal::{SharedTable, SignalPlane, Subscription, now_ms};
 
 const TABLE: &str = "streams_held";
 

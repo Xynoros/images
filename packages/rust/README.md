@@ -15,6 +15,9 @@ The first four are the Rust SDK's crates, which live in the [SDK repository](htt
 | [xynolog-core](./core/README.md) | Not published | What the Rust services share and no client needs: the embedded spec and its validators, the configuration documents, how the principals a reply mentions are named, the reach to the messaging broker |
 | [xynolog-dispatcher-handlers](./dispatcher-handlers/README.md) | Not published | What the dispatcher answers, and the job queue it keeps jobs in, as a contract with no broker in it |
 | [xynolog-dispatcher-jetstream](./dispatcher-jetstream/README.md) | Not published | The dispatcher's job queue on NATS JetStream, behind that contract |
+| [xynolog-gateway-nats](./gateway-nats/README.md) | Not published | The gateway's signal plane on NATS, which every replica on one broker shares |
+| [xynolog-gateway-routes](./gateway-routes/README.md) | Not published | What the gateway answers: its routes and what they share, over a signal plane it is handed, with no broker in it |
+| [xynolog-gateway-signal](./gateway-signal/README.md) | Not published | The gateway's signal plane, as a contract with no broker in it, and the plane of a gateway on its own |
 | [xynolog-graph](./graph/README.md) | Not published | What a service asks of the graph, with no graph server in it: the reader and the store, what a node holds, the schema's names, the database a knowledge base's graph is in, and how a listing is ordered |
 | [xynolog-graph-drivers](./graph-drivers/README.md) | Not published | The implementations of the graph's traits: the graph in memory, and the factory that makes the store or the reader a configuration names, a reader having no write |
 | [xynolog-http-service](./http-service/README.md) | Not published | What the Rust services that serve HTTP share: connections a service can close from its side, the bearer credential, and the verifier of tokens from the trusted issuer |

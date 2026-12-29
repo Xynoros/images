@@ -3,11 +3,16 @@
 # a service's binary must, as cargo resolves each crate's normal dependencies
 # at its default features:
 #
-#   - xynolog-core, xynolog-http-service, xynolog-observability and
-#     xynolog-dispatcher-handlers reach no NATS client. xynolog-core reaches
-#     async-nats only through its `nats` feature, which a crate must ask for,
-#     so with that feature it does: the one way in, and proof the check sees it.
+#   - xynolog-core, xynolog-http-service, xynolog-observability,
+#     xynolog-dispatcher-handlers, and what the gateway answers and the plane
+#     it answers over, xynolog-gateway-routes and xynolog-gateway-signal, reach
+#     no NATS client. xynolog-core reaches async-nats only through its `nats`
+#     feature, which a crate must ask for, so with that feature it does: the
+#     one way in, and proof the check sees it.
 #     scripts/check-broker-boundary.mjs holds the source side.
+#   - The gateway's plane on NATS, xynolog-gateway-nats, is linked by its
+#     binary alone, xynolog-gateway, which chooses the plane its configuration
+#     names.
 #   - xynolog-steward asks for a job over the bus, as anyone does: it links
 #     neither of the Dispatcher's crates, no HTTP or NATS crate and no -drivers
 #     crate. Of the workspace, xynolog-dispatcher alone links it, which runs
@@ -158,7 +163,7 @@ linkers_are() {
   fi
 }
 
-for crate in xynolog-core xynolog-http-service xynolog-observability xynolog-dispatcher-handlers; do
+for crate in xynolog-core xynolog-http-service xynolog-observability xynolog-dispatcher-handlers xynolog-gateway-routes xynolog-gateway-signal; do
   refuse "$crate" 'async-nats'
 done
 reached="$(linked xynolog-core 'async-nats' --features nats)"
@@ -166,6 +171,7 @@ if [[ -z "$reached" ]]; then
   echo "xynolog-core's nats feature no longer reaches async-nats: the check above can no longer see the broker" >&2
   status=1
 fi
+linkers_are xynolog-gateway-nats 'xynolog-gateway'
 refuse xynolog-steward 'xynolog-dispatcher-[a-z]+|reqwest|hyper|axum|h2|xynolog-http-[a-z]+|async-nats|xynolog-[a-z-]+-drivers'
 linkers_are xynolog-steward 'xynolog-dispatcher'
 refuse xynolog-logging 'reqwest|hyper|h2|async-nats|opentelemetry-otlp'

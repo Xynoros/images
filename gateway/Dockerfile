@@ -59,6 +59,12 @@ COPY packages/rust/dispatcher-handlers/Cargo.toml packages/rust/dispatcher-handl
 COPY packages/rust/dispatcher-handlers/src packages/rust/dispatcher-handlers/src
 COPY packages/rust/dispatcher-jetstream/Cargo.toml packages/rust/dispatcher-jetstream/
 COPY packages/rust/dispatcher-jetstream/src packages/rust/dispatcher-jetstream/src
+COPY packages/rust/gateway-nats/Cargo.toml packages/rust/gateway-nats/
+COPY packages/rust/gateway-nats/src packages/rust/gateway-nats/src
+COPY packages/rust/gateway-routes/Cargo.toml packages/rust/gateway-routes/
+COPY packages/rust/gateway-routes/src packages/rust/gateway-routes/src
+COPY packages/rust/gateway-signal/Cargo.toml packages/rust/gateway-signal/
+COPY packages/rust/gateway-signal/src packages/rust/gateway-signal/src
 COPY packages/rust/graph/Cargo.toml packages/rust/graph/
 COPY packages/rust/graph/src packages/rust/graph/src
 COPY packages/rust/graph-drivers/Cargo.toml packages/rust/graph-drivers/

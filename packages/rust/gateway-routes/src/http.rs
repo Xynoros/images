@@ -4,7 +4,6 @@
 use crate::app::App;
 use crate::principal::{Principal, holder_of, principal_from_token};
 use crate::refusals::Holder;
-use crate::signal::Unavailable;
 use axum::body::Body;
 use axum::extract::path::ErrorKind;
 use axum::extract::rejection::PathRejection;
@@ -42,6 +41,7 @@ use xynolog::types::{
     ConversationId, ErrorResponse, GatewayResponseHeaders, LimitRefusal, LimitRefusalCode,
     RepresentationNotFoundCode, ResourceId, RunId, TurnId,
 };
+use xynolog_gateway_signal::Unavailable;
 use xynolog_http_service::bearer_token;
 
 // ── Every response ───────────────────────────────────────────────────────
@@ -806,9 +806,9 @@ pub async fn not_found(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::signal::in_process::InProcessPlane;
     use crate::testing::app;
     use tower::ServiceExt;
+    use xynolog_gateway_signal::in_process::InProcessPlane;
     use xynolog_logging::testing::{logged_by, logging};
 
     const RESOURCE: &str = "res-1";
