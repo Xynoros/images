@@ -1,8 +1,8 @@
 //! Bytes in and out, through the Archivist: an upload, of a resource, of one
 //! more file for one, of a message or of a text a model is given, is
-//! forwarded to it whole; the pipe serves a representation's bytes verbatim,
-//! never negotiated or transcoded; the JSON-LD description is its answer, and
-//! so are a conversation and a run of one, passed through unread.
+//! forwarded to it whole; the pipe serves the representation it chose, its
+//! bytes verbatim and never transcoded, or its description of the resource;
+//! and a conversation and a run of one are its answers, passed through unread.
 
 use crate::app::App;
 use crate::archivist::Upload;
@@ -23,8 +23,10 @@ use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 use xynolog::bus_log::bus_log;
-use xynolog::service_texts::gateway_messages_messages_resource_not_found;
-use xynolog::types::{CreateResourceResponse, ResourceId, ServiceTelemetryLogLinesBusOpsItem};
+use xynolog::types::{
+    CreateResourceResponse, RepresentationNotFoundCode, ResourceId,
+    ServiceTelemetryLogLinesBusOpsItem,
+};
 
 fn caller_trace(headers: &HeaderMap) -> opentelemetry::Context {
     let get = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
@@ -197,7 +199,20 @@ async fn once_sent(body: Body, refusal: ApiError) -> ApiError {
     refusal
 }
 
-async fn bytes_of(
+/// The lines of `name` among `headers`, as the one list they are.
+fn said(headers: &HeaderMap, name: header::HeaderName) -> Option<String> {
+    let lines: Vec<_> = headers
+        .get_all(name)
+        .iter()
+        .map(|line| String::from_utf8_lossy(line.as_bytes()))
+        .collect();
+    (!lines.is_empty()).then(|| lines.join(", "))
+}
+
+/// What the Archivist answers a read of a resource with. A representation that
+/// `checksum` names does not change, so the reader's own cache may keep it.
+/// What an `Accept` chooses may be another by the next read.
+async fn chosen(
     app: &App,
     id: &ResourceId,
     query: &HashMap<String, String>,
@@ -213,9 +228,10 @@ async fn bytes_of(
             let mut read = Map::from_iter([("resourceId".to_owned(), json!(id))]);
             if let Some(checksum) = checksum {
                 read.insert("checksum".to_owned(), json!(checksum));
+            } else if let Some(accept) = said(headers, header::ACCEPT) {
+                read.insert("accept".to_owned(), json!(accept));
             }
-            if let Some(range) = headers.get(header::RANGE) {
-                let range = String::from_utf8_lossy(range.as_bytes());
+            if let Some(range) = said(headers, header::RANGE) {
                 read.insert("range".to_owned(), json!(range));
             }
             bus_log(
@@ -233,22 +249,19 @@ async fn bytes_of(
     if !response.status().is_success() {
         return Ok(response);
     }
-    let out = response.headers_mut();
-    out.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, max-age=31536000, immutable"),
-    );
-    if let Ok(link) = HeaderValue::from_str(&format!(
-        "</resources/{id}/jsonld>; rel=\"describedby\"; type=\"application/ld+json\""
-    )) {
-        out.insert(header::LINK, link);
-    }
+    let kept = match checksum {
+        Some(_) => "private, max-age=31536000, immutable",
+        None => "private, no-cache",
+    };
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static(kept));
     Ok(response)
 }
 
-/// `GET /resources/{id}`: the stored bytes, the display's or those of the
-/// representation the query's `checksum` names, or the range of them that the
-/// read asks for.
+/// `GET /resources/{id}`: the representation the query's `checksum` names, or
+/// the one the read's `Accept` prefers, the whole or the range that the read
+/// asks for; or the resource's description, where the `Accept` names its type.
 pub async fn pipe(
     State(app): State<Arc<App>>,
     Authenticated(_): Authenticated,
@@ -256,11 +269,11 @@ pub async fn pipe(
     Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    bytes_of(&app, &id, &query, &headers).await
+    chosen(&app, &id, &query, &headers).await
 }
 
-/// `GET /api/resources/{id}`: the same bytes, to a bearer or to the media
-/// token of the file the query's `checksum` names.
+/// `GET /api/resources/{id}`: the same, to a bearer or to the media token of
+/// the file the query's `checksum` names.
 pub async fn media_pipe(
     State(app): State<Arc<App>>,
     _access: MediaOrBearer,
@@ -268,37 +281,7 @@ pub async fn media_pipe(
     Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    bytes_of(&app, &id, &query, &headers).await
-}
-
-/// `GET /resources/{id}/jsonld`: the Archivist's JSON-LD description. Live data: never cached.
-pub async fn description(
-    State(app): State<Arc<App>>,
-    Authenticated(_): Authenticated,
-    ResourcePath(id): ResourcePath,
-    headers: HeaderMap,
-) -> Result<Response, ApiError> {
-    use opentelemetry::context::FutureExt;
-    let described = app
-        .archivist
-        .describe(&id)
-        .with_context(caller_trace(&headers))
-        .await?;
-    let Some(description) = described else {
-        return Err(ApiError::new(
-            StatusCode::NOT_FOUND,
-            gateway_messages_messages_resource_not_found(),
-        ));
-    };
-    let mut response = json_response(StatusCode::OK, &description);
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/ld+json; charset=utf-8"),
-    );
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    Ok(response)
+    chosen(&app, &id, &query, &headers).await
 }
 
 /// `GET /resources/{id}/annotations`: the Archivist's answer, as it arrives.
@@ -316,10 +299,7 @@ pub async fn annotations(
         .with_context(caller_trace(&headers))
         .await?;
     let Some(body) = held else {
-        return Err(ApiError::new(
-            StatusCode::NOT_FOUND,
-            gateway_messages_messages_resource_not_found(),
-        ));
+        return Err(ApiError::not_held(RepresentationNotFoundCode::Resource));
     };
     Ok(live(body))
 }

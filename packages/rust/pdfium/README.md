@@ -34,7 +34,8 @@ form is filled with, which images a page paints, or one image's pixels.
 
 A bump of the build can change what is read. `tests/python_reader.rs` fails on
 any text it changes: it holds the program to `tests/python-reader.json`, what
-the Smelter's Python reader read of the same documents.
+the Smelter's Python reader read of the same documents. The steps are
+[the Worker's](../../../worker/README.md#a-newer-reader-of-pdfs).
 
 ## Tests
 

@@ -24,8 +24,14 @@
 //! `LARGEST_PDF_BYTES` bytes, or whose text has more than
 //! `LARGEST_TEXT_WORDS` words or `LARGEST_TEXT_CHARACTERS` characters, as
 //! `too-large`, one that asks for a password as `encrypted`, one that does not
-//! open as `corrupt`, and one with no text of its own whose images the engine
-//! reads nothing from as `no-text-layer`.
+//! open as `corrupt`, one with no text of its own whose images the engine
+//! reads nothing from as `no-text-layer`, and one with no text of its own whose
+//! images are in a language the engine has no data for as `language-not-taken`.
+//!
+//! The engine reads an image in the language the document's resource is in, and
+//! in no other in its place. A page with text of its own is read whatever the
+//! language, and where the engine has no data for it, the pages without are
+//! among those nothing was read from.
 //!
 //! A program that ends before its answer is whole is asked once more. Where
 //! the reader ends so again, the document has no outcome. Where the engine
@@ -39,6 +45,7 @@
 
 use crate::anchoring::anchor_runs;
 use crate::floats::sum;
+use crate::language::Language;
 use crate::ocr_engine::{OcrEngine, OcrRead};
 use crate::ocr_text::{assemble, place};
 use crate::pdf_file::PdfFile;
@@ -169,10 +176,12 @@ pub trait ReadsPdfs: Send + Sync {
     fn reader(&self) -> &'static str;
 
     /// The text of the PDF, with an item for each word of it; or the name it
-    /// is declined by.
+    /// is declined by. `language` is the tag its resource states: English is
+    /// meant by none, and by an empty one.
     fn extract<'a>(
         &'a self,
         content: PdfFile,
+        language: Option<&'a str>,
         awaiting: &'a dyn Awaiting,
     ) -> BoxFuture<'a, Result<Extraction, ExtractionFailed>>;
 
@@ -187,9 +196,21 @@ enum Stopped {
     Failed(ExtractionFailed),
 }
 
+/// The language of a resource that states `tag`. None where that names none
+/// that Xynolog supports.
+fn language_of(tag: Option<&str>) -> Option<Language> {
+    match tag {
+        None | Some("") => Some(Language::english()),
+        Some(tag) => Language::named(tag),
+    }
+}
+
 /// A document being read, and for whom.
-struct Reading<'a, Document> {
+struct Reading<'a, Document, Data> {
     document: &'a Document,
+    /// What the engine reads its images with. None where the engine has no data
+    /// for the document's language.
+    data: Option<&'a Data>,
     time: &'a DocumentTime,
     awaiting: &'a dyn Awaiting,
     /// How many of its pages are read.
@@ -198,7 +219,7 @@ struct Reading<'a, Document> {
     by_engine: &'a mut bool,
 }
 
-impl<Document: PdfDocument> Reading<'_, Document> {
+impl<Document: PdfDocument, Data> Reading<'_, Document, Data> {
     /// Stops where nobody waits for the document any longer.
     fn goes_on(&self) -> Result<(), Stopped> {
         if self.awaiting.still_waits() {
@@ -249,9 +270,17 @@ struct Recovered {
     text: String,
     items: Vec<PdfTextItem>,
     confidences: Vec<f64>,
-    /// What the last image the engine ended on twice was ended by, where there
-    /// is one: nothing was read from it.
-    ended_on: Option<String>,
+    /// Why the last image that the engine did not read was not, where there is
+    /// one: nothing is known of what is in it.
+    unread: Option<Unseen>,
+}
+
+/// Why the engine did not read an image.
+enum Unseen {
+    /// It ended on it twice, the second time as this says.
+    EndedOn(String),
+    /// It has no data for the document's language.
+    NoData,
 }
 
 /// `item`, whose text began at `from`, in a text where that begins at `to`:
@@ -459,6 +488,7 @@ impl<R: PdfReader, E: OcrEngine> ReadsPdfs for PdfExtractor<R, E> {
     fn extract<'a>(
         &'a self,
         content: PdfFile,
+        language: Option<&'a str>,
         awaiting: &'a dyn Awaiting,
     ) -> BoxFuture<'a, Result<Extraction, ExtractionFailed>> {
         Box::pin(async move {
@@ -470,8 +500,9 @@ impl<R: PdfReader, E: OcrEngine> ReadsPdfs for PdfExtractor<R, E> {
                     read_with: Vec::new(),
                 });
             }
+            let data = language_of(language).and_then(|language| self.engine.data_for(language));
             let mut by_engine = false;
-            let outcome = match self.read(content, awaiting, &mut by_engine).await {
+            let outcome = match self.read(content, data, awaiting, &mut by_engine).await {
                 Ok(outcome) => outcome,
                 Err(Stopped::Declined(reason)) => declined(reason),
                 Err(Stopped::LeftOff) => return Ok(Extraction::LeftOff),
@@ -480,8 +511,9 @@ impl<R: PdfReader, E: OcrEngine> ReadsPdfs for PdfExtractor<R, E> {
             let (reader, engine) = (&self.reader, &self.engine);
             let mut read_with =
                 vec![said_by(reader.name(), awaiting, || reader.installed()).await?];
-            if by_engine {
-                read_with.push(said_by(engine.name(), awaiting, || engine.installed()).await?);
+            if let Some(data) = data.filter(|_| by_engine) {
+                let said = said_by(engine.name(), awaiting, || engine.installed_with(data));
+                read_with.push(said.await?);
             }
             Ok(Extraction::Read { outcome, read_with })
         })
@@ -524,6 +556,7 @@ impl<R: PdfReader, E: OcrEngine> PdfExtractor<R, E> {
     async fn read(
         &self,
         content: PdfFile,
+        data: Option<&E::Data>,
         awaiting: &dyn Awaiting,
         by_engine: &mut bool,
     ) -> Result<ExtractionOutcome, Stopped> {
@@ -553,6 +586,7 @@ impl<R: PdfReader, E: OcrEngine> PdfExtractor<R, E> {
         time.add(TIME_OF_A_PAGE.saturating_mul(pages.saturating_sub(1)));
         let mut reading = Reading {
             document: &document,
+            data,
             time: &time,
             awaiting,
             read: 0,
@@ -590,7 +624,7 @@ impl<R: PdfReader, E: OcrEngine> PdfExtractor<R, E> {
     /// What an opened document comes to.
     async fn derived(
         &self,
-        reading: &mut Reading<'_, R::Document>,
+        reading: &mut Reading<'_, R::Document, E::Data>,
     ) -> Result<ExtractionOutcome, Stopped> {
         let document = reading.document;
         let pages = document.page_count();
@@ -608,11 +642,14 @@ impl<R: PdfReader, E: OcrEngine> PdfExtractor<R, E> {
         if without_text.len() == layer.pages.len() {
             let scanned = self.recovered(reading, &without_text, (0, 0)).await?;
             if scanned.text.is_empty() {
-                return Err(match scanned.ended_on {
-                    Some(why) => Stopped::Failed(ExtractionFailed::EndedAgain {
+                return Err(match scanned.unread {
+                    Some(Unseen::EndedOn(why)) => Stopped::Failed(ExtractionFailed::EndedAgain {
                         program: self.engine.name(),
                         why,
                     }),
+                    Some(Unseen::NoData) => {
+                        Stopped::Declined(ExtractionDeclinedReason::LanguageNotTaken)
+                    }
                     None => Stopped::Declined(ExtractionDeclinedReason::NoTextLayer),
                 });
             }
@@ -685,7 +722,10 @@ impl<R: PdfReader, E: OcrEngine> PdfExtractor<R, E> {
 
     /// The text a document has of its own, page after page. A page that draws
     /// none is not read yet.
-    async fn layer(&self, reading: &mut Reading<'_, R::Document>) -> Result<Layer, Stopped> {
+    async fn layer(
+        &self,
+        reading: &mut Reading<'_, R::Document, E::Data>,
+    ) -> Result<Layer, Stopped> {
         let document = reading.document;
         let count = document.page_count();
         let mut pages = Vec::new();
@@ -727,12 +767,13 @@ impl<R: PdfReader, E: OcrEngine> PdfExtractor<R, E> {
     ///
     /// The engine is asked once for each image, and an image's pixels are let
     /// go of before the next one is decoded. An image over the pixel budget is
-    /// not decoded, and one its reader does not decode is passed over. The
+    /// not decoded, nor is any where the engine has no data for the document's
+    /// language, and one its reader does not decode is passed over. The
     /// texts of one page's images are a line feed apart, and two pages' an
     /// empty line apart. A page nothing was read from has no item.
     async fn recovered(
         &self,
-        reading: &mut Reading<'_, R::Document>,
+        reading: &mut Reading<'_, R::Document, E::Data>,
         pages: &[u64],
         (words_before, characters_before): (usize, usize),
     ) -> Result<Recovered, Stopped> {
@@ -741,7 +782,7 @@ impl<R: PdfReader, E: OcrEngine> PdfExtractor<R, E> {
         let mut length = 0;
         let mut items = Vec::new();
         let mut confidences = Vec::new();
-        let mut ended_on = None;
+        let mut unread = None;
         let mut last = None;
         for &page in pages {
             reading.goes_on()?;
@@ -751,7 +792,11 @@ impl<R: PdfReader, E: OcrEngine> PdfExtractor<R, E> {
                 })
                 .await?;
             for image in images.iter().filter(|image| within_budget(image)) {
-                let (read, width, height) = match self.seen(reading, page, image).await? {
+                let Some(data) = reading.data else {
+                    unread = Some(Unseen::NoData);
+                    continue;
+                };
+                let (read, width, height) = match self.seen(reading, data, page, image).await? {
                     Seen::Read {
                         read,
                         width,
@@ -759,7 +804,7 @@ impl<R: PdfReader, E: OcrEngine> PdfExtractor<R, E> {
                     } => (read, width, height),
                     Seen::Undecoded => continue,
                     Seen::EndedOn(why) => {
-                        ended_on = Some(why);
+                        unread = Some(Unseen::EndedOn(why));
                         continue;
                     }
                 };
@@ -792,16 +837,17 @@ impl<R: PdfReader, E: OcrEngine> PdfExtractor<R, E> {
             text,
             items,
             confidences,
-            ended_on,
+            unread,
         })
     }
 
-    /// What the engine makes of one image of a page, once no other image is
-    /// held. Its pixels are held by the engine alone while it reads them, so
-    /// they are decoded again where it is asked once more.
+    /// What the engine makes of one image of a page with `data`, once no other
+    /// image is held. Its pixels are held by the engine alone while it reads
+    /// them, so they are decoded again where it is asked once more.
     async fn seen(
         &self,
-        reading: &mut Reading<'_, R::Document>,
+        reading: &mut Reading<'_, R::Document, E::Data>,
+        data: &E::Data,
         page: u64,
         image: &PlacedImage,
     ) -> Result<Seen, Stopped> {
@@ -818,7 +864,7 @@ impl<R: PdfReader, E: OcrEngine> PdfExtractor<R, E> {
             };
             let (width, height) = (pixels.width(), pixels.height());
             let program = self.engine.name();
-            match self.engine.read(pixels, reading.time).await {
+            match self.engine.read(pixels, data, reading.time).await {
                 Ok(read) => {
                     *reading.by_engine = true;
                     return Ok(Seen::Read {

@@ -64,7 +64,7 @@ jobs:
     needs: tag
     permissions:
       contents: read
-    uses: xynolog/sdk/.github/workflows/upstream.yml@ffc6cdbf3b744560d73cd2625d1e2ff204d25db9
+    uses: xynolog/sdk/.github/workflows/upstream.yml@98307c4f7532be04a3430930be4801892a02effb
     with:
       languages: rust
       release: true
@@ -318,7 +318,7 @@ jobs:
       # The dispatcher's, the archivist's, the smelter's, the weaver's, the
       # librarian's and the worker's images carry no source and no Node, and
       # refuse at once without their document. The worker's has the program
-      # that opens a PDF, and the `tesseract` program with its English data.
+      # that opens a PDF, and the `tesseract` program with every language's data.
       - name: Check the image of a service that only reads its document
         if: matrix.service != 'gateway'
         run: scripts/check-document-image.sh ${{ matrix.service }} xynolog-${{ matrix.service }}:scan docker

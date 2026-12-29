@@ -33,7 +33,16 @@ use ahead::Found;
 use serde_json::{Map, Value};
 use std::fmt;
 use std::path::Path;
+use std::sync::LazyLock;
+use xynolog::service_tables::archivist_layout;
+use xynolog::types::ArchivistLayout;
 use xynolog_core::streams::NoStream;
+
+/// Where each thing of a knowledge base is, as
+/// protocol/definitions/tables/archivist/layout.ml states it.
+pub static LAYOUT: LazyLock<ArchivistLayout> = LazyLock::new(|| {
+    archivist_layout().expect("the SDK embeds the Archivist's layout, and it reads as its type")
+});
 
 /// The order names are kept in, as a dictionary has them: by their letters,
 /// whatever their accents and their case; then an unaccented letter before

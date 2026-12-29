@@ -25,9 +25,9 @@ use xynolog::types::{
     MarkJobResult, SupportedMediaType, TextualBody, UnitCursor,
 };
 use xynolog_inference::client::InferenceClient;
+use xynolog_pdf_text::language::ENGLISH;
 
 use crate::failure::{DeterministicJobError, WorkError};
-use crate::languages::ENGLISH;
 use crate::reports::{Reports, reported, reports};
 use crate::source::{Reading, Source, read};
 use crate::work::{AtWork, Ended, Stood};

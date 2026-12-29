@@ -68,9 +68,9 @@ async fn a_pdf_is_what_the_compiler_makes_of_the_typst_the_model_wrote() {
 }
 
 #[tokio::test]
-async fn a_pdf_is_given_the_text_read_of_its_own_bytes_whether_or_not_it_cites() {
-    // Y15 and W8.
-    for cite in [false, true] {
+async fn a_pdf_is_given_the_text_read_of_its_own_bytes_in_its_language_whether_or_not_it_cites() {
+    // Y15, W4 and W8.
+    for (cite, language) in [(false, None), (true, Some("de-CH"))] {
         let rig = Rig::for_a_job();
         let outcome = json!({
             "kind": "extracted", "method": "pdf-text-layer", "text": "Title",
@@ -81,7 +81,10 @@ async fn a_pdf_is_given_the_text_read_of_its_own_bytes_whether_or_not_it_cites()
         let readers = ScriptedTexts::of([serde_json::from_value(outcome).expect("an outcome")]);
 
         rig.read_back(
-            pdf_job(json!({ "cite": cite })),
+            pdf_job(match language {
+                Some(tag) => json!({ "cite": cite, "language": tag }),
+                None => json!({ "cite": cite }),
+            }),
             &Writer::writing(&["= Title"]),
             &Compiler::recording(),
             &readers,
@@ -91,6 +94,7 @@ async fn a_pdf_is_given_the_text_read_of_its_own_bytes_whether_or_not_it_cites()
 
         let (_, bytes) = rig.uploaded();
         assert!(readers.handed() == [bytes]);
+        assert_eq!(readers.languages(), [language.map(str::to_owned)]);
         let [text] = &rig.texts()[..] else {
             panic!("one text")
         };
@@ -118,7 +122,9 @@ async fn a_pdf_is_given_the_text_read_of_its_own_bytes_whether_or_not_it_cites()
         let reads = reads.iter().filter(|call| {
             matches!(
                 call,
-                ContentCall::GetBinary { .. } | ContentCall::GetBinaryStream { .. }
+                ContentCall::GetBinary { .. }
+                    | ContentCall::GetBinaryStream { .. }
+                    | ContentCall::GetAnchoredText(_)
             )
         });
         assert_eq!(reads.count(), 0);

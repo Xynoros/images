@@ -43,9 +43,11 @@ made it gives its text there and then.
 
 A job for a text reads the PDF its resource displays, and adds the text to the resource: the
 words, and where on its page each is. A page that has no words of its own is a picture of one, so
-its images are read. A PDF that has no text to give, being encrypted, too large, or a form, is
-added as declined, with the reason, so that nobody asks again. A job that finds the text already
-there, or the PDF since replaced, ends well and adds nothing.
+its images are read, in the language that the resource states, and in English where it states
+none. A PDF that has no text to give, being encrypted, too large, or a scan in a language that
+`tesseract` has no data for here, is added as declined, with the reason, so that nobody asks
+again. A job that finds the text already there, or the PDF since replaced, ends well and adds
+nothing.
 
 A PDF is somebody else's file, and may crash what opens it, or have it run without end. So:
 
@@ -155,9 +157,8 @@ said each refusal already.
 
 ## Nothing wedges, nothing restarts from zero
 
-Each call to the model is given **ten minutes**. A `mark` job reports where it stands every
-fifteen seconds while the model finds passages in its text, and any job does while a commit waits
-for the record. A held job that stalls fails, and its knowledge base is started again, loudly.
+Each call to the model is given **ten minutes**. A job reports where it stands every fifteen
+seconds while it waits for its model, and while a commit waits for the record. A held job that stalls fails, and its knowledge base is started again, loudly.
 **No clock takes a job back from the worker.** A worker that was killed says at its next start which
 workers it has, is told which jobs they still hold, and fails those, so that each is tried again
 ([JOBS.md](https://github.com/xynolog/protocol/blob/main/contract/JOBS.md)).
@@ -255,13 +256,53 @@ what the model catalogue says of it.
 PDFs with real page geometry rather than recovered coordinates. The worker runs it as a
 program, and links no library of Typst's.
 
+- Its version is pinned in [`ci-images.json`](../ci-images.json), since where a citation is
+  recorded to be on a page follows from that version's layout. [NOTICE](NOTICE) names the version
+  too, and no check compares the two: change both at once.
+- Its fonts are the ones that the program has in it, which [NOTICE](NOTICE) lists. The image has
+  no other, so a script that they lack, such as Chinese, has no font.
+
 **What reads a PDF ships in the image**: `xynolog-pdfium`, built from this repository, at
 `/usr/local/bin/xynolog-pdfium`; the PDFium it links, pinned, at `/opt/pdfium`; and Alpine's
-`tesseract` with its English data, which is found on the `PATH`. No start needs them but one whose
-document has an engine that reads files.
+`tesseract`, which is found on the `PATH`, with Alpine's English data and
+[data for every other language](../packages/rust/tesseract/README.md#the-language-data) of the
+SDK's, pinned, in `/usr/share/tessdata`. No start needs them but one whose document has an engine
+that reads files. [How each moves to a newer version](#a-newer-reader-of-pdfs) is below.
 
 One of the three runs at a time, for the whole of the worker: it may use three quarters of the
 memory a Worker is given.
+
+### A newer reader of PDFs
+
+| What | Where its version is stated | What tells of a newer one |
+| --- | --- | --- |
+| PDFium | `build` in [`pdfium.json`](../packages/rust/pdfium/pdfium.json) | [pdfium-binaries' releases](https://github.com/bblanchon/pdfium-binaries/releases), several a month; [Chrome's](https://chromereleases.googleblog.com/) say which holes were closed in PDFium |
+| Every language's data but English | `commit` in [`languages.json`](../packages/rust/tesseract/languages.json) | [tessdata_fast's commits](https://github.com/tesseract-ocr/tessdata_fast/commits/main) |
+| `tesseract` and its English data | Alpine's packages, in [`runtime.Dockerfile`](runtime.Dockerfile) | Nothing has to: each new Alpine brings them, and so does [taking its fixes at once](../scripts/README.md) |
+
+Dependabot follows neither of the first two, since neither is a package of a kind it knows, so
+somebody has to look. For PDFium that matters, since it opens strangers' files. The language data
+needs no schedule: none of the files that the image has was changed after February 2018.
+
+To move one that is pinned:
+
+1. State the new build or commit in its file, and the SHA-256 of each file there. A digest is
+   taken of what was downloaded: `sha256sum <file>`. For PDFium, state its API too, the newest
+   `pdfium_<n>` that pdfium-render has with no `n` above the build: as `api` in `pdfium.json`, and
+   as the feature in [`Cargo.toml`](../packages/rust/pdfium/Cargo.toml).
+2. Read what changed. The licence may have, and a language's data may come from somebody else than
+   before, under terms of their own. [NOTICE](NOTICE) says what the image carries now. Compare what
+   it lists under PDFium with the archive's `licenses` directory: no check does.
+3. Run `make test-rust`. It fetches the new files and fails where one is not what its digest says,
+   where a language has no data, where PDFium's API is not the one stated, and where one of the
+   PDFs it reads gives another text than before. `scripts/check-notice-components.mjs` fails where
+   NOTICE does not name what is fetched.
+4. Read every text that came out otherwise beside its PDF, and state the new one only where it is
+   no worse.
+
+A text that a resource has already stays as it is: nothing reads a PDF again because its reader is
+newer. Each text's record names what it was read with and in which version, the language data by the
+start of its SHA-256, so it can be told which texts are of the older one.
 
 ## Working on it
 

@@ -6,6 +6,8 @@ license = "Apache-2.0"
 description = "The Worker's OCR engine: the `tesseract` program, run once for each image. No unsafe code, and no library of Tesseract's is linked."
 
 [dependencies]
+# languages.json, which states what data a language is read with.
+serde_json.workspace = true
 # The digest of the language data, which the engine's version names.
 sha2.workspace = true
 tokio = { workspace = true, features = ["rt", "sync"] }

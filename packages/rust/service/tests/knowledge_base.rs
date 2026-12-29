@@ -145,11 +145,11 @@ async fn a_knowledge_base_nobody_answers_for_yet_is_asked_again_until_it_answers
 async fn a_knowledge_base_that_answers_with_a_failure_is_refused_once_asked_saying_why() {
     let archivist = Archivist::as_domain(NAMED);
     *archivist.failing.lock().expect("failing") =
-        Some(json!({"message": "It commits no .xynolog/config.yaml"}));
+        Some(json!({"message": "It commits no project file"}));
     assert_eq!(
         confirmed(&archivist.bus, NAMED, &CancellationToken::new()).await,
         Err(Unconfirmed::Refused(
-            "The knowledge base answered which it is with a failure (browse:kb-failed): It commits no .xynolog/config.yaml"
+            "The knowledge base answered which it is with a failure (browse:kb-failed): It commits no project file"
                 .to_owned()
         ))
     );

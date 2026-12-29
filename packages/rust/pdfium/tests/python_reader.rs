@@ -47,9 +47,9 @@ fn bits(value: f64) -> Value {
 const UNREADABLE: &str = "PdfUnreadable";
 
 /// The fixtures the table has gained since the Python reader went, which no
-/// record can have. tests/extraction_cases.rs holds the reader to the case of
-/// each.
-const SINCE: [&str; 1] = ["long-text.pdf"];
+/// record can have. tests/extraction_cases.rs holds the reader to what each
+/// comes to.
+const SINCE: [&str; 2] = ["legible-german-scan.pdf", "long-text.pdf"];
 
 fn failed(name: &str) -> Value {
     json!({ "error": name })

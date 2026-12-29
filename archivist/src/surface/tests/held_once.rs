@@ -67,8 +67,9 @@ fn a_request_holds_the_view_of_its_resource_once() {
         assert_eq!(read.map(|read| read.annotations.len()), Some(MANY));
     });
     let graph = most_held(async {
-        let read = browse::resource_graph(&kb.archivist, &resource).expect("it is read");
-        assert_eq!(read.map(|read| read.annotations.len()), Some(MANY));
+        let view = kb.archivist.held_view(&resource).expect("it is read");
+        let read = browse::resource_graph(&kb.archivist, view.expect("it is there"));
+        assert_eq!(read.expect("it is described").annotations.len(), MANY);
     });
     let one = json!({ "annotationId": format!("ann-{}", MANY / 2) });
     no_more_than(

@@ -8,7 +8,8 @@ use std::collections::HashSet;
 use std::path::{Component, Path};
 use xynolog::channels::{Channel, MarkAdded, MarkBodyUpdated, MarkRemoved};
 use xynolog::service_texts::{
-    archivist_messages_refusals_path_escapes, archivist_messages_refusals_path_not_found,
+    archivist_messages_boot_no_project_file, archivist_messages_refusals_path_escapes,
+    archivist_messages_refusals_path_not_found,
 };
 use xynolog::types::{
     Annotation, AnnotationId, AttributedEvent, BrowseAnnotationHistoryResult,
@@ -87,22 +88,18 @@ fn body_items(annotation: &Value) -> Vec<&Value> {
     }
 }
 
-/// What the JSON-LD route answers: the resource and its annotations. None for
-/// a resource with no events.
+/// The description of the resource of `view`: the resource and its
+/// annotations.
 pub fn resource_graph(
     archivist: &Archivist,
-    resource_id: &str,
-) -> Result<Option<GetResourceResponse>, Refusal> {
-    let view = tokio::task::block_in_place(|| archivist.record().view(resource_id))?;
-    let Some(mut view) = view else {
-        return Ok(None);
-    };
+    mut view: Object,
+) -> Result<GetResourceResponse, Refusal> {
     let names = names(archivist);
     let annotations = Value::Array(annotations_of(&mut view));
-    Ok(Some(GetResourceResponse {
+    Ok(GetResourceResponse {
         resource: named(member(&mut view, "resource")?, &names, "a resource")?,
         annotations: named(annotations, &names, "a resource's annotations")?,
-    }))
+    })
 }
 
 /// A resource's descriptor and the sequence number of its last event. Its
@@ -613,9 +610,7 @@ pub async fn engines(archivist: &Archivist, _: &Object) -> Result<BrowseEnginesR
 
 pub async fn knowledge_base(archivist: &Archivist, _: &Object) -> Result<BrowseKbResult, Refusal> {
     let Some(domain) = kb::committed(&archivist.root)?.domain else {
-        return Err(
-            "The knowledge base commits no .xynolog/config.yaml, so declares no site.domain".into(),
-        );
+        return Err(archivist_messages_boot_no_project_file().into());
     };
     let git_branch = archivist
         .staging

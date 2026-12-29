@@ -5,8 +5,8 @@
 //! together here, word by word, and each word's offsets are written down as
 //! the word is written. So the stretch a word's offsets select is that word by
 //! how the text was made, and not by looking for the word in it afterwards.
-//! The words of a line are a space apart, a line ends in a line feed, and an
-//! empty line is between two paragraphs.
+//! Two words of a line have a space between them where the image has one, a
+//! line ends in a line feed, and an empty line is between two paragraphs.
 //!
 //! A word's rectangle is in the image's pixels, from the image's top left
 //! corner. Where the word is on the page is where the matrix that placed the
@@ -45,7 +45,8 @@ pub struct ImageText {
 ///
 /// A word of white space alone is no word. White space, Unicode's White_Space
 /// property, is taken from a word's two ends, and from the end of the text;
-/// nothing is taken from the text's start, so no offset moves.
+/// nothing is taken from the text's start, so no offset moves. What an engine
+/// hands over as white space, of either kind, is a space of the image's.
 ///
 /// A word's rectangle hugs its glyphs, so a word with a descender reaches
 /// lower than its neighbours. The items of one line are known for one line by
@@ -59,15 +60,18 @@ pub fn assemble(read: &OcrRead) -> ImageText {
     for paragraph in &read.paragraphs {
         for line in &paragraph.lines {
             let mut wrote = false;
+            let mut after_space = false;
             for word in &line.words {
+                after_space |= word.after_space || word.text.starts_with(char::is_whitespace);
                 let value = word.text.trim();
                 if value.is_empty() {
                     continue;
                 }
-                if wrote {
+                if wrote && after_space {
                     text.push(' ');
                     length += 1;
                 }
+                after_space = word.text.ends_with(char::is_whitespace);
                 let start = length;
                 text.push_str(value);
                 length += Offsets::of(value).len();

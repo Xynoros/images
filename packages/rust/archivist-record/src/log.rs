@@ -4,7 +4,7 @@
 
 use crate::ahead::{LARGEST_AHEAD, ahead, small};
 use crate::shard::{hashed, shard_path};
-use crate::{Object, RecordError, disk, failed};
+use crate::{LAYOUT, Object, RecordError, disk, failed};
 use jsonschema::Validator;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
@@ -13,20 +13,14 @@ use std::fs::{DirEntry, File};
 use std::io::{BufRead, BufReader, Cursor, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use xynolog::service_tables;
 use xynolog::service_texts::{
     archivist_layout_chosen_files_given_text_path, archivist_layout_event_file_name,
     archivist_layout_streams_conversation_path, archivist_layout_streams_principal_path,
     archivist_layout_streams_resource_path, archivist_messages_logged_not_an_event_fields_what,
 };
-use xynolog::types::{ArchivistLayout, ConversationId, PrincipalDid, ResourceId};
+use xynolog::types::{ConversationId, PrincipalDid, ResourceId};
 use xynolog_core::spec::spec;
 use xynolog_core::streams::StreamName;
-
-static LAYOUT: LazyLock<ArchivistLayout> = LazyLock::new(|| {
-    service_tables::archivist_layout()
-        .expect("the SDK embeds the Archivist's layout, and it reads as its type")
-});
 
 /// How many lines a file of a stream holds.
 static EVENTS_PER_FILE: LazyLock<u64> = LazyLock::new(|| LAYOUT.event_file.max_events);
@@ -50,9 +44,9 @@ pub struct Appended {
     /// The stored events: each as given, then its id, timestamp and sequence
     /// number.
     pub events: Vec<Object>,
-    /// What is to be staged: the stream's directory when it is new, unless it
-    /// is a conversation's, and the files appended to. A conversation's holds
-    /// its messages' files too, and one may be half written.
+    /// The files appended to, which are to be staged. Never their directory: a
+    /// resource's holds its anchored texts too, and a conversation's its
+    /// messages, and one may be half written.
     pub changed: Vec<PathBuf>,
 }
 
@@ -578,15 +572,15 @@ impl Log {
         }
     }
 
-    /// An event file somewhere under `.xynolog/` where no stream is, by its
-    /// path in the working tree. Its events are in no view and in no read.
-    /// Of several, it is any one of them. A link to a directory is not
-    /// followed: what it leads to is not in the tree.
+    /// An event file somewhere in the knowledge base's folder where no stream
+    /// is, by its path in the working tree. Its events are in no view and in
+    /// no read. Of several, it is any one of them. A link to a directory is
+    /// not followed: what it leads to is not in the tree.
     pub fn misplaced(&self) -> Result<Option<String>, RecordError> {
         // The streams' first shards are two below. A thread keeps to what is in
         // one of them, so that a disk that reads one block at a time finds what
         // it reads next to what it has just read.
-        let mut parts = vec![PathBuf::from(".xynolog")];
+        let mut parts = vec![PathBuf::from(&LAYOUT.folder)];
         for _ in 0..2 {
             let mut below = Vec::new();
             for path in &parts {
@@ -740,7 +734,6 @@ impl Log {
             return Ok(Appended::default());
         }
         let dir = self.stream_dir(stream);
-        let fresh = !dir.exists();
         // Put back once the events are there: after an append that failed, the
         // next one looks where the stream stands.
         let found = match self.positions.remove(stream) {
@@ -790,12 +783,9 @@ impl Log {
 
         self.write(&dir, &parts)?;
         self.positions.insert(stream.clone(), position);
-        let whole = fresh && !matches!(stream, StreamName::Conversation(_));
-        let mut changed: Vec<PathBuf> = whole.then_some(dir).into_iter().collect();
-        changed.extend(parts.into_iter().map(|part| part.path));
         Ok(Appended {
             events: stored,
-            changed,
+            changed: parts.into_iter().map(|part| part.path).collect(),
         })
     }
 
@@ -873,9 +863,11 @@ impl Log {
 #[cfg(test)]
 mod tests {
     use super::{EVENTS_PER_FILE, Events, Log, NotAppended, StreamName};
+    use crate::LAYOUT;
     use crate::agents::a_text_made_by;
     use crate::ahead::{LARGEST_AHEAD, READ_AT_ONCE};
     use crate::record::Record;
+    use crate::shard::shard_path;
     use crate::traced::{self, Seen};
     use crate::{Object, RecordError};
     use serde_json::{Value, json};
@@ -886,6 +878,7 @@ mod tests {
     use xynolog::channels::{Channel, MarkArchived, PrincipalProfiled, YieldCreated};
     use xynolog::service_tables::archivist_messages;
     use xynolog::service_texts::{
+        archivist_layout_chosen_files_anchored_text_path,
         archivist_layout_chosen_files_given_text_path, archivist_layout_event_file_name,
         archivist_messages_logged_not_an_event_fields_what,
     };
@@ -1717,36 +1710,44 @@ mod tests {
         StreamName::Conversation(ConversationId::new(id).expect("an id"))
     }
 
+    fn of_somebody() -> StreamName {
+        StreamName::Principal(PrincipalDid::new(SOMEBODY).expect("a DID"))
+    }
+
     /// Its directory may hold a file that is still being written.
     #[test]
-    fn what_is_staged_of_a_new_conversation_is_its_file_and_not_its_directory() {
+    fn what_is_staged_of_a_stream_is_its_file_and_not_its_directory() {
         let root = a_place();
         let mut log = Log::new(&root);
-        for (stream, is_whole) in [(of_a_conversation("c-1"), false), (of("res-1"), true)] {
+        for stream in [
+            of("res-1"),
+            StreamName::Vocabulary,
+            of_somebody(),
+            of_a_conversation("c-1"),
+        ] {
             let dir = log.stream_dir(&stream);
             let file = dir.join(archivist_layout_event_file_name(1));
-            for (nth, begun) in [("first", true), ("second", false)] {
+            for nth in ["first", "second"] {
                 let appended = log.append(&stream, vec![an_event()]);
                 let staged = appended.expect("it is appended").changed;
-                let expected = match begun && is_whole {
-                    true => vec![dir.clone(), file.clone()],
-                    false => vec![file.clone()],
-                };
-                assert_eq!(staged, expected, "the {nth} event of {stream}");
+                assert_eq!(staged, [file.as_path()], "the {nth} event of {stream}");
             }
         }
         std::fs::remove_dir_all(&root).expect("the test's directory is removed");
     }
 
-    /// The texts given to models are beside the conversations' shards, and a
-    /// message is beside its conversation's events: neither is a stream.
+    /// The texts given to models are beside the conversations' shards. A message
+    /// is beside its conversation's events, and an anchored text beside its
+    /// resource's. None of them is a stream.
     #[test]
-    fn a_conversations_stream_is_listed_and_the_files_kept_with_it_are_none() {
+    fn streams_are_listed_and_the_files_kept_with_them_are_none() {
         let root = a_place();
         let mut log = Log::new(&root);
-        let stream = of_a_conversation("c-1");
-        log.append(&stream, vec![an_event()])
-            .expect("it is appended");
+        let (resource, conversation) = (of("res-1"), of_a_conversation("c-1"));
+        for stream in [&resource, &conversation] {
+            log.append(stream, vec![an_event()])
+                .expect("it is appended");
+        }
         let beside = |path: PathBuf| {
             std::fs::create_dir_all(path.parent().expect("it is in a directory"))
                 .expect("the directory is made");
@@ -1754,9 +1755,15 @@ mod tests {
         };
         beside(root.join(archivist_layout_chosen_files_given_text_path("ab12")));
         beside(
-            log.stream_dir(&stream)
+            log.stream_dir(&conversation)
                 .join("167a862cf334a87ab0f9742e837dfef8"),
         );
+        beside(root.join(archivist_layout_chosen_files_anchored_text_path(
+            &shard_path("res-1"),
+            "res-1",
+            "ab12",
+        )));
+        beside(log.stream_dir(&resource).join(".half-written.tmp"));
         let stray = log.conversations().join("notes");
         std::fs::create_dir(&stray).expect("a directory that is no shard is made");
 
@@ -1764,7 +1771,8 @@ mod tests {
         let misplaced = log.misplaced();
         std::fs::remove_dir_all(&root).expect("the test's directory is removed");
         let listed = listed.expect("the streams are listed");
-        assert_eq!(listed.names, [StreamName::Vocabulary, stream]);
+        let streams = [StreamName::Vocabulary, resource, conversation];
+        assert_eq!(listed.names, streams);
         assert_eq!(listed.notes.len(), 1, "{:?}", listed.notes);
         assert!(listed.notes[0].contains(&stray.display().to_string()));
         assert_eq!(misplaced.expect("the tree is looked through"), None);
@@ -1792,12 +1800,9 @@ mod tests {
 
     #[test]
     fn an_event_file_is_misplaced_where_no_stream_is() {
-        let of_somebody = StreamName::Principal(PrincipalDid::new(SOMEBODY).expect("a DID"));
-        let at = |stream: &StreamName| {
-            let dir = Log::new(Path::new("")).stream_dir(stream);
-            dir.display().to_string()
-        };
-        let (one, other, somebodys) = (at(&of("one")), at(&of("other")), at(&of_somebody));
+        let log = Log::new(Path::new(""));
+        let at = |stream: &StreamName| log.stream_dir(stream).display().to_string();
+        let (one, other, somebodys) = (at(&of("one")), at(&of("other")), at(&of_somebody()));
         let conversation = at(&of_a_conversation("c-1"));
         let another = at(&of_a_conversation("c-2"));
         let anothers = sent_by("did:web:example.org:users:another");
@@ -1819,31 +1824,40 @@ mod tests {
         let shard_of_other = other.strip_suffix("/other").expect("its id is its name");
         let shard_of_another = another.strip_suffix("/c-2").expect("its id is its name");
         let empty = String::new();
+        let folder = &LAYOUT.folder;
+        let [resources, principals, conversations, given_texts] = [
+            log.resources(),
+            log.principals(),
+            log.conversations(),
+            log.given_texts(),
+        ]
+        .map(|dir| dir.display().to_string());
         for (dir, held) in [
             (&somebodys, &anothers),
             (&format!("{shard_of_other}/one"), &theirs),
             (&format!("{one}/one"), &empty),
             (&format!("{shard_of_another}/c-1"), &empty),
             (&format!("{shard_of_another}/C-2"), &empty),
-            (&".xynolog/conversations".to_owned(), &empty),
-            (&".xynolog/conversations/given".to_owned(), &empty),
-            (&".xynolog/conversations/c-1".to_owned(), &empty),
+            (&conversations, &empty),
+            (&given_texts, &empty),
+            (&format!("{conversations}/c-1"), &empty),
             (&format!("{}/words", at(&StreamName::Vocabulary)), &empty),
-            (&".xynolog/events/__system__".to_owned(), &empty),
-            (&".xynolog/events".to_owned(), &empty),
-            (&".xynolog/principals/ab/cd/ada".to_owned(), &empty),
-            (&".xynolog/logs".to_owned(), &empty),
-            (&".xynolog".to_owned(), &empty),
+            (&resources, &empty),
+            (&format!("{resources}/words"), &empty),
+            (&format!("{principals}/ab/cd/ada"), &empty),
+            (&format!("{folder}/logs"), &empty),
+            (folder, &empty),
         ] {
             assert!(is_misplaced(dir, first, held), "{dir}: {held}");
             assert!(is_misplaced(dir, second, held), "{dir}: {held}");
         }
+        let logs = &format!("{folder}/logs");
         for (dir, file) in [
-            (".xynolog", "notes.jsonl"),
-            (".xynolog/logs", "events.jsonl"),
-            (".xynolog/logs", "events-1.jsonl"),
-            ("", first.as_str()),
-            ("exports", first.as_str()),
+            (folder.as_str(), "notes.jsonl"),
+            (logs, "events.jsonl"),
+            (logs, "events-1.jsonl"),
+            ("", first),
+            ("exports", first),
         ] {
             assert!(!is_misplaced(dir, file, "kept\n"), "{dir}/{file}");
         }

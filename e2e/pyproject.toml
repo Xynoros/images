@@ -22,7 +22,7 @@ package = false
 testpaths = ["tests"]
 pythonpath = ["."]
 # A -m of the command line's own takes the place of this one.
-addopts = ["--strict-markers", "--strict-config", "--import-mode=importlib", "-ra", "-m", "not slow"]
+addopts = ["--strict-markers", "--strict-config", "--import-mode=importlib", "-ra", "-m", "not slow and not workers"]
 anyio_mode = "auto"
 xfail_strict = true
 # All of what a failed assertion compared: a run against a stack is not repeated to read the rest.
@@ -39,6 +39,7 @@ junit_logging = "all"
 markers = [
   "slow: takes many minutes, so it runs only when -m names it",
   "model: passes or fails on what the inference model returns",
+  "workers: needs two workers, and something done to them before it, so it runs only by name with -m workers",
   "limit(seconds): how long the test may take, when a minute is not enough",
 ]
 

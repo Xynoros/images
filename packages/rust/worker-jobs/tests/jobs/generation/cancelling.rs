@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde_json::json;
 use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::CancellationToken;
+use xynolog::timing::INFERENCE_HEARTBEAT;
 use xynolog_pdf_text::scripted::ScriptedTexts;
 use xynolog_worker_jobs::work::Stood;
 
@@ -37,6 +38,25 @@ async fn a_job_asked_to_stop_by_the_time_its_model_has_answered_makes_nothing_of
     assert_eq!(rig.reports(), [generating()]);
     assert!(rig.uploads().is_empty());
     assert_eq!(rig.commits(), []);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_job_asked_to_stop_says_where_it_stands_until_its_model_has_answered_and_nothing_after() {
+    // F9, Q4 and Q5.
+    let rig = Rig::for_a_job();
+    let stop = rig.stopper();
+    let writer = Writer::answering(move |_| {
+        stop();
+        ("A claim.".to_owned(), "end_turn")
+    })
+    .with(|writer| writer.takes = 2 * INFERENCE_HEARTBEAT + Duration::from_secs(1));
+
+    let made = rig.written(job(json!({})), &writer).await;
+
+    made.was_released();
+    assert_eq!(writer.unanswered(), 0);
+    assert_eq!(rig.reports(), [generating(), generating(), generating()]);
+    assert!(rig.uploads().is_empty());
 }
 
 #[tokio::test]

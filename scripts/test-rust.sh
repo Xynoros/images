@@ -33,7 +33,9 @@
 # What reads a file for the Worker is tested in a second container, that of
 # scripts/rust-checks-alpine.Dockerfile (rust:<channel>-alpine), where the
 # programs are installed: Alpine's `tesseract` program and its
-# English data, and the PDFium
+# English data, the data of every other language that
+# packages/rust/tesseract/languages.json pins, fetched by the fetch.sh beside it
+# as the Worker's image build fetches it, and the PDFium
 # packages/rust/pdfium/pdfium.json pins, fetched and unpacked at /opt/pdfium by
 # packages/rust/pdfium/fetch.sh as the Worker's image build fetches it, with
 # its library where musl's loader looks. They are built as the Worker's image
@@ -42,10 +44,9 @@
 # PDFIUM_DYNAMIC_LIB_PATH), into a target of their own beside the first. That
 # program is put where the image has it, /usr/local/bin/xynolog-pdfium, before
 # the tests that run it from there. The supervisor is tested there too: its
-# tests run it beside shared/supervise.sh, whose `sh` and `wget` are
-# busybox's there, as they are in the images, and as root, which
-# `/xynolog-state` needs. The first container lints the crates of the
-# second, and tests every other crate.
+# tests run its services in `sh`, which is busybox's there, as it is in the
+# images, and as root, which `/xynolog-state` needs. The first container lints
+# the crates of the second, and tests every other crate.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -75,7 +76,7 @@ trap 'rm -rf "$cargo_local"' EXIT
 python3 "$ROOT/scripts/prepare-rust-sdk-artifacts.py" "$bundle" "$cargo_local"
 
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/xynolog-images/rust"
-mkdir -p "$cache/registry" "$cache/target" "$cache/target-alpine" "$cache/pdfium"
+mkdir -p "$cache/registry" "$cache/target" "$cache/target-alpine" "$cache/pdfium" "$cache/tessdata"
 
 # The crates tested only in the second container.
 alpine_only=(xynolog-pdfium xynolog-tesseract xynolog-supervisor)
@@ -143,6 +144,7 @@ alpine() {
     --volume "$cache/registry:/usr/local/cargo/registry" \
     --volume "$cache/target-alpine:/target" \
     --volume "$cache/pdfium:/pdfium" \
+    --volume "$cache/tessdata:/tessdata" \
     --env CARGO_TARGET_DIR=/target \
     --env CARGO_INCREMENTAL=0 \
     "$image" \
@@ -151,6 +153,7 @@ alpine() {
       tar -C /source --exclude=.git --exclude=target --exclude=.claude --exclude=.local --exclude=node_modules -cf - . \
         | tar -C /tmp/images -xf -
       cp /sdk/cargo-local/config.toml /usr/local/cargo/config.toml
+      sh /tmp/images/packages/rust/tesseract/fetch.sh /tessdata /usr/share/tessdata
       sh /tmp/images/packages/rust/pdfium/fetch.sh /pdfium /opt/pdfium
       ln -s /opt/pdfium/lib/libpdfium.so /usr/lib/libpdfium.so
       export RUSTFLAGS="-C target-feature=-crt-static" PDFIUM_DYNAMIC_LIB_PATH=/opt/pdfium/lib

@@ -38,12 +38,12 @@ use xynolog::channels::{
     YieldCloneTokenRequested, YieldCreate, YieldUpdate,
 };
 use xynolog::service_texts::archivist_layout_storage_uri_index_path;
-use xynolog_archivist_record::Object;
 use xynolog_archivist_record::index::UriIndex;
 use xynolog_archivist_record::kb::Committed;
 use xynolog_archivist_record::names::Ways;
 use xynolog_archivist_record::record::Record;
 use xynolog_archivist_record::shard::shard_path;
+use xynolog_archivist_record::{LAYOUT, Object};
 use xynolog_archivist_staging::{Bounds, staging_for};
 use xynolog_core::streams::StreamName;
 
@@ -884,7 +884,7 @@ impl Kb {
         while let Some(directory) = pending.pop() {
             for entry in std::fs::read_dir(directory).expect("the directory is listed") {
                 let entry = entry.expect("the entry is read");
-                if entry.file_name() == ".xynolog" {
+                if entry.file_name() == LAYOUT.folder.as_str() {
                     continue;
                 }
                 if entry.file_type().expect("it has a type").is_dir() {

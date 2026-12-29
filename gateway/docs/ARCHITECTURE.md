@@ -76,15 +76,16 @@ broker, and it exits 0 having served nothing.
 
 ## Serving
 
-Every response goes through the edge (`edge` in http.rs): CORS for any origin
-and never credentials, the security headers, an `X-Request-ID`, and a log line
+Every response goes through the edge (`edge` in http.rs): the headers of
+Protocol's `gateway/response-headers.json`, which are CORS for any origin and
+never credentials, the security headers and an `X-Request-ID`, and a log line
 each way. Every error is an `ErrorResponse`. Handlers:
 
 | File | Routes |
 |---|---|
 | [routes/meta.rs](../src/routes/meta.rs) | `GET /api/health`, `GET /`, `GET /api/openapi.json`, `GET /.well-known/oauth-protected-resource`, `GET /api/status`, `GET /api/users/me` |
 | [routes/tokens.rs](../src/routes/tokens.rs) | `POST /api/tokens/media` |
-| [routes/content.rs](../src/routes/content.rs) | `POST /resources`, `POST /resources/{id}/representations`, `GET /resources/{id}`, `GET /api/resources/{id}`, `GET /resources/{id}/jsonld`, `GET /resources/{id}/annotations`, `PUT /conversations/{conversationId}/turns/{turnId}`, `POST /given-texts`, `GET /conversations/{conversationId}`, `GET /conversations/{conversationId}/runs/{runId}` |
+| [routes/content.rs](../src/routes/content.rs) | `POST /resources`, `POST /resources/{id}/representations`, `GET /resources/{id}`, `GET /api/resources/{id}`, `GET /resources/{id}/annotations`, `PUT /conversations/{conversationId}/turns/{turnId}`, `POST /given-texts`, `GET /conversations/{conversationId}`, `GET /conversations/{conversationId}/runs/{runId}` |
 | [routes/bus.rs](../src/routes/bus.rs) | `POST /bus/emit` |
 | [routes/stream.rs](../src/routes/stream.rs) | `POST /bus/subscribe` |
 
@@ -179,13 +180,17 @@ broker could not read or write is a 503.
 first, and answers once the signal plane holds the subscription: a client sends
 its requests as soon as it is answered, and their replies reach it. A
 subscription the plane refuses is a 500. The stream then replays each
-watermarked scope's events from the Archivist and the replies named in
-`pendingReplies`, buffering live frames meanwhile, and only then drains the
-buffer and goes live, with a ping every `heartbeatSeconds`. Its frames wait in
-a queue the response body drains; the bytes not yet taken are what
-`pendingWriteBytes` bounds. Past it, or past `replayBufferEvents` during a
-replay, the connection is closed from the gateway's side and its queue freed.
-Opening and closing are presence: `session:joined`, `session:left`.
+watermarked scope's events from the Archivist. For a scope whose client has no
+position in it, it reads the number of the resource's last event and sends a
+`bus:resume-gap` that stands there, so the client asks again for what it holds
+and has a position from then on. Then come the replies named in
+`pendingReplies`. Live frames are buffered meanwhile, and only then does the
+stream drain the buffer and go live, with a ping every `heartbeatSeconds`. Its
+frames wait in a queue the response body drains; the bytes not yet taken are
+what `pendingWriteBytes` bounds. Past it, or past `replayBufferEvents` while
+live frames are buffered, the connection is closed from the gateway's side and
+its queue freed. Opening and closing are presence: `session:joined`,
+`session:left`.
 
 ## Limits
 
@@ -224,8 +229,7 @@ client-credentials grant, kept until shortly before it expires:
 |---|---|
 | `POST /resources` | `POST /resources`, the multipart body streamed unchanged, naming the caller in `Xynolog-Principal`, with the upload's `Idempotency-Key`; the Archivist's 422 comes back as `unprocessable`, and its 409, for a file whose place is taken, as a 409 with the Archivist's message and no `code` |
 | `POST /resources/{id}/representations` | the same path, in the same way; the Archivist's 412, for an anchored text for a job or an attempt that is not the caller's, and its 400, for one whose job does not ask for it, come back with its message |
-| `GET /resources/{id}`, `GET /api/resources/{id}` | `GET /resources/{id}/content`, with the client's `checksum`, `Range` and `If-Range` when it sends them; the 200, 206 or 416 is streamed back unchanged |
-| `GET /resources/{id}/jsonld` | `GET /resources/{id}/jsonld` |
+| `GET /resources/{id}`, `GET /api/resources/{id}` | `GET /resources/{id}/content`, with the client's `checksum`, `Accept`, `Range` and `If-Range` when it sends them; the 200, 206, 406 or 416 is streamed back unchanged |
 | `GET /resources/{id}/annotations` | `GET /resources/{id}/annotations`, streamed back unread |
 | `PUT /conversations/{conversationId}/turns/{turnId}`, `POST /given-texts` | the same path, the multipart body streamed unchanged, naming the caller in `Xynolog-Principal`; neither takes an `Idempotency-Key`, and the Archivist's 409, for a turn the conversation cannot take, comes back with its message |
 | `GET /conversations/{conversationId}`, `GET /conversations/{conversationId}/runs/{runId}` | the same path, streamed back unread; the Archivist's 404 says whether it is the conversation or the run that is not there |
@@ -257,10 +261,10 @@ client retries nothing, and an upload's body is streamed, which cannot be sent
 twice. When a read's second attempt gets no answer either, or its answer does
 not begin in time, a content route answers as the `content-store-unavailable`
 row of [gateway/messages.ml](https://github.com/xynolog/protocol/blob/main/definitions/tables/gateway/messages.ml)
-states, as it does an upload that got none, and a replay sends the stream a
-`bus:resume-gap` with reason `query-error` for that scope alone. The service
-account's token is asked of the issuer on another client, which retries
-nothing.
+states, as it does an upload that got none, and a replay, or the read of where
+a scope begins, sends the stream a `bus:resume-gap` with reason `query-error`
+for that scope alone. The service account's token is asked of the issuer on
+another client, which retries nothing.
 
 Everything else the Archivist answers, it answers over the bus the gateway
 relays. The gateway makes no bus request of its own.

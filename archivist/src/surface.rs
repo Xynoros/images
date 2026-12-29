@@ -1,12 +1,13 @@
 //! The Archivist's HTTP surface: its health, its event log read by position, a
-//! resource's content and description, a conversation and its runs, and the
+//! resource's files and description, a conversation and its runs, and the
 //! uploads that store content and record it: a resource's, one more file's of a
 //! resource, a conversation's message, and a text a model is given.
 
+mod accept;
 mod file;
 
 use crate::anchored::{self, NotAdded as NoTextAdded, SentText};
-use crate::archivist::{Archivist, Refusal, display, read_as, representation_of, text};
+use crate::archivist::{Archivist, Refusal, read_as, representation_of, text};
 use crate::browse::RunRead;
 use crate::conversations::{GivenText, Message, NoText, NotAdded, NotKept};
 use crate::jobs::{ForJob, NotWritten, Unfit};
@@ -14,12 +15,14 @@ use crate::representations::{
     Addition, SentFile, Unaddable, add, bring, refuse_unsendable, said_made_with,
 };
 use crate::{browse, commands, content, conversations};
+use accept::Chosen;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
+use file::Which;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -35,17 +38,18 @@ use xynolog::roles::{XYNOLOG_SERVICE_ROLE, has_role};
 use xynolog::service_texts::{
     archivist_messages_http_annotations_not_found, archivist_messages_http_content_no_checksum,
     archivist_messages_http_content_no_representation, archivist_messages_http_content_no_resource,
-    archivist_messages_http_content_read_failed,
+    archivist_messages_http_content_no_such_type, archivist_messages_http_content_read_failed,
+    archivist_messages_http_content_text_not_yet,
     archivist_messages_http_conversation_events_bad_request,
     archivist_messages_http_conversation_events_read_failed,
     archivist_messages_http_conversation_read_not_found,
     archivist_messages_http_given_made_otherwise, archivist_messages_http_given_no_text,
     archivist_messages_http_given_not_json, archivist_messages_http_given_not_multipart,
     archivist_messages_http_given_refused, archivist_messages_http_given_unattributed,
-    archivist_messages_http_jsonld_not_found, archivist_messages_http_message_anchored_text_type,
-    archivist_messages_http_message_another, archivist_messages_http_message_misplaced,
-    archivist_messages_http_message_not_an_id, archivist_messages_http_message_not_multipart,
-    archivist_messages_http_message_refused, archivist_messages_http_message_unattributed,
+    archivist_messages_http_message_anchored_text_type, archivist_messages_http_message_another,
+    archivist_messages_http_message_misplaced, archivist_messages_http_message_not_an_id,
+    archivist_messages_http_message_not_multipart, archivist_messages_http_message_refused,
+    archivist_messages_http_message_unattributed,
     archivist_messages_http_message_unsupported_media,
     archivist_messages_http_principal_events_bad_request,
     archivist_messages_http_principal_events_read_failed,
@@ -77,9 +81,10 @@ use xynolog::types::{
     AddRepresentationResponse, AnchoredTextUpload, ArchivistEventsResponse, ArchivistHealth,
     ArchivistHealthActorsItem, ArchivistMessagesUnauthorized, ArchivistStream, ArchivistStreamName,
     ArchivistStreamsResponse, CommandErrorCode, ContentFormat, ConversationId,
-    CreateResourceResponse, ErrorResponse, GivenTextUpload, Instrument, JobAttempt, MessageUpload,
-    PrincipalDid, RepresentationNotFound, RepresentationNotFoundCode, RepresentationRel,
-    ResourceId, RunId, TurnId,
+    CreateResourceResponse, ErrorResponse, GetResourceResponse, GivenTextUpload, Instrument,
+    JobAttempt, MessageUpload, PrincipalDid, RepresentationNotAcceptable,
+    RepresentationNotAcceptableCode, RepresentationNotFound, RepresentationNotFoundCode,
+    RepresentationRel, ResourceId, RunId, TurnId,
 };
 use xynolog_archivist_record::log::Events;
 use xynolog_archivist_record::names::Place;
@@ -402,8 +407,9 @@ async fn content(
     content_of(&surface.archivist, &resource_id, checksum, &headers).await
 }
 
-/// Answer the content of a resource, or its representation whose bytes have
-/// `checksum`, to a read that carries `headers`.
+/// Answer a read of a resource that carries `headers`: with its representation
+/// whose bytes have `checksum`, or, where it names none, with what its
+/// `Accept` prefers.
 async fn content_of(
     archivist: &Archivist,
     resource_id: &str,
@@ -447,31 +453,45 @@ async fn content_of(
             },
         )
     };
-    // The display, or the representation a checksum names: the display
-    // again, where another has the same bytes.
+    let no_bytes = || {
+        not_held(archivist_messages_http_content_no_representation(
+            resource_id,
+        ))
+    };
     let representation = match checksum {
-        None => display(&view),
-        Some(checksum) => {
-            let named = representation_of(&view, checksum);
-            if named.is_none() {
+        // The display, where another has the same bytes.
+        Some(checksum) => match representation_of(&view, checksum) {
+            Some(named) => named,
+            None => {
                 return not_held(archivist_messages_http_content_no_checksum(
                     resource_id,
                     checksum,
                 ));
             }
-            named
-        }
+        },
+        None => match accept::chosen(&view, headers) {
+            Ok(Chosen::Representation(preferred)) => preferred,
+            Ok(Chosen::Description) => {
+                return match browse::resource_graph(archivist, view) {
+                    Ok(graph) => description(&graph),
+                    Err(refusal) => unread(&refusal.message),
+                };
+            }
+            Ok(Chosen::NotAcceptable(code)) => return not_acceptable(resource_id, code),
+            Ok(Chosen::NoContent) => return no_bytes(),
+            Err(why) => return unread(&why.to_string()),
+        },
     };
-    let Some(uri) = representation.and_then(|r| text(r, "storageUri")) else {
-        return not_held(archivist_messages_http_content_no_representation(
-            resource_id,
-        ));
+    let Some(uri) = text(representation, "storageUri") else {
+        return no_bytes();
     };
-    let media_type = representation
-        .and_then(|r| text(r, "mediaType"))
-        .unwrap_or("application/octet-stream");
+    let which = Which {
+        media_type: accept::media_type_of(representation),
+        checksum: text(representation, "checksum"),
+        by_accept: checksum.is_none(),
+    };
     let served = match archivist.content.resolve(uri) {
-        Ok(path) => file::served(resource_id, path, media_type, headers)
+        Ok(path) => file::served(resource_id, path, which, headers)
             .await
             .map_err(|e| e.to_string()),
         Err(refused) => Err(refused),
@@ -479,46 +499,44 @@ async fn content_of(
     served.unwrap_or_else(|why| unread(&why))
 }
 
+/// The answer to a read that prefers a resource's description.
+fn description(graph: &GetResourceResponse) -> Response {
+    let mut response = json_reply(StatusCode::OK, graph);
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/ld+json; charset=utf-8"),
+    );
+    headers.insert(header::VARY, HeaderValue::from_static("Accept"));
+    response
+}
+
+/// The answer to a read whose `Accept` allows nothing the resource has.
+fn not_acceptable(resource_id: &str, code: RepresentationNotAcceptableCode) -> Response {
+    let error = match code {
+        RepresentationNotAcceptableCode::NotYet => {
+            archivist_messages_http_content_text_not_yet(resource_id)
+        }
+        RepresentationNotAcceptableCode::NoSuchType => {
+            archivist_messages_http_content_no_such_type(resource_id)
+        }
+    };
+    json_reply(
+        StatusCode::NOT_ACCEPTABLE,
+        &RepresentationNotAcceptable {
+            error,
+            code,
+            hint: None,
+            details: None,
+        },
+    )
+}
+
 fn log_unread(resource_id: &str, why: &str) {
     xynolog_logging::error(
         "Content read failed",
         json!({ "component": "archivist", "resourceId": resource_id, "error": why }),
     );
-}
-
-async fn described(
-    State(surface): Shared,
-    Path(resource_id): Path<String>,
-    headers: HeaderMap,
-) -> Response {
-    if let Some(refusal) = refusal(&surface, &headers).await {
-        return refusal;
-    }
-    let graph = match ids::is_safe(&resource_id) {
-        true => browse::resource_graph(&surface.archivist, &resource_id),
-        false => Ok(None),
-    };
-    match graph {
-        Ok(Some(graph)) => {
-            let mut response = json_reply(StatusCode::OK, &graph);
-            response.headers_mut().insert(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/ld+json; charset=utf-8"),
-            );
-            response
-        }
-        Ok(None) => error(
-            StatusCode::NOT_FOUND,
-            &archivist_messages_http_jsonld_not_found(),
-        ),
-        Err(refusal) => {
-            xynolog_logging::error(
-                "Resource read failed",
-                json!({ "component": "archivist", "resourceId": resource_id, "error": refusal.message }),
-            );
-            error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
-        }
-    }
 }
 
 async fn annotations(
@@ -824,6 +842,8 @@ impl Sent {
 const FILE: &str = ResourceUploadField::File.name();
 /// The part each further file of a resource's upload is.
 const FURTHER: &str = ResourceUploadField::Representation.name();
+/// The field an upload names what it makes by, on every route that has one.
+const NAME: &str = ResourceUploadField::Name.name();
 
 /// An upload's multipart form: its fields, a blank one too, its file, and its
 /// further files in their order.
@@ -855,12 +875,13 @@ impl Form {
         Some(form)
     }
 
-    /// The form as its schema reads it: a field left blank is not sent.
+    /// The form as its schema reads it: a field left blank is not sent, except
+    /// a name, which its schema refuses for its length.
     fn as_an_object(&self) -> Object {
         let mut form: Object = self
             .fields
             .iter()
-            .filter(|(_, value)| !value.is_empty())
+            .filter(|(name, value)| !value.is_empty() || *name == NAME)
             .map(|(name, value)| (name.clone(), json!(value)))
             .collect();
         // A field of that name is no file. Of the file itself, whose bytes are
@@ -1480,7 +1501,6 @@ pub fn router(surface: Arc<Surface>) -> Router {
         .route("/resources", post(upload))
         .route("/resources/{id}/representations", post(add_representation))
         .route("/resources/{id}/content", get(content))
-        .route("/resources/{id}/jsonld", get(described))
         .route("/resources/{id}/annotations", get(annotations))
         .route("/conversations/{conversationId}", get(conversation))
         .route(

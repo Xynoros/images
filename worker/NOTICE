@@ -55,6 +55,20 @@ components:
     the image is built on, which /etc/alpine-release in the image names.
   tesseract-ocr-data-eng (the English language data Tesseract reads with) - Apache-2.0 License
     Installed as Alpine Linux packages it.
+  tessdata-fast (the data Tesseract reads every other language with) - Apache-2.0 License
+    https://github.com/tesseract-ocr/tessdata_fast
+    Trained at Google. Each file is as it is there at the commit that
+    packages/rust/tesseract/languages.json pins, unchanged, in
+    /usr/share/tessdata, and the license is beside them
+    (/usr/share/tessdata/LICENSE):
+      Arabic (ara), Bengali (ben), Chinese in simplified and in traditional
+      characters (chi_sim, chi_sim_vert, chi_tra, chi_tra_vert), Czech (ces),
+      Danish (dan), Dutch (nld), Finnish (fin), French (fra), German (deu),
+      Greek (ell), Hebrew (heb), Hindi (hin), Indonesian (ind), Italian (ita),
+      Japanese (jpn, jpn_vert), Korean (kor, kor_vert), Malay (msa),
+      Norwegian (nor), Persian (fas), Polish (pol), Portuguese (por),
+      Romanian (ron), Spanish (spa), Swedish (swe), Thai (tha), Turkish (tur),
+      Ukrainian (ukr) and Vietnamese (vie).
 
   PDFium (Chromium's PDF library, which the `xynolog-pdfium` program reads a PDF with) - BSD-3-Clause License
     https://pdfium.googlesource.com/pdfium/

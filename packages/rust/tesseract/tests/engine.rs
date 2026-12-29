@@ -10,24 +10,25 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Semaphore;
 use xynolog_pdf_text::extraction::LARGEST_IMAGE_PIXELS;
+use xynolog_pdf_text::language::Language;
 use xynolog_pdf_text::ocr_engine::{OcrEngine, OcrRead};
 use xynolog_pdf_text::pdf_file::PdfFile;
 use xynolog_pdf_text::pdf_reader::{PdfDocument, PdfReader, Pixels};
 use xynolog_pdf_text::program::DocumentTime;
 use xynolog_pdfium_reader::PdfiumReader;
-use xynolog_protocol_data::worker_extraction_cases;
-use xynolog_tesseract::TesseractEngine;
+use xynolog_protocol_data::{WorkerExtractionCasesHeldBeside, worker_extraction_cases};
+use xynolog_tesseract::{LanguageData, TesseractEngine};
 
-/// The image the table's legible scan paints, whose pixels say RECOVERED FROM
-/// on one line and THE PIXELS on the next, decoded as the Worker decodes it.
-async fn legible() -> Pixels {
+/// The image that one of the scans held beside the table paints, decoded as the
+/// Worker decodes it.
+async fn painted_by(which: impl Fn(&WorkerExtractionCasesHeldBeside) -> &String) -> Pixels {
     let protocol = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../protocol");
     let table =
         worker_extraction_cases(&protocol).expect("the extraction table is read as its type");
     let scan = protocol
         .join(&table.fixtures)
-        .join(&table.held_beside.legible_scan);
-    let content = std::fs::read(&scan).expect("the legible scan reads");
+        .join(which(&table.held_beside));
+    let content = std::fs::read(&scan).expect("the scan reads");
     let reader = PdfiumReader::running(
         PathBuf::from("/usr/local/bin/xynolog-pdfium"),
         Arc::new(Semaphore::new(1)),
@@ -48,6 +49,12 @@ async fn legible() -> Pixels {
         .await
         .expect("the scan's image is read")
         .expect("PDFium decoded the scan's image")
+}
+
+/// The one whose pixels say RECOVERED FROM on one line and THE PIXELS on the
+/// next.
+async fn legible() -> Pixels {
+    painted_by(|beside| &beside.legible_scan).await
 }
 
 /// Three dark bars on white: a picture of three lines of text with no
@@ -92,18 +99,35 @@ fn engine() -> TesseractEngine {
     )
 }
 
+/// The data an image in the language `tag` names is read with.
+fn data<'a>(engine: &'a TesseractEngine, tag: &str) -> &'a LanguageData {
+    let language = Language::named(tag).unwrap_or_else(|| panic!("{tag} names no language"));
+    let data = engine.data_for(language);
+    data.unwrap_or_else(|| panic!("{tag} has no data"))
+}
+
+/// What the program reads of `image` in the language `tag` names.
+async fn read_in(tag: &str, image: Pixels) -> OcrRead {
+    let engine = engine();
+    let read = engine.read(image, data(&engine, tag), &ample()).await;
+    read.expect("the image is read")
+}
+
 #[tokio::test]
-async fn the_words_of_an_image_are_read_in_their_lines_and_each_is_inside_the_image() {
+async fn the_words_of_an_image_are_read_in_their_lines_with_its_spaces_and_each_is_inside_it() {
     let image = legible().await;
     let (width, height) = (f64::from(image.width()), f64::from(image.height()));
-    let read = engine().read(image, &ample()).await;
-    let read = read.expect("the image is read");
+    let read = read_in("en", image).await;
     assert_eq!(lines(&read), [["RECOVERED", "FROM"], ["THE", "PIXELS"]]);
     for line in read
         .paragraphs
         .iter()
         .flat_map(|paragraph| &paragraph.lines)
     {
+        assert!(
+            line.words.iter().skip(1).all(|word| word.after_space),
+            "{line:?}"
+        );
         for rect in std::iter::once(&line.rect).chain(line.words.iter().map(|word| &word.rect)) {
             assert!(
                 0.0 <= rect.x0 && rect.x0 < rect.x1 && rect.x1 <= width,
@@ -118,9 +142,16 @@ async fn the_words_of_an_image_are_read_in_their_lines_and_each_is_inside_the_im
 }
 
 #[tokio::test]
+async fn an_image_in_german_is_read_with_german_s_letters() {
+    let image = painted_by(|beside| &beside.legible_german_scan).await;
+    let read = read_in("de", image).await;
+    let of_german: [&[&str]; 2] = [&["Grüße", "aus", "Köln"], &["Die", "Straße", "führt"]];
+    assert_eq!(lines(&read), of_german);
+}
+
+#[tokio::test]
 async fn an_image_with_no_character_in_it_is_read_as_no_word() {
-    let read = engine().read(bars(), &ample()).await;
-    let read = read.expect("the image is read");
+    let read = read_in("en", bars()).await;
     assert!(lines(&read).is_empty(), "{read:?}");
 }
 
@@ -140,30 +171,43 @@ async fn the_largest_image_that_is_decoded_is_read_in_the_memory_a_run_may_use()
         }
     }
     let page = Pixels::new(width as u32, height as u32, rgb).expect("the page is an image");
-    let read = engine().read(page, &ample()).await;
-    let read = read.expect("the image is read");
+    let read = read_in("en", page).await;
     let one: [&[&str]; 2] = [&["RECOVERED", "FROM"], &["THE", "PIXELS"]];
     assert_eq!(lines(&read), one.repeat(copies));
 }
 
+/// Whether `digest` is the first eight characters of a SHA-256.
+fn is_a_stamp(digest: &str) -> bool {
+    let hexadecimal = |byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+    digest.len() == 8 && digest.bytes().all(hexadecimal)
+}
+
 #[tokio::test]
-async fn its_version_is_the_program_s_and_its_english_data_s() {
+async fn its_version_is_the_program_s_and_with_a_language_that_and_each_of_its_files() {
     let engine = engine();
     let program = engine.installed().await.expect("the program answers");
     assert_eq!(program.name, "tesseract");
-    let (version, data) = program
-        .version
-        .split_once("+eng-")
-        .unwrap_or_else(|| panic!("{program:?} names no English data"));
+    let number = &program.version;
     assert!(
-        !version.is_empty() && !version.contains(char::is_whitespace),
+        !number.is_empty() && !number.contains([' ', '\n', '+']),
         "{program:?}"
     );
-    assert!(
-        data.len() == 8
-            && data
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
-        "{program:?}"
-    );
+    for (tag, files) in [("en", vec!["eng"]), ("ja", vec!["jpn", "jpn_vert"])] {
+        let with = engine.installed_with(data(&engine, tag)).await;
+        let with = with.expect("the program answers");
+        let stamps: Vec<(&str, &str)> = with
+            .version
+            .strip_prefix(number.as_str())
+            .and_then(|rest| rest.strip_prefix('+'))
+            .unwrap_or_else(|| panic!("{with:?} is not {number} with data"))
+            .split('+')
+            .map(|file| file.split_once('-').expect("a file and its digest"))
+            .collect();
+        let named: Vec<&str> = stamps.iter().map(|(name, _)| *name).collect();
+        assert_eq!(named, files, "{with:?}");
+        assert!(
+            stamps.iter().all(|(_, digest)| is_a_stamp(digest)),
+            "{with:?}"
+        );
+    }
 }

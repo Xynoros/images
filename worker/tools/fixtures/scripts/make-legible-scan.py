@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Write e2e/documents/legible-scan.pdf again.
+"""Write a scan whose pixels are words: `english` or `german`.
+
+The English one is e2e/documents/legible-scan.pdf.
 
 Emits a single-page PDF whose only content is a grayscale RASTER of real text
 drawn from a real typeface — no text operators at all, so `getTextContent()` is
@@ -11,19 +13,21 @@ It is deliberately NOT the document `test_22_pdf_scanned_decline.py` uses: that
 one is unreadable bars, so extraction declines. Two scans, two checksums, two
 opposite jobs.
 
-Protocol keeps the same file as legible-scan.pdf, in the directory its extraction table
+Protocol keeps the same file as legible-scan.pdf, and the German one as
+legible-german-scan.pdf, in the directory its extraction table
 (specs/src/worker/extraction-cases.json) names as its `fixtures`, which the
-PDF readers' tests read: it is written there by giving that path in the Protocol checkout
-you will commit it in.
+PDF readers' tests read: each is written there by giving that path in the Protocol
+checkout you will commit it in. The German words have letters that a reader of
+English makes others of.
 
 From the repository root, run it in a container with Pillow and DejaVu:
 
     container run --rm -v "$PWD":/out -w /out "python:$(sed -n 's/^requires-python = ">=//p' pyproject.toml | tr -d '"')-slim" sh -c \
       'pip install --quiet pillow && apt-get update -qq && \
        apt-get install -y -qq fonts-dejavu-core && \
-       python worker/tools/fixtures/scripts/make-legible-scan.py /out/e2e/documents/legible-scan.pdf'
+       python worker/tools/fixtures/scripts/make-legible-scan.py english /out/e2e/documents/legible-scan.pdf'
 
-Measured against the live reader: 95.8%
+The English one, measured against the live reader: 95.8%
 mean OCR confidence, 0 low-confidence words, text "RECOVERED FROM\nTHE PIXELS".
 """
 
@@ -32,9 +36,12 @@ import zlib
 
 from PIL import Image, ImageDraw, ImageFont
 
-# The words the spec quotes. Two short, high-contrast, unambiguous lines —
+# The words the tests quote. Two short, high-contrast, unambiguous lines of each,
 # chosen so OCR reads them at high confidence rather than to look realistic.
-TEXT = ("RECOVERED FROM", "THE PIXELS")
+TEXTS = {
+    "english": ("RECOVERED FROM", "THE PIXELS"),
+    "german": ("Grüße aus Köln", "Die Straße führt"),
+}
 
 # Raster size, and the box it is drawn into on the page. The raster is wider
 # than the text needs: glyphs clipped at the canvas edge cost a letter, and the
@@ -66,14 +73,14 @@ def load_font() -> ImageFont.FreeTypeFont:
     raise SystemExit("no DejaVu truetype face found; install fonts-dejavu-core (see the module docstring)")
 
 
-def render_raster() -> bytes:
-    """The text as an 8-bit grayscale bitmap. Grayscale halves the fixture with
+def render_raster(text: tuple[str, str]) -> bytes:
+    """`text` as an 8-bit grayscale bitmap. Grayscale halves the fixture with
     no measured change to OCR output."""
     img = Image.new("L", (RASTER_W, RASTER_H), 255)
     draw = ImageDraw.Draw(img)
     font = load_font()
     y = FIRST_BASELINE
-    for line in TEXT:
+    for line in text:
         draw.text((MARGIN_X, y), line, fill=0, font=font)
         y += LINE_STEP
     return img.tobytes()
@@ -124,10 +131,10 @@ def build_pdf(raster: bytes) -> bytes:
 
 
 def main() -> None:
-    if len(sys.argv) != 2:
-        sys.exit("usage: make-legible-scan.py <destination>")
-    dest = sys.argv[1]
-    pdf = build_pdf(render_raster())
+    if len(sys.argv) != 3 or sys.argv[1] not in TEXTS:
+        sys.exit(f"usage: make-legible-scan.py <{'|'.join(TEXTS)}> <destination>")
+    language, dest = sys.argv[1:]
+    pdf = build_pdf(render_raster(TEXTS[language]))
     with open(dest, "wb") as handle:
         handle.write(pdf)
     print(f"wrote {dest}: {len(pdf)} bytes")

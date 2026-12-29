@@ -230,7 +230,10 @@ impl<Model: InferenceClient> Generating<'_, Model> {
         // It is in its file from here on.
         drop(bytes);
         let made_of = content.checksum.clone();
-        match giving.text(content, None, &ToItsEnd(&giving)).await {
+        let language = self.params.language.as_deref();
+        let to_its_end = ToItsEnd(&giving);
+        let made = giving.text(content, language, None, &to_its_end);
+        match made.await {
             Ok(Given::Added(ExtractionOutcome::ExtractedText(extracted))) => Ok(AnchoredText {
                 text: extracted.text,
                 items: extracted.items,

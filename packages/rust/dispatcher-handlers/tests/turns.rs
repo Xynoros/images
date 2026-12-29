@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use xynolog::testing::as_id;
 use xynolog::types::{Job, JobFilter, JobId, UserId};
 use xynolog_core::ids::resource_of_job;
+use xynolog_dispatcher_handlers::record::Version;
 use xynolog_dispatcher_handlers::turns::Turns;
 use xynolog_protocol_data::{
     JobsTurnCasesAskedOf as AskedOf, JobsTurnCasesJobType as Type, JobsTurnCasesJobYield as Yields,
@@ -254,8 +255,34 @@ fn a_job_is_known_as_it_was_last_written_whichever_copy_comes_last() {
     turns.take(&revised(running, 2));
     assert_eq!(turns_of(&turns), ["job-1"]);
     assert_eq!(turns.holding(&as_id("job-1")), None);
-    turns.forget(&as_id("job-1"));
+    let last = turns.version_of(&as_id("job-1")).expect("it is known");
+    turns.forget(&as_id("job-1"), &last);
     assert_eq!(turns_of(&turns), [""; 0]);
+}
+
+/// A job made again under its id, once the one before was kept no longer, is
+/// written fewer times than that one was.
+#[test]
+fn a_job_made_again_is_known_in_place_of_the_one_before_whichever_comes_last() {
+    let before = || revised(text("job-1", "complete", FIRST), 7);
+    let again = || {
+        let params = json!({ "resourceId": "res-2" });
+        revised(job("job-1", "mark", "pending", SECOND, params), 1)
+    };
+    let last = Version::of(&before());
+
+    let mut turns = Turns::default();
+    turns.take(&before());
+    turns.take(&again());
+    // A copy of the one before, and word that the queue let go of it, come late.
+    turns.take(&before());
+    turns.forget(&as_id("job-1"), &last);
+    assert_eq!(turns_of(&turns), ["job-1"]);
+
+    // Nothing is left of what the one before was about.
+    turns.take(&held(mark("job-2", "res-1")));
+    turns.forget(&as_id("job-1"), &Version::of(&again()));
+    assert_eq!(turns_of(&turns), ["job-2"]);
 }
 
 #[test]

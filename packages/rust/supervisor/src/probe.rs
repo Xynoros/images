@@ -1,6 +1,6 @@
-//! The probe of the service's health: an HTTP GET of `SUPERVISE_PROBE`, as
-//! `wget -q -T 5 -O /dev/null` asks it. An answer of 2xx within five seconds
-//! is a success; anything else, a redirect included, is a failure.
+//! The probe of the service's health: an HTTP GET of `SUPERVISE_PROBE`. An
+//! answer of 2xx within five seconds is a success; anything else, a redirect
+//! included, is a failure.
 
 use std::time::Duration;
 

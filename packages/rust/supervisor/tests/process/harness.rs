@@ -3,7 +3,6 @@
 //! either stream, is kept with when it came; an endpoint started here answers
 //! its probe, or stops answering.
 
-use std::any::Any;
 use std::ffi::OsString;
 use std::fs;
 use std::hash::{BuildHasher, RandomState};
@@ -34,72 +33,8 @@ const LONGEST_WAIT: Duration = Duration::from_secs(90);
 /// Where the events log goes when the state mount can hold it.
 const STATE: &str = "/xynolog-state";
 
-/// One of the two programs a carried rule holds of.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Program {
-    Script,
-    Binary,
-}
-
-impl Program {
-    pub fn label(self) -> &'static str {
-        match self {
-            Program::Script => "sh shared/supervise.sh",
-            Program::Binary => "xynolog-supervisor",
-        }
-    }
-
-    /// The command line that runs the program, before the image's CMD.
-    fn line(self) -> Vec<OsString> {
-        match self {
-            Program::Script => {
-                let script =
-                    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../shared/supervise.sh");
-                vec!["sh".into(), script.into()]
-            }
-            Program::Binary => vec![env!("CARGO_BIN_EXE_xynolog-supervisor").into()],
-        }
-    }
-}
-
-/// Runs `test` on the script and on the binary at once, and fails if it
-/// failed on either, saying how it went on each.
-pub fn on_both(test: fn(Program)) {
-    let runs: Vec<_> = [Program::Script, Program::Binary]
-        .into_iter()
-        .map(|program| {
-            let run = thread::Builder::new()
-                .name(program.label().to_owned())
-                .spawn(move || test(program))
-                .expect("a thread starts");
-            (program, run)
-        })
-        .collect();
-    let outcomes: Vec<(Program, Result<(), String>)> = runs
-        .into_iter()
-        .map(|(program, run)| (program, run.join().map_err(|panic| panicked(&*panic))))
-        .collect();
-    let report: Vec<String> = outcomes
-        .iter()
-        .map(|(program, outcome)| match outcome {
-            Ok(()) => format!("on {}: held", program.label()),
-            Err(why) => format!("on {}: FAILED: {why}", program.label()),
-        })
-        .collect();
-    assert!(
-        outcomes.iter().all(|(_, outcome)| outcome.is_ok()),
-        "the rule does not hold on every program:\n{}",
-        report.join("\n")
-    );
-}
-
-fn panicked(panic: &(dyn Any + Send)) -> String {
-    match (panic.downcast_ref::<String>(), panic.downcast_ref::<&str>()) {
-        (Some(message), _) => message.clone(),
-        (None, Some(message)) => (*message).to_owned(),
-        (None, None) => "it panicked with something that is not a message".to_owned(),
-    }
-}
+/// The supervisor these tests run.
+const SUPERVISOR: &str = env!("CARGO_BIN_EXE_xynolog-supervisor");
 
 /// A name no other test's supervisor has, of one length.
 pub fn fresh_name() -> String {
@@ -123,37 +58,25 @@ pub fn fallback_directory(name: &str) -> PathBuf {
 
 /// A supervisor that runs, and every line it and its service have printed.
 pub struct Supervised {
-    program: Program,
     name: Option<String>,
     process: Child,
     lines: Arc<Mutex<Vec<(Instant, String)>>>,
 }
 
 impl Supervised {
-    /// `program`, under a fresh name, over a child that runs `command` in a shell.
-    pub fn start(program: Program, probe: &str, command: &str) -> Supervised {
-        Supervised::spawn(
-            program,
-            Some(&fresh_name()),
-            Some(probe),
-            &["sh", "-c", command],
-        )
+    /// The supervisor, under a fresh name, over a child that runs `command` in a shell.
+    pub fn start(probe: &str, command: &str) -> Supervised {
+        Supervised::spawn(Some(&fresh_name()), Some(probe), &["sh", "-c", command])
     }
 
-    /// `program` with `name` and `probe` set where given, and `arguments` as its CMD.
-    pub fn spawn(
-        program: Program,
-        name: Option<&str>,
-        probe: Option<&str>,
-        arguments: &[&str],
-    ) -> Supervised {
-        Supervised::launch(program, program.line(), name, probe, arguments)
+    /// The supervisor with `name` and `probe` set where given, and `arguments` as its CMD.
+    pub fn spawn(name: Option<&str>, probe: Option<&str>, arguments: &[&str]) -> Supervised {
+        Supervised::launch(vec![SUPERVISOR.into()], name, probe, arguments)
     }
 
     /// As [`Supervised::spawn`], started by a shell that ignores `ignored`
     /// (`HUP QUIT`) and then execs it, so that it starts with them ignored.
     pub fn spawn_ignoring(
-        program: Program,
         ignored: &str,
         name: Option<&str>,
         probe: Option<&str>,
@@ -161,12 +84,11 @@ impl Supervised {
     ) -> Supervised {
         let trap = format!("trap '' {ignored}; exec \"$@\"");
         let mut line: Vec<OsString> = vec!["sh".into(), "-c".into(), trap.into(), "sh".into()];
-        line.extend(program.line());
-        Supervised::launch(program, line, name, probe, arguments)
+        line.push(SUPERVISOR.into());
+        Supervised::launch(line, name, probe, arguments)
     }
 
     fn launch(
-        program: Program,
         line: Vec<OsString>,
         name: Option<&str>,
         probe: Option<&str>,
@@ -205,7 +127,6 @@ impl Supervised {
             });
         }
         Supervised {
-            program,
             name: name.map(str::to_owned),
             process,
             lines,
@@ -257,8 +178,7 @@ impl Supervised {
             }
             assert!(
                 Instant::now() < deadline,
-                "{} did not print what was waited for:\n{}",
-                self.program.label(),
+                "the supervisor did not print what was waited for:\n{}",
                 self.printed()
             );
             thread::sleep(Duration::from_millis(50));
@@ -294,8 +214,7 @@ impl Supervised {
             }
             assert!(
                 Instant::now() < deadline,
-                "{} did not exit:\n{}",
-                self.program.label(),
+                "the supervisor did not exit:\n{}",
                 self.printed()
             );
             thread::sleep(Duration::from_millis(50));

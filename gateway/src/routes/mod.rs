@@ -11,13 +11,14 @@ mod tokens;
 use crate::app::App;
 use crate::http::{edge, not_found};
 use axum::Router;
+use axum::middleware::from_fn_with_state;
 use axum::routing::{MethodRouter, get, post, put};
 use std::sync::Arc;
 use xynolog_core::spec::{self, spec};
 
 type Route = (&'static str, &'static str, fn() -> MethodRouter<Arc<App>>);
 
-const ROUTES: [Route; 19] = [
+const ROUTES: [Route; 18] = [
     ("GET", "/", || get(meta::health)),
     ("GET", "/api/health", || get(meta::health)),
     ("GET", "/api/openapi.json", || get(meta::openapi)),
@@ -32,9 +33,6 @@ const ROUTES: [Route; 19] = [
         post(content::add_representation)
     }),
     ("GET", "/resources/{id}", || get(content::pipe)),
-    ("GET", "/resources/{id}/jsonld", || {
-        get(content::description)
-    }),
     ("GET", "/resources/{id}/annotations", || {
         get(content::annotations)
     }),
@@ -65,7 +63,7 @@ pub fn router(app: Arc<App>) -> Router {
     router
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
-        .layer(axum::middleware::from_fn(edge))
+        .layer(from_fn_with_state(app.clone(), edge))
         .with_state(app)
 }
 

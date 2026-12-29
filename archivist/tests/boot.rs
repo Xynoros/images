@@ -14,6 +14,7 @@ use xynolog::identity::{kb_did, kb_resource};
 use xynolog::read_as;
 use xynolog::service_texts::archivist_messages_boot_gateway_elsewhere;
 use xynolog::types::{ArchivistHealth, ArchivistHealthActorsItem};
+use xynolog_archivist_record::LAYOUT;
 use xynolog_service::testing::process::{
     NO_THREADS, exited, healthy, held_port, said, service, tell_to_stop, while_it_runs, written,
 };
@@ -46,12 +47,12 @@ impl Kept {
             std::process::id()
         ));
         let (root, state) = (own.join("kb"), own.join("state"));
-        std::fs::create_dir_all(root.join(".xynolog")).expect("the tree is made");
+        std::fs::create_dir_all(root.join(&LAYOUT.folder)).expect("the tree is made");
         std::fs::create_dir_all(&state).expect("the state's folder is made");
         let project = format!(
             "project:\n  name: example-kb\ngit:\n  sync: false\nsite:\n  domain: {NAMED}\n  siteName: Example\n"
         );
-        std::fs::write(root.join(".xynolog/config.yaml"), project)
+        std::fs::write(root.join(&LAYOUT.project_file), project)
             .expect("the project file is written");
         Kept { root, state }
     }
@@ -79,8 +80,9 @@ impl Kept {
             let entries = std::fs::read_dir(folder).expect("the folder is read");
             entries.map(|entry| entry.expect("an entry").file_name())
         };
-        held(&self.root).eq([".xynolog"])
-            && held(&self.root.join(".xynolog")).eq(["config.yaml"])
+        let project_file = Path::new(&LAYOUT.project_file);
+        held(&self.root).eq([LAYOUT.folder.as_str()])
+            && held(&self.root.join(&LAYOUT.folder)).eq(project_file.file_name())
             && held(&self.state).next().is_none()
     }
 }

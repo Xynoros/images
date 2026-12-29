@@ -8,9 +8,9 @@ use crate::signal::Unavailable;
 use axum::body::Body;
 use axum::extract::path::ErrorKind;
 use axum::extract::rejection::PathRejection;
-use axum::extract::{FromRequestParts, Path, Request};
+use axum::extract::{FromRequestParts, Path, Request, State};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use futures::StreamExt;
@@ -22,7 +22,9 @@ use std::ops::RangeInclusive;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Instant;
+use uuid::Uuid;
 use xynolog::errors::TransportErrorCode;
+use xynolog::service_tables::gateway_response_headers;
 use xynolog::service_texts::{
     gateway_messages_challenges_no_credential, gateway_messages_challenges_refused,
     gateway_messages_messages_conversation_not_found,
@@ -32,76 +34,111 @@ use xynolog::service_texts::{
     gateway_messages_messages_not_an_id, gateway_messages_messages_not_found,
     gateway_messages_messages_not_json, gateway_messages_messages_refusal_rate,
     gateway_messages_messages_refused_media_token, gateway_messages_messages_refused_token,
+    gateway_messages_messages_representation_not_found,
     gateway_messages_messages_resource_not_found, gateway_messages_messages_run_not_found,
     gateway_messages_messages_too_large,
 };
 use xynolog::types::{
-    ConversationId, ErrorResponse, LimitRefusal, LimitRefusalCode, ResourceId, RunId, TurnId,
+    ConversationId, ErrorResponse, GatewayResponseHeaders, LimitRefusal, LimitRefusalCode,
+    RepresentationNotFoundCode, ResourceId, RunId, TurnId,
 };
 use xynolog_http_service::bearer_token;
 
 // ── Every response ───────────────────────────────────────────────────────
 
-const SECURITY_HEADERS: [(&str, &str); 7] = [
-    ("x-frame-options", "DENY"),
-    ("x-content-type-options", "nosniff"),
-    (
-        "strict-transport-security",
-        "max-age=31536000; includeSubDomains",
-    ),
-    (
-        "content-security-policy",
-        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
-    ),
-    ("x-xss-protection", "1; mode=block"),
-    ("referrer-policy", "no-referrer"),
-    (
-        "permissions-policy",
-        "camera=(), geolocation=(), microphone=(), payment=(), usb=(), interest-cohort=()",
-    ),
-];
-
-/// A bearer-only API: any origin, never credentials.
-fn allow_any_origin(headers: &mut HeaderMap) {
-    headers.insert(
-        header::ACCESS_CONTROL_ALLOW_ORIGIN,
-        HeaderValue::from_static("*"),
-    );
+/// What every response carries, and what answers an `OPTIONS` request, as
+/// protocol/specs/src/gateway/response-headers.json states them.
+pub struct ResponseHeaders {
+    every: HeaderMap,
+    /// The header that names the request.
+    request_id: HeaderName,
+    preflight: Preflight,
 }
 
-fn secure(headers: &mut HeaderMap, request_id: &str) {
-    for (name, value) in SECURITY_HEADERS {
-        headers.insert(name, HeaderValue::from_static(value));
-    }
-    if let Ok(id) = HeaderValue::from_str(request_id) {
-        headers.insert("x-request-id", id);
-    }
+struct Preflight {
+    status: StatusCode,
+    headers: HeaderMap,
+    /// A header it carries, and the request's header whose value that has.
+    echoes: Vec<(HeaderName, HeaderName)>,
+    /// Its `Vary` where it echoes a header.
+    vary: HeaderValue,
 }
 
-/// CORS, the security headers and a request id on every response, and a log
-/// line for every request and response. No line holds a request's query, which
-/// a media token comes in.
-pub async fn edge(request: Request, next: Next) -> Response {
-    let request_id = uuid::Uuid::new_v4().to_string();
-    if request.method() == Method::OPTIONS {
-        let mut response = StatusCode::NO_CONTENT.into_response();
-        let headers = response.headers_mut();
-        allow_any_origin(headers);
-        headers.insert(
-            header::ACCESS_CONTROL_ALLOW_METHODS,
-            HeaderValue::from_static("GET,HEAD,PUT,POST,DELETE,PATCH"),
-        );
-        if let Some(requested) = request
-            .headers()
-            .get(header::ACCESS_CONTROL_REQUEST_HEADERS)
-        {
-            headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, requested.clone());
-            headers.insert(
-                header::VARY,
-                HeaderValue::from_static("Access-Control-Request-Headers"),
-            );
+impl ResponseHeaders {
+    pub fn read() -> Result<ResponseHeaders, String> {
+        let unread =
+            |error: String| format!("gateway/response-headers.json cannot be read: {error}");
+        let stated = gateway_response_headers().map_err(|error| unread(error.to_string()))?;
+        ResponseHeaders::of(&stated).map_err(|error| unread(error.to_string()))
+    }
+
+    fn of(stated: &GatewayResponseHeaders) -> Result<ResponseHeaders, axum::http::Error> {
+        let preflight = &stated.preflight;
+        let every = stated.every.iter().map(|row| (&row.name, &row.value));
+        let headers = preflight.headers.iter().map(|row| (&row.name, &row.value));
+        let echoes = preflight.echoes.iter().map(|row| {
+            let of = HeaderName::from_str(&row.of)?;
+            Ok::<_, axum::http::Error>((HeaderName::from_str(&row.name)?, of))
+        });
+        Ok(ResponseHeaders {
+            every: header_map(every)?,
+            request_id: HeaderName::from_str(&stated.request_id)?,
+            preflight: Preflight {
+                status: StatusCode::from_u16(preflight.status.0)?,
+                headers: header_map(headers)?,
+                echoes: echoes.collect::<Result<_, _>>()?,
+                vary: HeaderValue::from_str(&preflight.vary)?,
+            },
+        })
+    }
+
+    /// Puts on `headers` what every response carries.
+    fn put_on(&self, headers: &mut HeaderMap, request_id: Uuid) {
+        put_all(&self.every, headers);
+        if let Ok(id) = HeaderValue::from_str(&request_id.to_string()) {
+            headers.insert(self.request_id.clone(), id);
         }
-        secure(headers, &request_id);
+    }
+
+    /// The answer to an `OPTIONS` request that carries `asked`.
+    fn preflight(&self, asked: &HeaderMap) -> Response {
+        let mut response = self.preflight.status.into_response();
+        let headers = response.headers_mut();
+        put_all(&self.preflight.headers, headers);
+        for (name, of) in &self.preflight.echoes {
+            if let Some(value) = asked.get(of) {
+                headers.insert(name.clone(), value.clone());
+                headers.insert(header::VARY, self.preflight.vary.clone());
+            }
+        }
+        response
+    }
+}
+
+fn header_map<'a>(
+    rows: impl Iterator<Item = (&'a String, &'a String)>,
+) -> Result<HeaderMap, axum::http::Error> {
+    rows.map(|(name, value)| {
+        let value = HeaderValue::from_str(value)?;
+        Ok((HeaderName::from_str(name)?, value))
+    })
+    .collect()
+}
+
+fn put_all(stated: &HeaderMap, headers: &mut HeaderMap) {
+    for (name, value) in stated {
+        headers.insert(name.clone(), value.clone());
+    }
+}
+
+/// The headers of every response, and a log line for every request and
+/// response. No line holds a request's query, which a media token comes in.
+pub async fn edge(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
+    let request_id = Uuid::new_v4();
+    if request.method() == Method::OPTIONS {
+        let mut response = app.response_headers.preflight(request.headers());
+        app.response_headers
+            .put_on(response.headers_mut(), request_id);
         return response;
     }
     let (method, path) = (
@@ -116,7 +153,7 @@ pub async fn edge(request: Request, next: Next) -> Response {
         .to_owned();
     let started = Instant::now();
     let mut response = xynolog_logging::REQUEST_ID
-        .scope(request_id.clone(), async move {
+        .scope(request_id.to_string(), async move {
             xynolog_logging::info(
                 "Incoming request",
                 json!({ "type": "request_incoming", "method": method, "path": path, "userAgent": user_agent }),
@@ -130,9 +167,8 @@ pub async fn edge(request: Request, next: Next) -> Response {
             response
         })
         .await;
-    let headers = response.headers_mut();
-    allow_any_origin(headers);
-    secure(headers, &request_id);
+    app.response_headers
+        .put_on(response.headers_mut(), request_id);
     response
 }
 
@@ -260,6 +296,26 @@ impl ApiError {
 
     pub fn not_found() -> ApiError {
         ApiError::new(StatusCode::NOT_FOUND, gateway_messages_messages_not_found())
+    }
+
+    /// The 404 of a resource: the knowledge base does not have it, or it does
+    /// not have the bytes asked for.
+    pub fn not_held(missing: RepresentationNotFoundCode) -> ApiError {
+        let message = match missing {
+            RepresentationNotFoundCode::Resource => gateway_messages_messages_resource_not_found(),
+            RepresentationNotFoundCode::Representation => {
+                gateway_messages_messages_representation_not_found()
+            }
+        };
+        ApiError::stating(
+            StatusCode::NOT_FOUND,
+            ErrorResponse {
+                error: message,
+                code: Some(missing.as_str().to_owned()),
+                hint: None,
+                details: None,
+            },
+        )
     }
 
     /// The 404 for a conversation the knowledge base does not have.
@@ -621,12 +677,7 @@ impl<S: Send + Sync> FromRequestParts<S> for ResourcePath {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        let no_resource = || {
-            ApiError::new(
-                StatusCode::NOT_FOUND,
-                gateway_messages_messages_resource_not_found(),
-            )
-        };
+        let no_resource = || ApiError::not_held(RepresentationNotFoundCode::Resource);
         let Path(id) = Path::<String>::from_request_parts(parts, state)
             .await
             .map_err(|_| no_resource())?;

@@ -12,65 +12,54 @@ set -euo pipefail
 # the flag; landing one half without the other is silent unsupervised operation.
 #
 # The supervisor is at one path in every image, /usr/local/bin/supervise,
-# which boot.sh execs. Which program is there is read from the Dockerfile: an
-# image with a stage FROM the Rust builders' toolchain
-# (`FROM ${RUST_BUILDER_IMAGE}`) copies the Rust supervisor there from its
+# which boot.sh execs: the Rust supervisor, copied there from each image's
 # `supervisor` stage (packages/rust/supervisor, built alike in every Rust
-# image: lint:rust-images), and not the script; every other image copies
-# shared/supervise.sh there. An image whose service opens strangers' files lets
+# image: lint:rust-images). An image whose service opens strangers' files lets
 # its user run the supervisor and not read it (`--chmod=0711`).
 #
-# Also fails on: a second copy of supervise.sh/boot.sh (two supervisors is
-# two policies), a CMD that runs the supervisor directly (it defeats every
-# orchestrator's restart policy), and any mention of SUPERVISE_ENTRY (the
-# entry path lives in CMD alone).
+# Also fails on: a file named supervise*.sh, or a second copy of boot.sh (two
+# supervisors is two policies), a CMD that runs the supervisor directly (it
+# defeats every orchestrator's restart policy), and any mention of
+# SUPERVISE_ENTRY (the entry path lives in CMD alone).
 #
 # Exit code: 0 if clean, 1 if violations found.
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
-SHARED="shared/supervise.sh"
 BOOT="shared/boot.sh"
 SUPERVISE="/usr/local/bin/supervise"
 BINARY_COPY="COPY --from=supervisor( --chmod=0711)? /xynolog-supervisor $SUPERVISE"
-SCRIPT_COPY="COPY $SHARED $SUPERVISE"
 # No exemption list, deliberately. Every service image is supervised; an
 # exemption list is where the next one would hide.
 
 FAIL=0
-[ -f "$SHARED" ] || { echo "❌ supervision: $SHARED is missing"; FAIL=1; }
 [ -f "$BOOT" ]   || { echo "❌ supervision: $BOOT is missing"; FAIL=1; }
 
-# boot.sh execs the one path, and names no shell before it: the program there
-# is the binary, or the script by its own #!/bin/sh.
+# boot.sh execs the one path, and names no shell before it.
 if ! sed 's/^[[:space:]]*//' "$BOOT" | grep -qxF "exec $SUPERVISE \"\$@\""; then
   echo "❌ supervision: $BOOT does not exec $SUPERVISE \"\$@\""
   FAIL=1
 fi
 
-for stem in supervise boot; do
-  copies=$(git ls-files ":(glob)**/${stem}*.sh" | grep -vxF "shared/${stem}.sh" || true)
-  if [ -n "$copies" ]; then
-    echo "❌ supervision: $(echo "$copies" | wc -l | tr -d ' ') copy/copies of ${stem}.sh outside shared/ — two supervisors is two policies"
-    echo "$copies" | sed 's/^/     /'
-    FAIL=1
-  fi
-done
+scripts=$(git ls-files ':(glob)**/supervise*.sh')
+if [ -n "$scripts" ]; then
+  echo "❌ supervision: $(echo "$scripts" | wc -l | tr -d ' ') file(s) named supervise*.sh — the Rust supervisor is the only one; two supervisors is two policies"
+  echo "$scripts" | sed 's/^/     /'
+  FAIL=1
+fi
+boots=$(git ls-files ':(glob)**/boot*.sh' | grep -vxF "$BOOT" || true)
+if [ -n "$boots" ]; then
+  echo "❌ supervision: $(echo "$boots" | wc -l | tr -d ' ') copy/copies of boot.sh outside shared/ — two supervisors is two policies"
+  echo "$boots" | sed 's/^/     /'
+  FAIL=1
+fi
 
 checked=0
 for df in */Dockerfile; do
   checked=$((checked + 1))
 
-  if grep -q '^FROM ${RUST_BUILDER_IMAGE} ' "$df"; then
-    grep -qxE "$BINARY_COPY" "$df" || { echo "❌ supervision: $df builds Rust and does not $BINARY_COPY"; FAIL=1; }
-    if grep -qF "$SHARED" "$df"; then
-      echo "❌ supervision: $df builds Rust and copies $SHARED; a Rust image carries the Rust supervisor alone"
-      FAIL=1
-    fi
-  else
-    grep -qxF "$SCRIPT_COPY" "$df" || { echo "❌ supervision: $df does not $SCRIPT_COPY"; FAIL=1; }
-  fi
+  grep -qxE "$BINARY_COPY" "$df" || { echo "❌ supervision: $df does not $BINARY_COPY"; FAIL=1; }
   grep -qxF "COPY $BOOT /usr/local/bin/boot.sh" "$df" || { echo "❌ supervision: $df does not COPY $BOOT /usr/local/bin/boot.sh"; FAIL=1; }
   # Its own Dockerfile installs tini, or the one its last stage is FROM does.
   installs=$(python3 scripts/image_arguments.py recipe "$(dirname "$df")" | jq -r '.installs[]')
@@ -89,7 +78,7 @@ for df in */Dockerfile; do
     echo "❌ supervision: $df has no exec-form CMD [\"/usr/local/bin/<binary>\", <args>...]"
     FAIL=1
   fi
-  if sed -n '/^CMD/,$p' "$df" | grep -qE "$SUPERVISE\"|supervise\.sh"; then
+  if sed -n '/^CMD/,$p' "$df" | grep -qF "$SUPERVISE\""; then
     echo "❌ supervision: $df runs the supervisor from CMD; supervision is the launcher's per-run decision"
     FAIL=1
   fi
@@ -104,6 +93,6 @@ for df in */Dockerfile; do
 done
 
 if [ "$FAIL" -eq 0 ]; then
-  echo "✅ supervision clean ($checked service images: tini→boot ENTRYPOINT, exec-form CMD, the supervisor at $SUPERVISE, Rust's in every Rust image)"
+  echo "✅ supervision clean ($checked service images: tini→boot ENTRYPOINT, exec-form CMD, the Rust supervisor at $SUPERVISE)"
 fi
 exit "$FAIL"

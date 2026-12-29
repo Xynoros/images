@@ -21,7 +21,9 @@
  *     stage is an upstream image and nothing else;
  *   - what a stage of the Dockerfile fetches, by a `fetch.sh` it runs, and the
  *     last stage copies from it (`COPY --from=<stage>`), named for that stage:
- *     the Worker's `pdfium` stage fetches PDFium (packages/rust/pdfium/fetch.sh).
+ *     the Worker's `pdfium` stage fetches PDFium (packages/rust/pdfium/fetch.sh),
+ *     and its `tessdata-fast` stage Tesseract's language data
+ *     (packages/rust/tesseract/fetch.sh).
  *     A `--from` naming any other build stage is not a component.
  *
  * What a NOTICE credits is its two-space-indented `<name> - <licence>` lines.

@@ -1383,7 +1383,7 @@ mod tests {
     }
 
     const SHOWN: &str = "file://docs/page.md";
-    const HIDDEN: &str = "file://.xynolog/config.yaml";
+    const HIDDEN: &str = "file://.hidden/page.md";
     const MADE: &str = "file://docs/summary.md";
 
     /// The Archivist of the knowledge base under `base`, and what it publishes.

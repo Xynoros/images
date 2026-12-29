@@ -10,7 +10,7 @@ use xynolog_archivist_record::agents::attribution;
 use xynolog_archivist_record::index::place_of;
 use xynolog_archivist_record::names::Place;
 use xynolog_archivist_record::record::Record;
-use xynolog_archivist_record::{Object, view};
+use xynolog_archivist_record::{LAYOUT, Object, view};
 
 const ADA: &str = "did:web:kb.example:users:ada";
 
@@ -291,7 +291,7 @@ fn a_place_is_known_by_what_its_names_have_in_common_until_its_entry_goes() {
 
     kb.record.rebuild().expect("the views are rebuilt");
     assert_eq!(alike(&kb), [other]);
-    let log = kb.dir.join("tree/.xynolog");
+    let log = kb.dir.join("tree").join(&LAYOUT.folder);
     let aside = kb.dir.join("aside");
     std::fs::rename(&log, &aside).expect("the log is put aside");
     kb.record

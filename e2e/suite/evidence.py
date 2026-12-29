@@ -2,8 +2,8 @@
 
 The spans every service of the stack sent to Jaeger are written beside a
 summary, to the test's own directory under `test-results/`: the trace of one
-piece of work across the gateway, the worker and the smelter. A trace names no
-test, so a test's traces are those of its window of time.
+piece of work across the gateway, the worker that did it and the smelter. A
+trace names no test, so a test's traces are those of its window of time.
 
 `docs/jaeger.md` says what is written, and what `JAEGER_QUERY_URL`,
 `JAEGER_SERVICES` and `JAEGER_ATTACH` set.
@@ -26,8 +26,11 @@ RESULTS: Final = Path(__file__).parents[1] / "test-results"
 
 _JAEGER: Final = os.environ.get("JAEGER_QUERY_URL", "http://localhost:16686")
 _SERVICES: Final = [
-    name.strip() for name in os.environ.get("JAEGER_SERVICES", "xynolog-gateway,xynolog-worker,xynolog-smelter").split(",") if name.strip()
+    name.strip()
+    for name in os.environ.get("JAEGER_SERVICES", "xynolog-gateway,xynolog-worker-*,xynolog-smelter").split(",")
+    if name.strip()
 ]
+"""The services asked for. One that ends in `*` is each whose name begins so, as every worker's does."""
 
 _SLACK: Final = timedelta(seconds=5)
 """How far the window reaches past the test on each side: a service sends its spans after they end."""
@@ -43,6 +46,12 @@ class _Traces(BaseModel):
     """What `/api/traces` answers."""
 
     data: list[_Trace]
+
+
+class _Services(BaseModel):
+    """What `/api/services` answers: the services Jaeger holds spans of, `null` when it holds none."""
+
+    data: list[str] | None
 
 
 def is_wanted(*, failed: bool) -> bool:
@@ -62,7 +71,13 @@ def keep(test: str, *, failed: bool, began: datetime, ended: datetime) -> Path:
     """Write the evidence of a test that ran from `began` to `ended`, and give the directory it is in."""
     traces: dict[str, list[_Trace]] = {}
     unanswered: dict[str, str] = {}
-    for service in _SERVICES:
+    services: list[str] = []
+    for name in _SERVICES:
+        try:
+            services += _services_named(name)
+        except (httpx.HTTPError, ValidationError) as why:
+            unanswered[name] = f"{type(why).__name__}: {why}"
+    for service in services:
         try:
             traces[service] = _traces_of(service, began - _SLACK, ended + _SLACK)
         except (httpx.HTTPError, ValidationError) as why:
@@ -81,7 +96,7 @@ def keep(test: str, *, failed: bool, began: datetime, ended: datetime) -> Path:
             "endedAtIso": ended.isoformat(),
             "durationMs": round((ended - began).total_seconds() * 1000),
             "jaegerQueryUrl": _JAEGER,
-            "servicesQueried": _SERVICES,
+            "servicesQueried": services,
             "servicesUnanswered": unanswered,
             "windowTraceCount": len(found),
         },
@@ -93,6 +108,15 @@ def keep(test: str, *, failed: bool, began: datetime, ended: datetime) -> Path:
         )
         (directory / "jaeger-trace-links.txt").write_text("".join(f"{_JAEGER}/trace/{trace.traceID}\n" for trace in found))
     return directory
+
+
+def _services_named(name: str) -> list[str]:
+    """The services `name` stands for: itself, or those Jaeger holds whose names begin as it does before its `*`."""
+    if not name.endswith("*"):
+        return [name]
+    answer = httpx.get(f"{_JAEGER}/api/services", timeout=10)
+    held = _Services.model_validate_json(answer.raise_for_status().content).data or []
+    return sorted(service for service in held if service.startswith(name[:-1]))
 
 
 def _traces_of(service: str, since: datetime, until: datetime) -> list[_Trace]:

@@ -66,7 +66,7 @@ single-writer — the Archivist's staging driver runs it, so two processes on on
 the only process that stages into it.
 
 **A knowledge base need not be a git repository.** Without `git.sync: true` in its committed
-`.xynolog/config.yaml` the Archivist runs no git, and reports no branch. A project file that says
+project file the Archivist runs no git, and reports no branch. A project file that says
 `git.sync: true` over a tree that is not a git checkout stops the Archivist at boot, naming the tree
 and the two ways out: `git init`, or `git.sync` set to `false`.
 
@@ -90,11 +90,10 @@ globally, and once scoped to its resource when it names one. See [EVENT-BUS.md](
 | `POST /given-texts` | stores a text a model is given, its instructions or the definitions of its tools, once for all who give it, under the checksum of its content; answers `{resourceId}`. 422 when the same text is recorded as the other kind | the gateway, for the same path |
 | `GET /conversations/:conversationId` | a conversation: its title, its turns and its runs, from its log; 404 when there is no such conversation | the gateway, for the same path |
 | `GET /conversations/:conversationId/runs/:runId` | one run of a model, with each step of it: what it said, the tools it called, and what each returned; 404 says whether it is the conversation or the run that is not there | the gateway, for the same path |
-| `GET /resources/:id/content` | the bytes of a resource's display, or of the representation `?checksum=` names, streamed, with its stored media type: the whole, or the range a `Range` asks for | the gateway, for `GET /resources/:id`; the Librarian and the Smelter, directly |
-| `GET /resources/:id/jsonld` | a resource's linked-data description (the answer to `browse:resource-requested`); 404 when there is no such resource | the gateway, for `GET /resources/:id/jsonld` |
+| `GET /resources/:id/content` | the representation of a resource that `?checksum=` names, or the one the read's `Accept` prefers, which is its display where that takes anything: its bytes, streamed, with its stored media type, the whole or the range a `Range` asks for; 406 where the `Accept` allows none, whose `code` says whether to come back for one. Where the `Accept` names `application/ld+json`, the resource's linked-data description: the resource and its annotations | the gateway, for `GET /resources/:id`; the Librarian and the Smelter, directly |
 | `GET /resources/:id/annotations` | a resource's annotations, the principals they mention named, and how many there are; 404 when there is no such resource | the gateway, for `GET /resources/:id/annotations`; the Smelter, directly |
 | `GET /events` | every stream of the event log that has an event, by its name (`resources/<id>`, `vocabulary`, `principals/<DID>`, `conversations/<id>`), each with the sequence number of its last event | a service that follows the record, when it starts and each time its stream opens again |
-| `GET /events/resources/:resourceId?fromSequence=N` | a resource's events from a sequence number, at most `maxEvents` of them, and the sequence number of its last event | the gateway, when a client resumes its subscription with a `lastEventId`; a service that follows the record, for what its stream did not deliver |
+| `GET /events/resources/:resourceId?fromSequence=N` | a resource's events from a sequence number, at most `maxEvents` of them, and the sequence number of its last event | the gateway, when a client resumes its subscription with a `lastEventId`, and for where a scope begins when it sends none; a service that follows the record, for what its stream did not deliver |
 | `GET /events/vocabulary?fromSequence=N` | the vocabulary's events, read the same way | a service that follows the vocabulary's log |
 | `GET /events/principals/:principalDid?fromSequence=N` | the events of one person or agent, read the same way; the DID is one segment, percent-encoded | a service that follows the principals' logs |
 | `GET /events/conversations/:conversationId?fromSequence=N` | a conversation's events, read the same way | a service that follows the conversations' logs: the Weaver |
@@ -128,16 +127,16 @@ and `gather:*`, stay on the bus. An endpoint that is none of these does not belo
 `TestExactlyOneContainerMountsTheKB` in the launcher. `/kb` is the working tree (the document's
 `root`): the resources, and the event log, where the `streams` of
 [archivist/layout.ml](https://github.com/xynolog/protocol/blob/main/definitions/tables/archivist/layout.ml)
-place it: a log for each resource, one for the vocabulary, one for each person or agent, and one for
-each conversation, in the conversation's own directory beside the files of its messages. The
-`chosenFiles` there are the places of the files the Archivist names itself: a message, a text given
-to a model, and an anchored text, which is filed by its resource and by the content it was read
-from. An event
-file anywhere else under `.xynolog/` stops the Archivist from starting, with a message that names
-the file. The views it derives from the log go to the state volume (the document's `stateHome`), at
-its top; the Librarian reads what it needs of them over the bus. No other container mounts the state
-volume either. [Where a knowledge base lives on
-disk](https://github.com/xynolog/docs/blob/main/architecture/FILESYSTEM.md) has the layout.
+place it: a log for each resource, in the resource's own directory beside its anchored texts, one for
+the vocabulary, one for each person or agent, and one for each conversation, in the conversation's own
+directory beside the files of its messages. The `chosenFiles` there are the places of the files the
+Archivist names itself: a message, a text given to a model, and an anchored text, whose name is the
+checksum of the content it was read from. An event file anywhere else in the knowledge base's folder,
+the `folder` there, stops the Archivist from starting, with a message that names the file. The views
+it derives from the log go to the state volume (the document's `stateHome`), at its top; the Librarian
+reads what it needs of them over the bus. No other container mounts the state volume either. [Where a
+knowledge base lives on disk](https://github.com/xynolog/docs/blob/main/architecture/FILESYSTEM.md)
+has the layout.
 
 ## When it starts
 

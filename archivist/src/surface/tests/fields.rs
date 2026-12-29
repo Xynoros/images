@@ -52,6 +52,19 @@ async fn what_every_upload_sends_is_missing_when_it_is_left_out_or_blank() {
     }
 }
 
+/// A name of no characters is told apart from none: it is too short.
+#[tokio::test]
+async fn a_name_left_blank_is_refused_with_the_fewest_characters_one_has() {
+    for schema in ["ResourceUpload", "MessageUpload"] {
+        let form = read(&[("name", ""), ("format", "text/markdown")]).await;
+        let refused = form.held_to(schema).expect_err("it is refused");
+        assert!(
+            refused.contains("/name: value is shorter than 1 character"),
+            "{schema}: {refused}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn an_upload_s_origin_is_recorded_as_it_is_given() {
     for origin in [

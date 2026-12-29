@@ -204,3 +204,45 @@ async fn a_report_or_a_checkpoint_of_an_attempt_that_is_not_the_senders_changes_
     );
     assert_eq!(w.queue.said(), [], "nobody is told of a checkpoint");
 }
+
+/// Its queue wrote that he has the job, and was away before it could say so.
+#[tokio::test(start_paused = true)]
+async fn whoever_registers_is_told_of_a_job_whose_assignment_was_heard_of_late() {
+    let w = World::new();
+    w.registered(BOB).await;
+    let id = w.created("res-1").await;
+    w.queue.says_of_the_next(Word::Lost);
+    w.claims(BOB).await.expect_err("the broker is away");
+
+    let again = json!({ "client": "a-client", "number": 2, "workers": [] });
+    w.queue.is_away(Some("the broker is away"));
+    assert_eq!(
+        w.sends(BOB, "job:register-workers", again.clone()).await,
+        failure("the broker is away", Some("peer-unavailable"))
+    );
+    w.queue.is_away(None);
+    let registered = w.sends(BOB, "job:register-workers", again).await;
+    assert_eq!(
+        registered.expect("it is registered"),
+        json!({ "held": [{ "jobId": id, "worker": "one", "attempt": 1 }] })
+    );
+}
+
+/// The queue wrote that his attempt is over, and was away before it could say
+/// so.
+#[tokio::test(start_paused = true)]
+async fn a_report_that_comes_too_late_to_be_recorded_delays_none_of_the_next_attempts() {
+    let w = World::new();
+    let id = w.created("res-1").await;
+    w.takes(BOB, &id, 0).await.expect("it is his");
+    w.queue.says_of_the_next(Word::Lost);
+    w.ends(BOB, &id, 1, "failed")
+        .await
+        .expect_err("the broker is away");
+    w.tells(BOB, "job:report-progress", halfway(&id, 90)).await;
+
+    w.takes(CAROL, &id, 1).await.expect("it is hers");
+    let hers = json!({ "jobId": id, "attempt": 2, "progress": { "percentage": 10 } });
+    w.tells(CAROL, "job:report-progress", hers).await;
+    assert_eq!(reached(&w, &id), 10);
+}

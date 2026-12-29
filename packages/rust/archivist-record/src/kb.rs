@@ -1,6 +1,7 @@
-//! What a knowledge base says of itself: its committed project file,
-//! `.xynolog/config.yaml`, held to `protocol/specs/src/kb-identity/ProjectConfig.json`.
+//! What a knowledge base says of itself: its committed project file, held to
+//! `protocol/specs/src/kb-identity/ProjectConfig.json`.
 
+use crate::LAYOUT;
 use serde_json::Value;
 use std::path::Path;
 use xynolog::schema_texts::{STACK_KIND_SCHEMAS, STACK_SCHEMAS};
@@ -35,7 +36,7 @@ pub struct Committed {
 /// its schema is refused, each place named; a tree without one is named by its
 /// directory, and declares no identity.
 pub fn committed(root: &Path) -> Result<Committed, String> {
-    let yaml = root.join(".xynolog").join("config.yaml");
+    let yaml = root.join(&LAYOUT.project_file);
     match std::fs::read_to_string(&yaml) {
         Ok(text) => from_yaml(&yaml, &text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Committed {
@@ -100,9 +101,9 @@ mod tests {
         let root = std::env::temp_dir()
             .join(format!("kb-{}", uuid::Uuid::new_v4()))
             .join(dir);
-        std::fs::create_dir_all(root.join(".xynolog")).unwrap();
+        std::fs::create_dir_all(root.join(&LAYOUT.folder)).unwrap();
         if let Some(text) = config {
-            std::fs::write(root.join(".xynolog").join("config.yaml"), text).unwrap();
+            std::fs::write(root.join(&LAYOUT.project_file), text).unwrap();
         }
         root
     }

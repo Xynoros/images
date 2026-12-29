@@ -69,7 +69,7 @@ impl Content {
 }
 
 /// A checksum as a representation states it.
-fn hexadecimal(digest: impl AsRef<[u8]>) -> String {
+pub(crate) fn hexadecimal(digest: impl AsRef<[u8]>) -> String {
     let digits = digest.as_ref().iter();
     digits.map(|byte| format!("{byte:02x}")).collect()
 }
@@ -103,15 +103,17 @@ pub(crate) enum NotGiven {
 
 impl Giving<'_> {
     /// Reads `content` while it is awaited, and adds what it comes to, in
-    /// place of the text `replaces` names.
+    /// place of the text `replaces` names. `language` is the tag the resource
+    /// states of it, if any.
     pub(crate) async fn text(
         &self,
         content: Content,
+        language: Option<&str>,
         replaces: Option<String>,
         awaiting: &dyn Awaiting,
     ) -> Result<Given, NotGiven> {
         let extraction = match content.pdf {
-            Some(pdf) => self.readers.extract(pdf, awaiting).await,
+            Some(pdf) => self.readers.extract(pdf, language, awaiting).await,
             None => Ok(Extraction::Read {
                 outcome: ExtractionOutcome::ExtractionDeclined(ExtractionDeclined::new(
                     ExtractionDeclinedReason::TooLarge,
@@ -194,14 +196,18 @@ struct GivingText<'a> {
     reports: Reports,
 }
 
+/// A display that is to be given a text, as the record has it.
+struct Wanted {
+    checksum: Option<String>,
+    /// The tag of the language it is in, which its images are read in.
+    language: Option<String>,
+    /// The text it has, which the new one is in place of.
+    text: Option<String>,
+}
+
 /// What the record says of the resource of a job for a text.
 enum Looked {
-    /// Its display is to be given a text.
-    Wanting {
-        checksum: Option<String>,
-        /// The text it has, which the new one is in place of.
-        text: Option<String>,
-    },
+    Wanting(Wanted),
     /// There is nothing to do, and of which content that is said, where the
     /// record names one.
     Nothing(Became, Option<String>),
@@ -210,8 +216,8 @@ enum Looked {
 impl GivingText<'_> {
     /// Does it, and with that makes no more reports.
     async fn done(self) -> Result<Ended<YieldJobResult>, WorkError> {
-        let (checksum, text) = match self.looked().await? {
-            Looked::Wanting { checksum, text } => (checksum, text),
+        let wanted = match self.looked().await? {
+            Looked::Wanting(wanted) => wanted,
             Looked::Nothing(became, content) => return Ok(ended_as(became, content)),
         };
         if !self.still_waits() {
@@ -222,29 +228,24 @@ impl GivingText<'_> {
             10.0,
             JobProgressMessage::JobProgressLoading(loading),
         ));
-        self.reports
-            .while_awaiting(self.given(checksum, text))
-            .await
+        self.reports.while_awaiting(self.given(wanted)).await
     }
 
-    /// Gives the text of the display, whose bytes come to `checksum` and which
-    /// has `text`, by what the record says.
-    async fn given(
-        &self,
-        checksum: Option<String>,
-        mut text: Option<String>,
-    ) -> Result<Ended<YieldJobResult>, WorkError> {
+    /// Gives the text of the display, which was `wanted` as the record had it.
+    async fn given(&self, mut wanted: Wanted) -> Result<Ended<YieldJobResult>, WorkError> {
         let content = self.displayed().await?;
         let read = content.checksum.clone();
-        if checksum.as_ref() != Some(&read) {
+        if wanted.checksum.as_ref() != Some(&read) {
             // It was given other content since, or its file was written to and the record has yet to say so.
-            text = match self.looked().await? {
+            wanted = match self.looked().await? {
                 Looked::Nothing(became, _) => return Ok(ended_as(became, Some(read))),
-                Looked::Wanting { checksum, text } if checksum.as_ref() == Some(&read) => text,
-                Looked::Wanting { .. } => return Ok(ended_as(Became::ContentUnrecorded, None)),
+                Looked::Wanting(now) if now.checksum.as_ref() == Some(&read) => now,
+                Looked::Wanting(_) => return Ok(ended_as(Became::ContentUnrecorded, None)),
             };
         }
-        match self.giving.text(content, text, self).await {
+        let language = wanted.language.as_deref();
+        let giving = self.giving.text(content, language, wanted.text, self);
+        match giving.await {
             Ok(Given::Added(ExtractionOutcome::ExtractedText(_))) => {
                 Ok(ended_as(Became::Added, Some(read)))
             }
@@ -304,6 +305,7 @@ impl GivingText<'_> {
         let resource = described(self.giving.client, self.giving.resource_id).await?;
         let display = primary_representation(&resource);
         let checksum = display.and_then(|display| display.checksum.clone());
+        let language = display.and_then(|display| display.language.clone());
         let is_wanted = |display: &Representation| {
             base_media_type(&display.media_type) == self.params.media_type.as_str()
         };
@@ -314,7 +316,11 @@ impl GivingText<'_> {
         Ok(if text.is_some() && text != self.params.replaces {
             Looked::Nothing(Became::AlreadyThere, checksum)
         } else {
-            Looked::Wanting { checksum, text }
+            Looked::Wanting(Wanted {
+                checksum,
+                language,
+                text,
+            })
         })
     }
 

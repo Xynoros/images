@@ -1,4 +1,4 @@
-use super::{Answer, answer, served};
+use super::{Answer, Which, answer, served};
 use crate::serve::serve;
 use axum::Router;
 use axum::http::{HeaderMap, HeaderValue, header};
@@ -7,6 +7,15 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use xynolog_logging::testing::{logged_by, logging};
+
+/// The one file of a resource, of this media type.
+fn of(media_type: &str) -> Which<'_> {
+    Which {
+        media_type,
+        checksum: None,
+        by_accept: true,
+    }
+}
 
 fn asked(range: &'static str) -> HeaderMap {
     HeaderMap::from_iter([(header::RANGE, HeaderValue::from_static(range))])
@@ -87,9 +96,9 @@ async fn a_file_cut_short_as_it_is_read_ends_the_answer_before_its_length() {
 
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("it listens");
     let address = listener.local_addr().expect("the listener has an address");
-    let of = path.clone();
+    let at = path.clone();
     let read = move || async move {
-        served("res-1", of, "video/mp4", &HeaderMap::new())
+        served("res-1", at, of("video/mp4"), &HeaderMap::new())
             .await
             .expect("the file is opened")
     };
@@ -140,7 +149,7 @@ fn a_file_cut_short_as_it_is_read_is_logged_once_with_its_resource() {
 async fn a_media_type_that_cannot_be_stated_is_a_read_that_fails() {
     let path = std::env::temp_dir().join(format!("xynolog-file-{}", uuid::Uuid::new_v4()));
     std::fs::write(&path, "a text").expect("the file is made");
-    let read = served("res-1", path.clone(), "text/plain\n", &HeaderMap::new()).await;
+    let read = served("res-1", path.clone(), of("text/plain\n"), &HeaderMap::new()).await;
     std::fs::remove_file(&path).expect("the file is removed");
     assert!(read.is_err());
 }

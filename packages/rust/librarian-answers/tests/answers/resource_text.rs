@@ -35,7 +35,7 @@ fn served(data: &[u8], content_type: &str) -> Served {
 /// A knowledge base that says this of the resource's text, in turn.
 fn saying(texts: &[Text]) -> Texts {
     let mut saying = Texts::none();
-    saying.says(R1, &checksum(R1), texts);
+    saying.says(R1, texts);
     saying
 }
 
@@ -262,13 +262,9 @@ async fn a_request_that_has_waited_its_bound_out_still_reads_a_text_whose_bytes_
     let smelt = SmeltProgress::new();
     smelt.noted(&id("res-2"), &checksum("res-2"), Indexed);
     let mut texts = Texts::none();
-    texts.says(R1, &checksum(R1), &[Text::NotYet]);
-    texts.says(
-        "res-2",
-        &checksum("res-2"),
-        &[Text::NotYet, extracted("Decided before")],
-    );
-    texts.says("res-3", &checksum("res-3"), &[Text::NotYet]);
+    texts.says(R1, &[Text::NotYet]);
+    texts.says("res-2", &[Text::NotYet, extracted("Decided before")]);
+    texts.says("res-3", &[Text::NotYet]);
     let content = Served::default();
     let settling = &mut Settling::within(&smelt, SETTLE);
     let began = tokio::time::Instant::now();

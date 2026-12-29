@@ -13,8 +13,8 @@
 #      Prompt is START_BOUND_MS, from spawning its command to its exit,
 #      measured inside the container.
 #   4. The Worker's alone: it has the `xynolog-pdfium` program, which loads
-#      PDFium and says which one it is; and the `tesseract` program, with its
-#      English data.
+#      PDFium and says which one it is; and the `tesseract` program, with the
+#      data of every language packages/rust/tesseract/languages.json names.
 #
 # Run by the local-build session once every image is built, so nothing else builds
 # while it times the refusal, and by the image publish workflow before it
@@ -106,9 +106,16 @@ if ! listed=$("$RT" run --rm $LAUNCHED_WITH --entrypoint /bin/sh "$IMAGE" -c 'te
   echo "$listed"
   exit 1
 fi
-if ! echo "$listed" | grep -qx eng; then
-  echo "✗ $IMAGE has the tesseract program, and no English data for it:"
-  echo "$listed"
-  exit 1
-fi
-echo "✓ $IMAGE has the tesseract program with its English data: $(echo "$listed" | head -1)"
+languages=$(python3 -c '
+import json, sys
+languages = json.load(open(sys.argv[1]))["languages"]
+print("\n".join(name for data in languages.values() for name in data))
+' "$(dirname "$0")/../packages/rust/tesseract/languages.json")
+for name in $languages; do
+  if ! echo "$listed" | grep -qx "$name"; then
+    echo "✗ $IMAGE has the tesseract program, and no $name data for it:"
+    echo "$listed"
+    exit 1
+  fi
+done
+echo "✓ $IMAGE has the tesseract program with the data of every language: $(echo "$listed" | head -1)"
