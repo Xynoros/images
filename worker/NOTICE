@@ -24,17 +24,19 @@ components:
     The image's own record names every package it has of Alpine (`apk info`),
     and the license Alpine states for each (`apk info --license <name>`).
     busybox and others are under the GPL, version 2.0, whose text is beside
-    this file, in GPL-2.0.txt. The source of each package is Alpine's
-    (https://gitlab.alpinelinux.org/alpine/aports), at the commit it was built
-    from, which is the line `c:` of its entry in /lib/apk/db/installed.
+    this file, in GPL-2.0.txt.
+    Alpine's recipe and patches for each package are in its repository
+    (https://gitlab.alpinelinux.org/alpine/aports), at the commit the package
+    was built from, which is the line `c:` of its entry in
+    /lib/apk/db/installed. The recipe names the original source, which Alpine
+    keeps at https://distfiles.alpinelinux.org/distfiles/, in the folder of
+    the release of Alpine that /etc/alpine-release names.
   tini - MIT License
   libgcc (the GCC runtime, libgcc_s.so.1, which the `xynolog-pdfium` program unwinds through) - GPL-3.0-or-later WITH GCC-exception-3.1 License
     Installed as Alpine Linux packages it. The GPL's text, version 3.0, is
     beside this file, in GPL-3.0.txt. The GCC Runtime Library Exception
     leaves a program linked against it under its own license. Its source is
-    Alpine's (https://gitlab.alpinelinux.org/alpine/aports), at the release
-    of Alpine the image is built on, which /etc/alpine-release in the image
-    names.
+    where Alpine Linux's entry above says.
 
   Typst (typesetting compiler, v0.15.1) - Apache-2.0 License
     The Typst Project Developers - https://github.com/typst/typst
@@ -60,9 +62,7 @@ components:
     Worker runs `tesseract` as a program of its own. glib, pango and others
     are under the LGPL, version 2.1, whose text is beside this file, in
     LGPL-2.1.txt. The source of each package, and of Tesseract as packaged,
-    is Alpine's (https://gitlab.alpinelinux.org/alpine/aports), at the
-    release of Alpine the image is built on, which /etc/alpine-release in the
-    image names.
+    is where Alpine Linux's entry above says.
   tesseract-ocr-data-eng (the English language data Tesseract reads with) - Apache-2.0 License
     Installed as Alpine Linux packages it.
   tessdata-fast (the data Tesseract reads every other language with) - Apache-2.0 License
