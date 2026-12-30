@@ -3,7 +3,7 @@ name = "xynolog-supervisor"
 edition = "2024"
 publish = false
 license = "Apache-2.0"
-description = "The supervisor every Xynolog service image runs its service under when the launcher asks it to: it restarts a service that dies, kills one that hangs, gives up on one that refuses to boot, and passes a stop on."
+description = "What every Xynolog service image starts its service with, and checks its health with. When the launcher asks it to, it stays as the supervisor: it restarts a service that dies, kills one that hangs, gives up on one that refuses to boot, and passes a stop on."
 
 [[bin]]
 name = "xynolog-supervisor"
