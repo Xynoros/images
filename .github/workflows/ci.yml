@@ -20,14 +20,13 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Every commit of a pull request is signed off by its author (the org's
-  # CONTRIBUTING.md).
+  # Every commit of a pull request is signed off by its author.
   dco:
-    uses: xynolog/.github/.github/workflows/dco.yml@b3dcbb9f9db37476c2bd259711ebaac6df777fbf
+    uses: Xynoros/.github/.github/workflows/dco.yml@93485ff5a66e5cbdfee09b08d6955184778103de
 
-  # On a push to main, the repository's labels become the org's seven.
+  # On a push to main, the repository's labels become the shared ones.
   labels:
-    uses: xynolog/.github/.github/workflows/labels.yml@74c9e842355cdb0bafd0ce23fa6f7b9cc8bf6d37
+    uses: Xynoros/.github/.github/workflows/labels.yml@93485ff5a66e5cbdfee09b08d6955184778103de
     permissions:
       issues: write
 

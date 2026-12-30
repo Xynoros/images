@@ -32,7 +32,7 @@ jobs:
     needs: version
     permissions:
       contents: read
-    uses: xynolog/.github/.github/workflows/release-tag.yml@8e5e3b02c34517d3f8b49645330930983d07b7ac
+    uses: Xynoros/.github/.github/workflows/release-tag.yml@93485ff5a66e5cbdfee09b08d6955184778103de
     with:
       tags: ${{ needs.version.outputs.tag }}
 
