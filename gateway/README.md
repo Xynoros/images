@@ -9,7 +9,7 @@ knowledge base's did:web domain made safe for a name
 
 | | |
 | --- | --- |
-| Image | `ghcr.io/xynolog/xynolog-gateway` |
+| Image | `ghcr.io/xynoros/xynolog-gateway` |
 | Port | 4000 |
 | Command | `/usr/local/bin/xynolog-gateway --config /etc/xynolog/gateway.json` |
 | Code | Rust: [src](src) in this directory, and its crates [gateway-routes](../packages/rust/gateway-routes/README.md), [gateway-signal](../packages/rust/gateway-signal/README.md) and [gateway-nats](../packages/rust/gateway-nats/README.md) |
@@ -90,7 +90,7 @@ container run -d --name xynolog-<kb>-gateway \
   --env XYNOLOG_OIDC_CLIENT_SECRET=<secret> \
   --env JWT_SECRET=<key> \
   --env XYNOLOG_SUPERVISE=1 \
-  ghcr.io/xynolog/xynolog-gateway:latest
+  ghcr.io/xynoros/xynolog-gateway:latest
 ```
 
 The state volume holds only the supervisor's events log; the gateway itself writes nothing to
@@ -203,7 +203,7 @@ From the repository root:
 make gateway
 ```
 
-It is tagged `ghcr.io/xynolog/xynolog-gateway:local`. The images it is built from, the Rust
+It is tagged `ghcr.io/xynoros/xynolog-gateway:local`. The images it is built from, the Rust
 toolchain's and the one it runs on, are arguments of the Dockerfile, each named for its entry in
 [`ci-images.json`](../ci-images.json), and the publish workflow takes the same ones
 ([`scripts/image_arguments.py`](../scripts/image_arguments.py)). The

@@ -11,7 +11,7 @@ serves every knowledge base on its list at once, each apart from the others.
 
 | | |
 | --- | --- |
-| Image | `ghcr.io/xynolog/xynolog-worker` |
+| Image | `ghcr.io/xynoros/xynolog-worker` |
 | Port | 24100 (`/health`, and nothing else) |
 | Command | `/usr/local/bin/xynolog-worker --config /etc/xynolog/worker.json` |
 | Code | Rust: [src](src) in this directory, and its crates [worker-agent](../packages/rust/worker-agent/README.md), [worker-jobs](../packages/rust/worker-jobs/README.md), [pdf-text](../packages/rust/pdf-text/README.md), [pdfium-reader](../packages/rust/pdfium-reader/README.md), [tesseract](../packages/rust/tesseract/README.md) and [typst](../packages/rust/typst/README.md); and the program [pdfium](../packages/rust/pdfium/README.md) |
@@ -341,7 +341,7 @@ From the repository root:
 make worker
 ```
 
-It is tagged `ghcr.io/xynolog/xynolog-worker:local`. The images it is built from, the Rust
+It is tagged `ghcr.io/xynoros/xynolog-worker:local`. The images it is built from, the Rust
 toolchain's and the one it runs on, are arguments of the Dockerfile, each named for its entry in
 [`ci-images.json`](../ci-images.json), and the publish workflow takes the same ones
 ([`scripts/image_arguments.py`](../scripts/image_arguments.py)). The
