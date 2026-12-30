@@ -137,7 +137,7 @@ checksum of the content it was read from. An event file anywhere else in the kno
 the `folder` there, stops the Archivist from starting, with a message that names the file. The views
 it derives from the log go to the state volume (the document's `stateHome`), at its top; the Librarian
 reads what it needs of them over the bus. No other container mounts the state volume either. [Where a
-knowledge base lives on disk](https://github.com/xynolog/docs/blob/main/architecture/FILESYSTEM.md)
+knowledge base lives on disk](https://github.com/xynoros/docs/blob/main/architecture/FILESYSTEM.md)
 has the layout.
 
 ## When it starts
@@ -212,8 +212,8 @@ that names the document it cannot read.
 
 - [Librarian](../librarian) — the deliberate pair: the Archivist holds the record and answers
   *"what is there?"*; the Librarian searches it and answers *"what is relevant?"*
-- [Knowledge System](https://github.com/xynolog/docs/blob/main/architecture/KNOWLEDGE-SYSTEM.md) — the actors and the stores
-- [Where a knowledge base lives on disk](https://github.com/xynolog/docs/blob/main/architecture/FILESYSTEM.md) — the working
+- [Knowledge System](https://github.com/xynoros/docs/blob/main/architecture/KNOWLEDGE-SYSTEM.md) — the actors and the stores
+- [Where a knowledge base lives on disk](https://github.com/xynoros/docs/blob/main/architecture/FILESYSTEM.md) — the working
   tree, the event log, and what is derived from them
-- [Service catalog](https://github.com/xynolog/docs/blob/main/operator/services/OVERVIEW.md) — what it mounts and reaches, beside
+- [Service catalog](https://github.com/xynoros/docs/blob/main/operator/services/OVERVIEW.md) — what it mounts and reaches, beside
   the other services
