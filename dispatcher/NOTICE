@@ -13,9 +13,13 @@ components:
     The image's own record names every package it has of Alpine (`apk info`),
     and the license Alpine states for each (`apk info --license <name>`).
     busybox and others are under the GPL, version 2.0, whose text is beside
-    this file, in GPL-2.0.txt. The source of each package is Alpine's
-    (https://gitlab.alpinelinux.org/alpine/aports), at the commit it was built
-    from, which is the line `c:` of its entry in /lib/apk/db/installed.
+    this file, in GPL-2.0.txt.
+    Alpine's recipe and patches for each package are in its repository
+    (https://gitlab.alpinelinux.org/alpine/aports), at the commit the package
+    was built from, which is the line `c:` of its entry in
+    /lib/apk/db/installed. The recipe names the original source, which Alpine
+    keeps at https://distfiles.alpinelinux.org/distfiles/, in the folder of
+    the release of Alpine that /etc/alpine-release names.
   tini - MIT License
 
   Rust crates compiled into the dispatcher binary and the supervisor (from crates.io):
