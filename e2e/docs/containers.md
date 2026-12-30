@@ -18,7 +18,7 @@ runs its gateway as `xynolog-example.org-my-kb-gateway`. Ollama
 and Jaeger are shared by every knowledge base, and keep
 `xynolog-<name>`. So are the workers, each `xynolog-worker-<name>`; the
 knowledge base's own is `xynolog-worker-local`. See
-[the launcher's names](https://github.com/xynolog/docs/blob/main/operator/services/OVERVIEW.md#the-launchers-names).
+[the launcher's names](https://github.com/xynoros/docs/blob/main/operator/services/OVERVIEW.md#the-launchers-names).
 
 **Key fact:** `make build` builds every image of this checkout and tags them
 `ghcr.io/xynolog/xynolog-<service>:local`. It pushes nothing. `make <service>`
