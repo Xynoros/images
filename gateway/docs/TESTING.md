@@ -30,7 +30,7 @@ on the plane.
 | `scripts/check-image-crates.mjs` | Every crate it links is under a permitted licence, and credited in the image's NOTICE; every crate that compiles native code in says what, and a library under a licence of its own is credited too |
 | `cargo deny` ([deny.toml](../../packages/rust/deny.toml); CI's crates job, on every run) | Every crate comes from crates.io, named by a version, not a wildcard |
 | `build-tools/advisories.py` ([advisories.toml](../../advisories.toml); CI's advisories job, on every run) | No crate the workspace locks has a published advisory, except those ignored with a reason, and an ignore that stops matching fails |
-| `scripts/check-gateway-image.sh` | The built image carries no source and serves `/api/health` within its start bound |
+| `scripts/check-gateway-image.sh` (CI's images jobs, on every run, and before an image is published) | The built image carries no source and serves `/api/health` within its start bound |
 
 ## Running it
 

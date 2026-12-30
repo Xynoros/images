@@ -13,9 +13,7 @@
 #      gateway/Dockerfile declares, read from there rather than restated,
 #      so this check cannot probe an address the healthcheck does not.
 #
-# Run by the local-build session once every image is built, so nothing else builds
-# while it times the start, and by the image publish workflow before it
-# pushes, in a job that builds this image alone.
+# check-service-image.sh runs it, in CI and before an image is published.
 set -eu
 
 IMAGE="${1:?usage: check-gateway-image.sh <image> [runtime]}"
