@@ -1,3 +1,4 @@
+# check=skip=InvalidDefaultArgInFrom
 # The weaver image: the Weaver's binary, built here from the repository, and
 # nothing of its source: no .rs, no Cargo files, no target/, no toolchain, no
 # protocol/specs/ (the spec is compiled into the binary), and no Node. Nothing

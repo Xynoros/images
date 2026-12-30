@@ -1,3 +1,4 @@
+# check=skip=InvalidDefaultArgInFrom
 # The dispatcher image: the binary, built here from the repository, and nothing
 # of its source — no .rs, no Cargo files, no target/, no toolchain, no protocol/specs/
 # (the spec is compiled into the binary), and no Node. Nothing is built,

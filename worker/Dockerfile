@@ -1,3 +1,4 @@
+# check=skip=InvalidDefaultArgInFrom
 # The Worker's image, built from the repository root. worker/README.md says what
 # it carries. scripts/image_arguments.py prints the images it is built from,
 # each an argument with no default.

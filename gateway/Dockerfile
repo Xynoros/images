@@ -1,3 +1,4 @@
+# check=skip=InvalidDefaultArgInFrom
 # The gateway image: the binary, built here from the repository, and nothing
 # of its source — no .rs, no Cargo files, no target/, no toolchain, no protocol/specs/
 # (the spec is compiled into the binary). Nothing is built, installed or
