@@ -13,7 +13,7 @@ set -euo pipefail
 flags=()
 for argument in "$@"; do
   reference="${argument#*=}"
-  [[ "$reference" == ghcr.io/xynolog/ci-images:* ]] || continue
+  [[ "$reference" == ghcr.io/xynoros/ci-images:* ]] || continue
   layout="$RUNNER_TEMP/ci-images/${reference##*:}"
   if [[ ! -d "$layout" ]]; then
     mkdir -p "$layout.partial"

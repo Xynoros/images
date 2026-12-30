@@ -1,6 +1,6 @@
 [submodule "build-tools"]
 	path = build-tools
-	url = https://github.com/xynolog/build-tools.git
+	url = https://github.com/Xynoros/build-tools.git
 [submodule "cli"]
 	path = cli
 	url = https://github.com/xynolog/cli.git
