@@ -41,9 +41,10 @@ bash "$ROOT/build-tools/checkout-protocol.sh" "$bundle" "$ROOT/protocol"
 cargo="xynolog-locked-down-cargo-$$"
 worker="xynolog-locked-down-worker-$$"
 capable="xynolog-locked-down-capable-$$"
+program="xynolog-locked-down-program-$$"
 work="$(mktemp -d "${TMPDIR:-/tmp}/xynolog-locked-down.XXXXXX")"
 remove() {
-  docker rm --force "$cargo" "$worker" "$capable" >/dev/null 2>&1 || true
+  docker rm --force "$cargo" "$worker" "$capable" "$program" >/dev/null 2>&1 || true
   rm -rf "$work"
 }
 trap remove EXIT
@@ -84,7 +85,8 @@ mapfile -t tests < <(sed -n 's/^ *Executable .*(\(\/target\/.*\))$/\1/p' "$work/
 }
 
 # The program that the tests of PDFium run is the image's own.
-docker run --rm --entrypoint cat "$worker_image" /usr/local/bin/xynolog-pdfium >"$work/xynolog-pdfium"
+docker create --name "$program" "$worker_image" >/dev/null
+docker cp "$program:/usr/local/bin/xynolog-pdfium" "$work/xynolog-pdfium"
 chmod 0755 "$work/xynolog-pdfium"
 
 port=9999

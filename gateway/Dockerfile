@@ -118,9 +118,9 @@ COPY packages/rust/worker-jobs/src packages/rust/worker-jobs/src
 WORKDIR /build/packages/rust
 RUN cargo chef prepare --recipe-path /recipe.json
 
-# The supervisor (packages/rust/supervisor), which boot.sh runs the service
-# under when the launcher sets XYNOLOG_SUPERVISE: built here alone, static, so
-# every Rust image carries the same program, whatever its own builder links.
+# The supervisor (packages/rust/supervisor), which tini starts, and which
+# checks the service's health: built here alone, static, so every Rust image
+# carries the same program, whatever its own builder links.
 # Its dependencies compile first, from the recipe, and the binary after, from
 # the source. No --locked on the cook, for the reason the builder gives; the
 # build is --locked against the repository's Cargo.lock.
@@ -157,28 +157,24 @@ RUN cargo auditable build --release --locked -p xynolog-archivist -p xynolog-dis
     rm -rf target
 
 FROM ${RUNTIME_IMAGE}
-# Alpine, with its fixes, and the packages the image has of it
+# What the image has beside the service, and its user, by the uid that the
+# launcher's state mount is written as
 # (shared/runtime/Dockerfile).
 
-# The uid the launcher's state mount is written as, as in every service image.
-RUN addgroup --system --gid 1001 xynolog && \
-    adduser --system --uid 1001 --ingroup xynolog --home /home/xynolog xynolog
-
 COPY --from=builder /xynolog-gateway /usr/local/bin/xynolog-gateway
-COPY LICENSE shared/GPL-2.0.txt gateway/NOTICE /home/xynolog/
-COPY --from=supervisor /xynolog-supervisor /usr/local/bin/supervise
-COPY shared/boot.sh /usr/local/bin/boot.sh
+COPY LICENSE gateway/NOTICE /home/xynolog/
+COPY --from=supervisor --chmod=0711 /xynolog-supervisor /usr/local/bin/supervise
 
 USER xynolog
 
 EXPOSE 4000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-  CMD wget -q -O /dev/null http://localhost:4000/api/health || exit 1
+  CMD ["/usr/local/bin/supervise", "--probe"]
 
 ENV SUPERVISE_NAME=gateway \
     SUPERVISE_PROBE=http://localhost:4000/api/health
-ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/boot.sh"]
+ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/supervise"]
 # --config names where the launcher mounts the gateway's document; the
 # launcher's census (TestConfigDocumentsAreWhereTheImagesLook) reads it here.
 CMD ["/usr/local/bin/xynolog-gateway", "--config", "/etc/xynolog/gateway.json"]

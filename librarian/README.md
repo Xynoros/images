@@ -153,10 +153,12 @@ that does not serve an actor's model, and a port it cannot listen on.
 
 ## What the image carries
 
-The binary, at `/usr/local/bin/xynolog-librarian`, on Alpine, with `tini` and the shared
-`boot.sh` and supervisor. It runs as the user `xynolog`, carries no source, and builds,
-installs or fetches nothing at start. The image also carries the model catalogue, at
-`/usr/share/xynolog/model-catalogue.json`, the path the launcher writes into `modelCatalogue`.
+The binary, at `/usr/local/bin/xynolog-librarian`, with `tini` and the shared
+[supervisor](../packages/rust/supervisor/README.md). Of Alpine it has only what those need
+(`shared/runtime/Dockerfile`): no shell, and nothing to install a package with. It runs as the
+user `xynolog`, carries no source, and builds, installs or fetches nothing at start. The image
+also carries the model catalogue, at `/usr/share/xynolog/model-catalogue.json`, the path the
+launcher writes into `modelCatalogue`.
 
 **Every store's reader and every provider's driver is in the binary**, so the image is not
 rebuilt to be pointed at another:

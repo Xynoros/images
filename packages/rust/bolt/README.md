@@ -42,7 +42,10 @@ configuration: a caller hands it plain values.
 - **A private certificate authority** is trusted by adding it to the
   system's certificates of the container the client runs in, and in no
   other way: the client is never handed one.
-  - On Alpine, which the services' images run on, that is
+  - On a service's image, which has nothing to add one with, that is a file
+    mounted over `/etc/ssl/certs/ca-certificates.crt`: the certificates that
+    file has in the image, and the certificate authority's, PEM-encoded.
+  - On Alpine it is
     `apk add ca-certificates`, then copying the certificate authority,
     PEM-encoded, to `/usr/local/share/ca-certificates/<name>.crt`, then
     running `update-ca-certificates`. `alpine:3.25` ships only

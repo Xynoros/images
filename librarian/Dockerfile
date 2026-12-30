@@ -119,9 +119,9 @@ COPY packages/rust/worker-jobs/src packages/rust/worker-jobs/src
 WORKDIR /build/packages/rust
 RUN cargo chef prepare --recipe-path /recipe.json
 
-# The supervisor (packages/rust/supervisor), which boot.sh runs the service
-# under when the launcher sets XYNOLOG_SUPERVISE: built here alone, static, so
-# every Rust image carries the same program, whatever its own builder links.
+# The supervisor (packages/rust/supervisor), which tini starts, and which
+# checks the service's health: built here alone, static, so every Rust image
+# carries the same program, whatever its own builder links.
 # Its dependencies compile first, from the recipe, and the binary after, from
 # the source. No --locked on the cook, for the reason the builder gives; the
 # build is --locked against the repository's Cargo.lock.
@@ -158,17 +158,12 @@ RUN cargo auditable build --release --locked -p xynolog-archivist -p xynolog-dis
     rm -rf target
 
 FROM ${RUNTIME_IMAGE}
-# Alpine, with its fixes, and the packages the image has of it
-# (shared/runtime/Dockerfile).
-
-# The uid every service image runs as. The Librarian mounts nothing: what it
-# reads of the record and of its principals' profiles it asks the Archivist
-# on the bus.
-RUN addgroup --system --gid 1001 xynolog && \
-    adduser --system --uid 1001 --ingroup xynolog --home /home/xynolog xynolog
+# What the image has beside the service, its user among it
+# (shared/runtime/Dockerfile). The Librarian mounts nothing: what it reads of
+# the record and of its principals' profiles it asks the Archivist on the bus.
 
 COPY --from=builder /xynolog-librarian /usr/local/bin/xynolog-librarian
-COPY LICENSE shared/GPL-2.0.txt librarian/NOTICE /home/xynolog/
+COPY LICENSE librarian/NOTICE /home/xynolog/
 
 # The model catalogue: what models.dev says each model of Google, OpenAI and
 # Together can take, which those providers' own APIs do not say. A model of one
@@ -180,19 +175,18 @@ COPY LICENSE shared/GPL-2.0.txt librarian/NOTICE /home/xynolog/
 # it.
 COPY packages/rust/inference/catalogue/model-catalogue.json /usr/share/xynolog/model-catalogue.json
 COPY packages/rust/inference/catalogue/model-catalogue.LICENSE /usr/share/xynolog/model-catalogue.LICENSE
-COPY --from=supervisor /xynolog-supervisor /usr/local/bin/supervise
-COPY shared/boot.sh /usr/local/bin/boot.sh
+COPY --from=supervisor --chmod=0711 /xynolog-supervisor /usr/local/bin/supervise
 
 USER xynolog
 
 EXPOSE 24104
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
-  CMD wget -q -O /dev/null http://localhost:24104/health || exit 1
+  CMD ["/usr/local/bin/supervise", "--probe"]
 
 ENV SUPERVISE_NAME=librarian \
     SUPERVISE_PROBE=http://localhost:24104/health
-ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/boot.sh"]
+ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/supervise"]
 # --config names where the launcher mounts the Librarian's document; the
 # launcher's census (TestConfigDocumentsAreWhereTheImagesLook) reads it here.
 CMD ["/usr/local/bin/xynolog-librarian", "--config", "/etc/xynolog/librarian.json"]

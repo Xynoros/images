@@ -182,10 +182,17 @@ echo "NATS: $nats_image"
 test_image() {
   echo "xynolog-service-suite-$1:local"
 }
-# test_stage <suite>: the stage of the Dockerfile its image is, by whether the
-# suite starts the writers of the stores too.
+# test_stage <suite>: the stage of the Dockerfile its image is: one with the
+# writers of the stores, where the suite starts them, and one with a shell for
+# the script the Archivist's writes.
 test_stage() {
-  if [[ -n "$(started "$1")" ]]; then echo with-writers; else echo suite; fi
+  if [[ -n "$(started "$1")" ]]; then
+    echo with-writers
+  elif [[ "$1" == archivist ]]; then
+    echo with-a-shell
+  else
+    echo suite
+  fi
 }
 for index in "${!suites[@]}"; do
   suite="${suites[$index]}"
@@ -248,13 +255,13 @@ if [[ "$needed" == *" neo4j "* ]]; then
     "$neo4j_image" >/dev/null
 fi
 
-# ready <suite> <store>: whether the store says it is ready within the
-# seconds it is given, asked from the suite's test image on the run's
+# ready <store>: whether the store says it is ready within the seconds it is
+# given, asked from the packages' image, which has a shell, on the run's
 # network. Its answer is fetched with the store's wget arguments, and must be
 # a success that holds what the store's holds names. A store that is not
 # ready is named, with its log, and its last answer.
 ready() {
-  local suite="$1" store="$2" container seconds holds
+  local store="$1" container seconds holds
   local -a fetch
   case "$store" in
     qdrant)
@@ -271,7 +278,7 @@ ready() {
         --post-data '{"statement":"RETURN 1"}' "http://$neo4j:7474/db/$database/query/v2")
       ;;
   esac
-  docker run --rm "${launched_with[@]}" --network "$network" "$(test_image "$suite")" sh -euc '
+  docker run --rm "${launched_with[@]}" --network "$network" "$packages_image" sh -euc '
     holds="$2"
     deadline=$(($(date +%s) + $1))
     shift 2
@@ -293,7 +300,7 @@ ready() {
 run() {
   local suite="$1" store environment=()
   for store in $(stores "$suite"); do
-    ready "$suite" "$store" || return 1
+    ready "$store" || return 1
     case "$store" in
       qdrant) environment+=(--env "QDRANT_HOST=$qdrant" --env "QDRANT_API_KEY=$key") ;;
       neo4j) environment+=(--env "NEO4J_HOST=$neo4j" --env "NEO4J_PASSWORD=$key") ;;

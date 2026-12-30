@@ -40,19 +40,19 @@ things, each of which needs the others:
 
 - **What holds a key hides from its own user** (`hide_from_its_user`), so that
   Linux lets no other process of that user's read its variables or its memory. A
-  service does it before anything else, and so does its supervisor. What isn't
-  ours, `tini`, the shell and `wget`, is a file the user may run and not read
-  (`shared/runtime/Dockerfile`). Linux hides a program whose starter may not read
-  its file, so the container is started with no capability, which is what
-  `--cap-drop ALL` asks for: xynolog's launcher does so on Docker
-  (`scripts/launched-with.sh`), and whoever starts the image without it should.
-  The machine must not set `fs.suid_dumpable` to 1, a setting for debugging that
-  no container can change.
+  service does it before anything else, and so does its supervisor, which checks
+  the service's health too. What isn't ours, `tini`, is a file the user may run
+  and not read (`shared/runtime/fill.sh`), and so is the supervisor. Linux hides a
+  program whose starter may not read its file, so the container is started with no
+  capability, which is what `--cap-drop ALL` asks for: xynolog's launcher does so
+  on Docker (`scripts/launched-with.sh`), and whoever starts the image without it
+  should. The machine must not set `fs.suid_dumpable` to 1, a setting for
+  debugging that no container can change.
 - **The program has no capability**, which would let it read them all the same,
   and what it starts gains none. Where a container gives its processes
-  capabilities, as Apple's `container` does, this is what hides those that aren't
-  ours: a user with capabilities may read every file, so the file's mode hides
-  nothing there, and Linux lets no process without them read one that has them.
+  capabilities, as Apple's `container` does, this is what hides `tini`: a user
+  with capabilities may read every file, so the file's mode hides nothing there,
+  and Linux lets no process without them read one that has them.
 - **It has no file open** but its standard three.
 - **It may ask the system for what is on a list** (`src/lockdown.rs`), and for
   nothing else: to read files, to compute, and to start threads. So it reaches no

@@ -16,17 +16,17 @@
   "builds": {
     "runtime": {
       "dockerfile": "shared/runtime/Dockerfile",
-      "inputs": ["shared/runtime/alpine-packages.date"],
+      "inputs": ["shared/runtime/alpine-packages.date", "shared/runtime/fill.sh"],
       "images": {"ALPINE_IMAGE": "alpine"}
     },
     "runtime-archivist": {
       "dockerfile": "archivist/runtime.Dockerfile",
-      "inputs": ["shared/runtime/alpine-packages.date"],
+      "inputs": ["shared/runtime/alpine-packages.date", "shared/runtime/fill.sh"],
       "images": {"ALPINE_IMAGE": "alpine"}
     },
     "runtime-worker": {
       "dockerfile": "worker/runtime.Dockerfile",
-      "inputs": ["shared/runtime/alpine-packages.date"],
+      "inputs": ["shared/runtime/alpine-packages.date", "shared/runtime/fill.sh"],
       "images": {"ALPINE_IMAGE": "alpine"}
     },
     "rust-builder": {
@@ -64,6 +64,6 @@
   "elsewhere": {
     "gateway/bench/load.sh": "A benchmark a person runs, on a machine of 12 CPUs. CI does not.",
     "worker/tools/fixtures/scripts/make-legible-scan.py": "Its description says how a person makes the fixture again. CI reads the fixture.",
-    "tests/service-suites/Dockerfile": "It installs packages from the files of tests/service-suites/packages.Dockerfile, with no network."
+    "shared/runtime/fill.sh": "The Dockerfiles of the runtime images run it, which are among the builds."
   }
 }

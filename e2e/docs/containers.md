@@ -42,7 +42,7 @@ container ls                              # list running
 container ls | grep xynolog-              # list the dev stack
 container stop <name>                     # graceful stop
 container logs <name>                     # tail logs (add -f to follow)
-container exec <name> <cmd>               # run a command inside
+container exec <name> <cmd>               # run a program it has; our own images have no shell
 container image ls                        # list local images
 container inspect <name>                  # JSON dump — mounts, env, IP, etc.
 ```

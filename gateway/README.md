@@ -96,10 +96,10 @@ container run -d --name xynolog-<kb>-gateway \
 The state volume holds only the supervisor's events log; the gateway itself writes nothing to
 disk. There is no KB volume.
 
-`tini` is PID 1 and execs the shared `boot.sh`, which execs the image CMD,
-`/usr/local/bin/xynolog-gateway`: directly when `XYNOLOG_SUPERVISE` is unset, so the container
-exits when the server dies; under the shared supervisor when the launcher sets it, for local
-runs. `tini` forwards `SIGTERM` either way.
+`tini` is PID 1 and starts the shared supervisor with the image CMD,
+`/usr/local/bin/xynolog-gateway`. When `XYNOLOG_SUPERVISE` is unset, the supervisor becomes the
+server, so the container exits when the server dies; when the launcher sets it, for local runs,
+the supervisor stays and starts the server again. `tini` forwards `SIGTERM` either way.
 
 **Startup refuses rather than degrades.** Each of these stops the process before it listens
 (the order is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#boot)):
@@ -169,9 +169,10 @@ runtime would otherwise read.
 
 ## What the image carries
 
-The binary, at `/usr/local/bin/xynolog-gateway`, with the spec compiled into it; `tini`; and
-the shared `boot.sh` and supervisor. It carries no source, and nothing is built, installed or
-fetched at start.
+The binary, at `/usr/local/bin/xynolog-gateway`, with the spec compiled into it; `tini`; and the
+shared [supervisor](../packages/rust/supervisor/README.md). Of Alpine it has only what those
+need (`shared/runtime/Dockerfile`): no shell, and nothing to install a package with. It carries
+no source, and nothing is built, installed or fetched at start.
 
 ## Working on it
 

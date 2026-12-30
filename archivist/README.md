@@ -170,10 +170,12 @@ without `skipRebuild`.
 
 ## What the image carries
 
-The binary, at `/usr/local/bin/xynolog-archivist`, on Alpine, with `tini`, `git` (which trusts
-the knowledge base's working tree, mounted at `/kb`) and the shared `boot.sh` and supervisor.
-It runs as the user `xynolog`, carries no source, and builds, installs or fetches nothing at
-start.
+The binary, at `/usr/local/bin/xynolog-archivist`, with `tini`, the shared
+[supervisor](../packages/rust/supervisor/README.md) and the program `git`, which trusts the
+knowledge base's working tree, mounted at `/kb`. Of Alpine it has only what those need
+(`archivist/runtime.Dockerfile`): no shell, and nothing to install a package with. So `git` runs
+no hook or filter that is a shell's. It runs as the user `xynolog`, carries no source, and
+builds, installs or fetches nothing at start.
 
 ## Working on it
 
