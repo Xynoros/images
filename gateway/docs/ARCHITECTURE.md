@@ -11,7 +11,10 @@ The gateway is a member of the repository's Rust workspace
 
 | Crate | Directory | What the gateway takes from it |
 |---|---|---|
-| `xynolog-gateway` | `gateway` | Everything particular to the gateway: the routes, the ledger, the signal plane, token minting, principals and limits |
+| `xynolog-gateway` | `gateway` | The program: its configuration, and its start, which chooses the signal plane |
+| `xynolog-gateway-routes` | [packages/rust/gateway-routes](../../packages/rust/gateway-routes) | What it answers: the routes, the ledger, token minting, principals and limits |
+| `xynolog-gateway-signal` | [packages/rust/gateway-signal](../../packages/rust/gateway-signal) | The signal plane as a contract, and the plane of a gateway on its own |
+| `xynolog-gateway-nats` | [packages/rust/gateway-nats](../../packages/rust/gateway-nats) | The signal plane on NATS |
 | `xynolog-core` | [packages/rust/core](../../packages/rust/core) | What every Rust service shares and no client needs: the embedded spec, reading the configuration document, and (its `nats` feature) reaching the broker |
 | `xynolog` | [Rust SDK](https://github.com/xynolog/sdk/tree/main/rust/sdk) | What a client needs too: the protocol's types, generated from the spec, which type every body the gateway reads and writes; naming the knowledge base and its principals; the realm's roles; and the bus log |
 | `xynolog-telemetry` | [Rust SDK](https://github.com/xynolog/sdk/tree/main/rust/telemetry) | Its spans' making and the trace context they travel in: a caller's trace continued, and the gateway's own carried on what it sends |
@@ -38,16 +41,16 @@ it is first asked for, each channel's
 schema, and which channels are replies and which write; the registry's
 operations are the SDK's (`xynolog::bus::operation`). Its tests compile every
 schema, so a malformed spec fails
-`make test-rust`, never a boot or a request. [src/limits.rs](../src/limits.rs) reads what the
+`make test-rust`, never a boot or a request. [limits.rs](../../packages/rust/gateway-routes/src/limits.rs) reads what the
 gateway alone enforces: the limits (`x-xynolog-limits`, `maxItems`), and, for
 an operation that takes JSON, its body's schema and `maxBodyBytes`, which
-[src/http.rs](../src/http.rs)'s `json_body` holds a body to: one its
+[http.rs](../../packages/rust/gateway-routes/src/http.rs)'s `json_body` holds a body to: one its
 Content-Length already puts over the limit is refused with 413 unread, and one
 without a length once it passes the limit.
 
 ## Boot
 
-[src/app.rs](../src/app.rs), in order, refusing rather than degrading at each
+[src/main.rs](../src/main.rs), in order, refusing rather than degrading at each
 step — the process exits non-zero, saying what is missing and never a secret:
 
 1. **The document** — the JSON file `--config` names
@@ -64,7 +67,7 @@ step — the process exits non-zero, saying what is missing and never a secret:
    which is made only once the broker has confirmed it: nothing is served
    before a frame could be missed. Bounded at ten seconds.
 6. **The route table** must be exactly the spec's operations
-   ([src/routes/mod.rs](../src/routes/mod.rs)): a route the spec does not
+   ([routes/mod.rs](../../packages/rust/gateway-routes/src/routes/mod.rs)): a route the spec does not
    declare, or a declared operation nothing serves, stops the process.
 7. **Listen** on `0.0.0.0:<port>`, on its own accept loop
    ([serve.rs](../../packages/rust/http-service/src/serve.rs)), which lets a stream close its connection
@@ -84,11 +87,11 @@ each way. Every error is an `ErrorResponse`. Handlers:
 
 | File | Routes |
 |---|---|
-| [routes/meta.rs](../src/routes/meta.rs) | `GET /api/health`, `GET /`, `GET /api/openapi.json`, `GET /.well-known/oauth-protected-resource`, `GET /api/status`, `GET /api/users/me` |
-| [routes/tokens.rs](../src/routes/tokens.rs) | `POST /api/tokens/media` |
-| [routes/content.rs](../src/routes/content.rs) | `POST /resources`, `POST /resources/{id}/representations`, `GET /resources/{id}`, `GET /api/resources/{id}`, `GET /resources/{id}/annotations`, `PUT /conversations/{conversationId}/turns/{turnId}`, `POST /given-texts`, `GET /conversations/{conversationId}`, `GET /conversations/{conversationId}/runs/{runId}` |
-| [routes/bus.rs](../src/routes/bus.rs) | `POST /bus/emit` |
-| [routes/stream.rs](../src/routes/stream.rs) | `POST /bus/subscribe` |
+| [routes/meta.rs](../../packages/rust/gateway-routes/src/routes/meta.rs) | `GET /api/health`, `GET /`, `GET /api/openapi.json`, `GET /.well-known/oauth-protected-resource`, `GET /api/status`, `GET /api/users/me` |
+| [routes/tokens.rs](../../packages/rust/gateway-routes/src/routes/tokens.rs) | `POST /api/tokens/media` |
+| [routes/content.rs](../../packages/rust/gateway-routes/src/routes/content.rs) | `POST /resources`, `POST /resources/{id}/representations`, `GET /resources/{id}`, `GET /api/resources/{id}`, `GET /resources/{id}/annotations`, `PUT /conversations/{conversationId}/turns/{turnId}`, `POST /given-texts`, `GET /conversations/{conversationId}`, `GET /conversations/{conversationId}/runs/{runId}` |
+| [routes/bus.rs](../../packages/rust/gateway-routes/src/routes/bus.rs) | `POST /bus/emit` |
+| [routes/stream.rs](../../packages/rust/gateway-routes/src/routes/stream.rs) | `POST /bus/subscribe` |
 
 Authentication is per route: [AUTHENTICATION.md](AUTHENTICATION.md).
 
@@ -103,7 +106,7 @@ its own host with no TLS in front gives them to the network. It sends
 a response that came over HTTPS; nothing in the gateway knows whether one did.
 
 **Out.** The connections the gateway makes use rustls with the `ring` provider,
-which `main` installs before anything else ([src/app.rs](../src/app.rs)). The
+which the program installs before anything else ([program.rs](../../packages/rust/service/src/program.rs)). The
 crates it is built from turn on no TLS of their own, so the application does.
 The issuer is reached at `identity.issuer`, as its scheme says: `https` in a
 deployment. The broker's connection is encrypted when `signal.servers` names it
@@ -112,10 +115,10 @@ on the private network the two share.
 
 ## The signal plane
 
-[src/signal/](../src/signal) is the hub's fan-out behind one interface
-(`SignalPlane`), implemented twice: [in_process.rs](../src/signal/in_process.rs),
+[`xynolog-gateway-signal`](../../packages/rust/gateway-signal/src/lib.rs) is the hub's fan-out behind one interface
+(`SignalPlane`), implemented twice: [in_process.rs](../../packages/rust/gateway-signal/src/in_process.rs),
 where the fabric is the process and the count of subscribers at dispatch is
-exact; and [nats.rs](../src/signal/nats.rs), where frames ride core subjects
+exact; and [`xynolog-gateway-nats`](../../packages/rust/gateway-nats/src/lib.rs), where frames ride core subjects
 and are never stored, and the shared tables are JetStream key-value buckets.
 The plane moves frames and never reads one: `scope` is the one routing fact it
 interprets, and a frame's `meta` — its correlation id, its trace — is carried
@@ -123,13 +126,15 @@ verbatim. Under a broker outage an emit is refused with 503, never accepted and
 lost; the client reconnects on its own.
 
 **Where the interface stands.** It is the boundary to the broker, and it is
-held: `scripts/check-broker-boundary.mjs`, which CI runs, fails when the `async_nats` crate is named
-outside `nats.rs`, the dispatcher's JetStream queue (whose `JobQueue` interface
-is the same boundary on its side) and `xynolog-core`'s broker helpers, or when the
-NATS plane is named outside `app.rs` (where the plane is chosen). The subjects, the bucket names and
-the round trip that confirms a subscription are private to `nats.rs`. Another broker would take an implementation of
+held twice, and CI runs both. `scripts/check-broker-boundary.mjs` fails when the `async_nats` crate is named
+outside `xynolog-gateway-nats`, the dispatcher's JetStream queue (whose `JobQueue` interface
+is the same boundary on its side) and `xynolog-core`'s broker helpers.
+[check-dependency-boundaries.sh](../../packages/rust/scripts/check-dependency-boundaries.sh) fails when
+`xynolog-gateway-routes` or `xynolog-gateway-signal` links a NATS client, or when any crate but the gateway's
+binary, where the plane is chosen, links `xynolog-gateway-nats`. The subjects, the bucket names and
+the round trip that confirms a subscription are private to that crate. Another broker would take an implementation of
 `SignalPlane` and `SharedTable` meeting the contract in
-[signal/mod.rs](../src/signal/mod.rs) — delivery at most once, in order per
+[its lib.rs](../../packages/rust/gateway-signal/src/lib.rs) — delivery at most once, in order per
 channel and scope; tables with an atomic insert-if-absent, a compare-and-swap, a TTL per table, and
 a watch that delivers what is present and then everything after, with no gap; a
 subscription that resolves only once the fabric holds it; a flush that resolves
@@ -143,25 +148,25 @@ second implementation.
 Who may emit a channel is Protocol's: the bus registry's `mayEmit`, which the
 Rust SDK states among each channel's facts (`CHANNEL_FACTS`'s `may_emit`).
 Before an emit's payload is read,
-[routes/bus.rs](../src/routes/bus.rs) refuses it 403 by a principal whose token
+[routes/bus.rs](../../packages/rust/gateway-routes/src/routes/bus.rs) refuses it 403 by a principal whose token
 does not carry the channel's role, and 400 on a channel no principal emits
 through the gateway. The gateway's own publishes go to the plane directly and
 are not emits.
 
 Entitlement is gateway policy, above the plane, in the **ledger**
-([src/ledger.rs](../src/ledger.rs)): an emit on a request claims its
+([ledger.rs](../../packages/rust/gateway-routes/src/ledger.rs)): an emit on a request claims its
 correlation id for (client, principal) in a table every replica shares, before
 it is published; a reply reaches only the claim's owner, and a replica that has
 not seen a claim yet reads the table rather than refusing the reply; the first
 reply to each claim is retained for `replyRetentionSeconds` for recovery from
 any replica. A claim whose request could not be published is let go with the
 503, so the attempt after it may claim the id again.
-[src/composition.rs](../src/composition.rs) opens the ledger over
+[composition.rs](../../packages/rust/gateway-routes/src/composition.rs) opens the ledger over
 the plane and holds its standing tap — one subscription over every reply
 channel for the life of the process.
 
 An emit's `Idempotency-Key` is held in `emit_keys`, a table every replica
-shares ([src/emit_keys.rs](../src/emit_keys.rs)), keyed by a hash of the
+shares ([emit_keys.rs](../../packages/rust/gateway-routes/src/emit_keys.rs)), keyed by a hash of the
 principal's DID and the key. Before an emit is carried out its entry is
 created in hand, with a lease of `emitTimeoutMs`; once its outcome is one
 another attempt would get again (a 2xx, or a 4xx other than 401, 403 and 429) the
@@ -177,7 +182,7 @@ broker could not read or write is a 503.
 
 ## The stream
 
-`POST /bus/subscribe` ([routes/stream.rs](../src/routes/stream.rs)) subscribes
+`POST /bus/subscribe` ([routes/stream.rs](../../packages/rust/gateway-routes/src/routes/stream.rs)) subscribes
 first, and answers once the signal plane holds the subscription: a client sends
 its requests as soon as it is answered, and their replies reach it. A
 subscription the plane refuses is a 500. The stream then replays each
@@ -198,14 +203,14 @@ its queue freed. Opening and closing are presence: `session:joined`,
 What one principal may take and what one process can hold
 ([TRANSPORT-HTTP.md § Limits](https://github.com/xynolog/protocol/blob/main/contract/TRANSPORT-HTTP.md#limits)).
 Nothing here asks whether a principal is a person or an agent: a limit's
-coefficient comes from the principal's roles ([src/limits.rs](../src/limits.rs)
+coefficient comes from the principal's roles ([limits.rs](../../packages/rust/gateway-routes/src/limits.rs)
 `PrincipalLimit`) — the baseline when it holds none the limit names, and
 unlimited for `xynolog-service`.
 
-- **Emits** ([src/rates.rs](../src/rates.rs)): a token bucket per DID in this
+- **Emits** ([rates.rs](../../packages/rust/gateway-routes/src/rates.rs)): a token bucket per DID in this
   process, checked before the body is read and before any correlation claim, so
   a refused emit claims nothing and its retry is no conflict.
-- **Streams** ([src/stream_counts.rs](../src/stream_counts.rs)): each stream a
+- **Streams** ([stream_counts.rs](../../packages/rust/gateway-routes/src/stream_counts.rs)): each stream a
   limited principal holds is a lease in `streams_held`, a table every replica
   shares; its connection renews it each heartbeat and deletes it at teardown,
   and a lease its replica stopped renewing lapses two heartbeats later. Each
@@ -222,7 +227,7 @@ Every refusal names its limit in `code`, carries `Retry-After`, and counts in
 ## Calls to the Archivist
 
 The Archivist holds the knowledge base's bytes and event log;
-[src/archivist.rs](../src/archivist.rs) is how the gateway reaches it, as itself
+[archivist.rs](../../packages/rust/gateway-routes/src/archivist.rs) is how the gateway reaches it, as itself
 — its service account's token (`xynolog_http_transport::service_account`), from the issuer's
 client-credentials grant, kept until shortly before it expires:
 
@@ -277,7 +282,7 @@ metrics [protocol/specs/src/service-telemetry/telemetry.json](https://github.com
 lists for the gateway, and nothing else, under the resource the table lists for
 it: its name, its version and `xynolog.kb`, the DID of the knowledge base its
 document's `kb` names. They are the process's own readings, the gateway's
-instruments ([src/metrics.rs](../src/metrics.rs)) made on its meter, and the spans the
+instruments ([metrics.rs](../../packages/rust/gateway-routes/src/metrics.rs)) made on its meter, and the spans the
 routes state over `xynolog_telemetry`, which reports to what it registered. It reads
 its variables itself and configures the SDK from them; nothing lets a library
 read the environment on its own behalf.

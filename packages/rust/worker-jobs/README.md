@@ -5,7 +5,8 @@ about a text in, what it reads a reply as, the citations of what it generates,
 and the text it gives a resource.
 
 **Not published.** It is a crate of this workspace, built into the
-[Worker](../../../worker/README.md), whose binary claims each job and hands it
+[Worker](../../../worker/README.md), whose agent
+([`xynolog-worker-agent`](../worker-agent/README.md)) claims each job and hands it
 over with the model its engine names, or with what reads a file. It asks through
 [`xynolog-inference`](../inference/README.md)'s client, and reads through
 [`xynolog-pdf-text`](../pdf-text/README.md)'s `ReadsPdfs`.

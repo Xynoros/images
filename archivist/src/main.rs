@@ -7,20 +7,6 @@
 
 #![forbid(unsafe_code)]
 
-mod anchored;
-mod archivist;
-mod browse;
-mod bus;
-mod commands;
-mod content;
-mod conversations;
-mod jobs;
-mod locks;
-mod representations;
-mod serve;
-mod surface;
-
-use archivist::Archivist;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -37,6 +23,8 @@ use xynolog::service_texts::{
 use xynolog::timing::TransportTiming;
 use xynolog::transport::{GatewayOperations, Transport};
 use xynolog::types::{ArchivistConfig, KbDid};
+use xynolog_archivist_answers::archivist::Archivist;
+use xynolog_archivist_answers::{bus, commands, serve, surface};
 use xynolog_archivist_record::log::Log;
 use xynolog_archivist_record::record::{Record, Unread};
 use xynolog_archivist_record::{Object, kb};

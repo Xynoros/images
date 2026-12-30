@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # test-no-hard-links.sh — the Archivist stores a file where a file system has no
 # hard links (`make test-no-hard-links`): its storing tests
-# (archivist/src/content/tests/storing.rs), run on a FAT file system.
+# (packages/rust/archivist-answers/src/content/tests/storing.rs), run on a FAT
+# file system.
 #
 # 1. The file system: made in a file of the run's own, and mounted for it, which
 #    takes Linux and root. The run fails if a hard link can be made there, as it
@@ -67,6 +68,6 @@ docker run --rm --name "$cargo" --memory 6g \
       | tar -C /tmp/images -xf -
     cp /sdk/cargo-local/config.toml /usr/local/cargo/config.toml
     cd /tmp/images/packages/rust
-    cargo test -p xynolog-archivist --locked --no-run
-    TMPDIR=/fat cargo test -p xynolog-archivist --locked -- content::tests::storing:: | tee /tmp/ran
+    cargo test -p xynolog-archivist-answers --locked --no-run
+    TMPDIR=/fat cargo test -p xynolog-archivist-answers --locked -- content::tests::storing:: | tee /tmp/ran
     grep -q "^test content::tests::storing::.* ok$" /tmp/ran'

@@ -45,6 +45,8 @@ COPY weaver/Cargo.toml weaver/
 COPY weaver/src weaver/src
 COPY worker/Cargo.toml worker/
 COPY worker/src worker/src
+COPY packages/rust/archivist-answers/Cargo.toml packages/rust/archivist-answers/
+COPY packages/rust/archivist-answers/src packages/rust/archivist-answers/src
 COPY packages/rust/archivist-record/Cargo.toml packages/rust/archivist-record/
 COPY packages/rust/archivist-record/src packages/rust/archivist-record/src
 COPY packages/rust/archivist-staging/Cargo.toml packages/rust/archivist-staging/
@@ -59,6 +61,12 @@ COPY packages/rust/dispatcher-handlers/Cargo.toml packages/rust/dispatcher-handl
 COPY packages/rust/dispatcher-handlers/src packages/rust/dispatcher-handlers/src
 COPY packages/rust/dispatcher-jetstream/Cargo.toml packages/rust/dispatcher-jetstream/
 COPY packages/rust/dispatcher-jetstream/src packages/rust/dispatcher-jetstream/src
+COPY packages/rust/gateway-nats/Cargo.toml packages/rust/gateway-nats/
+COPY packages/rust/gateway-nats/src packages/rust/gateway-nats/src
+COPY packages/rust/gateway-routes/Cargo.toml packages/rust/gateway-routes/
+COPY packages/rust/gateway-routes/src packages/rust/gateway-routes/src
+COPY packages/rust/gateway-signal/Cargo.toml packages/rust/gateway-signal/
+COPY packages/rust/gateway-signal/src packages/rust/gateway-signal/src
 COPY packages/rust/graph/Cargo.toml packages/rust/graph/
 COPY packages/rust/graph/src packages/rust/graph/src
 COPY packages/rust/graph-drivers/Cargo.toml packages/rust/graph-drivers/
@@ -103,6 +111,8 @@ COPY packages/rust/vectors-drivers/Cargo.toml packages/rust/vectors-drivers/
 COPY packages/rust/vectors-drivers/src packages/rust/vectors-drivers/src
 COPY packages/rust/weaver-follow/Cargo.toml packages/rust/weaver-follow/
 COPY packages/rust/weaver-follow/src packages/rust/weaver-follow/src
+COPY packages/rust/worker-agent/Cargo.toml packages/rust/worker-agent/
+COPY packages/rust/worker-agent/src packages/rust/worker-agent/src
 COPY packages/rust/worker-jobs/Cargo.toml packages/rust/worker-jobs/
 COPY packages/rust/worker-jobs/src packages/rust/worker-jobs/src
 WORKDIR /build/packages/rust

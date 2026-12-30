@@ -8,6 +8,7 @@ The first four are the Rust SDK's crates, which live in the [SDK repository](htt
 | [xynolog-http-transport](https://github.com/xynolog/sdk/tree/main/rust/http-transport) | [![crates.io](https://img.shields.io/crates/v/xynolog-http-transport.svg)](https://crates.io/crates/xynolog-http-transport) | The SDK's transport over a gateway, and signing a person or a service in |
 | [xynolog-telemetry](https://github.com/xynolog/sdk/tree/main/rust/telemetry) | [![crates.io](https://img.shields.io/crates/v/xynolog-telemetry.svg)](https://crates.io/crates/xynolog-telemetry) | The SDK's spans and counts, reported to whatever OpenTelemetry the application installed. It exports nothing |
 | [xynolog-protocol-data](https://github.com/xynolog/sdk/tree/main/rust/protocol-data) | Not published | The reader of Protocol's test tables, for the tests here alone: no binary links it |
+| [xynolog-archivist-answers](./archivist-answers/README.md) | Not published | What the Archivist answers, over the bus and over HTTP, and what it appends to the record |
 | [xynolog-archivist-record](./archivist-record/README.md) | Not published | The Archivist's record: the event log, the views and the projections, and where each is filed. It reaches no network and runs no other program |
 | [xynolog-archivist-staging](./archivist-staging/README.md) | Not published | A working tree's changes, recorded where a person can commit them: with git, or not at all for a knowledge base that does not sync it |
 | [xynolog-bolt](./bolt/README.md) | Not published | Neo4j's Bolt protocol, as a graph store speaks it: a connection over TCP, plain or TLS, the handshake, PackStream, a statement and a transaction, and a bounded pool of connections. The client is the workspace's own |
@@ -15,6 +16,9 @@ The first four are the Rust SDK's crates, which live in the [SDK repository](htt
 | [xynolog-core](./core/README.md) | Not published | What the Rust services share and no client needs: the embedded spec and its validators, the configuration documents, how the principals a reply mentions are named, the reach to the messaging broker |
 | [xynolog-dispatcher-handlers](./dispatcher-handlers/README.md) | Not published | What the dispatcher answers, and the job queue it keeps jobs in, as a contract with no broker in it |
 | [xynolog-dispatcher-jetstream](./dispatcher-jetstream/README.md) | Not published | The dispatcher's job queue on NATS JetStream, behind that contract |
+| [xynolog-gateway-nats](./gateway-nats/README.md) | Not published | The gateway's signal plane on NATS, which every replica on one broker shares |
+| [xynolog-gateway-routes](./gateway-routes/README.md) | Not published | What the gateway answers: its routes and what they share, over a signal plane it is handed, with no broker in it |
+| [xynolog-gateway-signal](./gateway-signal/README.md) | Not published | The gateway's signal plane, as a contract with no broker in it, and the plane of a gateway on its own |
 | [xynolog-graph](./graph/README.md) | Not published | What a service asks of the graph, with no graph server in it: the reader and the store, what a node holds, the schema's names, the database a knowledge base's graph is in, and how a listing is ordered |
 | [xynolog-graph-drivers](./graph-drivers/README.md) | Not published | The implementations of the graph's traits: the graph in memory, and the factory that makes the store or the reader a configuration names, a reader having no write |
 | [xynolog-http-service](./http-service/README.md) | Not published | What the Rust services that serve HTTP share: connections a service can close from its side, the bearer credential, and the verifier of tokens from the trusted issuer |
@@ -37,6 +41,7 @@ The first four are the Rust SDK's crates, which live in the [SDK repository](htt
 | [xynolog-vectors](./vectors/README.md) | Not published | What a service asks of a vector index and an embedding provider, with no vendor in it: the traits, what a point is, and how a provider is asked |
 | [xynolog-vectors-drivers](./vectors-drivers/README.md) | Not published | The index in memory and in a Qdrant, the providers Ollama and Voyage and a mock, each vendor behind a feature of its name, and the factory that makes the store, the reader or the provider a configuration names, a reader having no write |
 | [xynolog-weaver-follow](./weaver-follow/README.md) | Not published | What the Weaver does as it follows the record: what each event asks of the graph, the reconcile a start ends with, the rebuild it answers, and what it logs |
+| [xynolog-worker-agent](./worker-agent/README.md) | Not published | The Worker's agent at each knowledge base: it claims the jobs its engines are for, has each done, and says how it ended |
 | [xynolog-worker-jobs](./worker-jobs/README.md) | Not published | What the Worker does of a job: what it asks a model for, the pieces it asks about a text in, what it reads a reply as, the citations of what it generates, and the text it gives a resource |
 
 ## Where things are

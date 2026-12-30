@@ -1,0 +1,33 @@
+[package]
+name = "xynolog-archivist-answers"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+description = "What the Archivist answers over the bus and over HTTP, and what it appends to the record: protocol/contract/ARCHIVIST.md states it."
+
+[dependencies]
+axum = { workspace = true, features = ["http1", "tokio", "query", "multipart"] }
+futures.workspace = true
+hyper = { workspace = true, features = ["server", "http1"] }
+hyper-util = { workspace = true, features = ["http1", "server-graceful", "service", "tokio"] }
+icu_properties = { workspace = true, features = ["compiled_data"] }
+jiff = { workspace = true, features = ["std"] }
+libc.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "sync", "time", "fs", "io-util"] }
+uuid = { workspace = true, features = ["v4"] }
+xynolog.workspace = true
+xynolog-archivist-record.workspace = true
+xynolog-archivist-staging.workspace = true
+xynolog-core.workspace = true
+xynolog-http-service.workspace = true
+xynolog-logging.workspace = true
+
+[dev-dependencies]
+tikv-jemalloc-ctl.workspace = true
+tikv-jemallocator.workspace = true
+xynolog-archivist-record = { workspace = true, features = ["testing"] }
+xynolog-logging = { workspace = true, features = ["testing"] }
+xynolog-protocol-data.workspace = true

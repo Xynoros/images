@@ -22,7 +22,7 @@ first; the `bearerAuth` and `mediaToken` schemes in
   401. A role is read in one place, `POST /bus/emit`, and there for what a
   channel is: the bus registry's `mayEmit` says who may emit each channel, and
   an emit by a principal without the channel's role is refused 403
-  ([src/routes/bus.rs](../src/routes/bus.rs)). No other route answers 403.
+  ([routes/bus.rs](../../packages/rust/gateway-routes/src/routes/bus.rs)). No other route answers 403.
 - **The spec decides what is public.** Four operations are: `GET /api/health`,
   `GET /`, `GET /api/openapi.json`, `GET /.well-known/oauth-protected-resource`.
   The [conformance suite](https://github.com/xynolog/protocol/blob/main/conformance/ocaml/gateway/README.md) probes
@@ -32,10 +32,10 @@ first; the `bearerAuth` and `mediaToken` schemes in
 
 | Part | File |
 |---|---|
-| The `Authenticated` and `MediaOrBearer` extractors, the challenge, the 401 bodies | [src/http.rs](../src/http.rs) |
-| Which token it is, and the principal it names | [src/principal.rs](../src/principal.rs) |
+| The `Authenticated` and `MediaOrBearer` extractors, the challenge, the 401 bodies | [http.rs](../../packages/rust/gateway-routes/src/http.rs) |
+| Which token it is, and the principal it names | [principal.rs](../../packages/rust/gateway-routes/src/principal.rs) |
 | The issuer's keys: discovery, the key set, when it is fetched | [issuer.rs](../../packages/rust/http-service/src/issuer.rs), in the crate the Rust services that serve HTTP share |
-| The key ring and media tokens | [src/tokens.rs](../src/tokens.rs) |
+| The key ring and media tokens | [tokens.rs](../../packages/rust/gateway-routes/src/tokens.rs) |
 | How a person and an agent are named | the Rust SDK's [identity.rs](https://github.com/xynolog/sdk/blob/main/rust/sdk/src/identity.rs), held to [protocol/specs/src/principals/cases.json](https://github.com/xynolog/protocol/blob/main/definitions/tables/principals/cases.ml) |
 | The role names, and the claim that marks an agent's account | the Rust SDK's [roles.rs](https://github.com/xynolog/sdk/blob/main/rust/sdk/src/roles.rs) |
 

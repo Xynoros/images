@@ -31,9 +31,8 @@ use xynolog_http_transport::service_account::{
 use xynolog_inference_drivers::factory::{FactoryError, InferenceDriver, create_inference_client};
 use xynolog_pdf_text::extraction::{ReadsPdfs, Unready};
 use xynolog_pdf_text::program::Installed;
+use xynolog_worker_agent::engine::DoesWith;
 use xynolog_worker_jobs::instrument::of_programs;
-
-use crate::engine::DoesWith;
 
 /// The document, as it is read. One that is at fault in an engine has the
 /// fault of that engine's kind: an entry that states `reads` reads files, and

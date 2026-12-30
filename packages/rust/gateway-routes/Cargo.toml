@@ -1,0 +1,43 @@
+[package]
+name = "xynolog-gateway-routes"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+description = "What the gateway answers: its routes and what they share, over a signal plane it is handed. No broker in this crate's dependencies."
+
+[dependencies]
+axum = { workspace = true, features = ["http1", "tokio", "query"] }
+base64.workspace = true
+bytes.workspace = true
+futures.workspace = true
+http-body.workspace = true
+jiff = { workspace = true, features = ["std"] }
+jsonwebtoken = { workspace = true, features = ["rust_crypto"] }
+opentelemetry = { workspace = true, features = ["trace", "metrics"] }
+percent-encoding.workspace = true
+reqwest = { workspace = true, features = ["rustls-no-provider", "stream", "json"] }
+ring.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["preserve_order"] }
+tokio = { workspace = true, features = ["rt", "macros", "time", "sync"] }
+tower = { workspace = true, features = ["util"] }
+uuid = { workspace = true, features = ["v4"] }
+xynolog.workspace = true
+xynolog-core.workspace = true
+xynolog-gateway-signal.workspace = true
+xynolog-http-service.workspace = true
+xynolog-http-transport.workspace = true
+xynolog-logging.workspace = true
+xynolog-observability.workspace = true
+xynolog-telemetry.workspace = true
+
+[dev-dependencies]
+# What a binary installs, so that a test asks by its client too.
+rustls = { workspace = true, features = ["ring", "std"] }
+# The reads client's retry, and the waits for the Archivist's answers, on tokio's paused clock.
+tokio = { workspace = true, features = ["io-util", "net", "test-util"] }
+# The bus log's lines, kept for a test to read.
+xynolog = { workspace = true, features = ["testing"] }
+# What a test logs, read back.
+xynolog-logging = { workspace = true, features = ["testing"] }
+xynolog-protocol-data.workspace = true
