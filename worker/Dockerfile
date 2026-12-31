@@ -114,9 +114,9 @@ COPY packages/rust/worker-jobs/src packages/rust/worker-jobs/src
 WORKDIR /build/packages/rust
 RUN cargo chef prepare --recipe-path /recipe.json
 
-# The supervisor (packages/rust/supervisor), which boot.sh runs the service
-# under when the launcher sets XYNOLOG_SUPERVISE: built here alone, static, so
-# every Rust image carries the same program, whatever its own builder links.
+# The supervisor (packages/rust/supervisor), which tini starts, and which
+# checks the service's health: built here alone, static, so every Rust image
+# carries the same program, whatever its own builder links.
 # Its dependencies compile first, from the recipe, and the binary after, from
 # the source. No --locked on the cook, for the reason the builder gives; the
 # build is --locked against the repository's Cargo.lock.
@@ -153,10 +153,13 @@ RUN cargo auditable build --release --locked -p xynolog-archivist -p xynolog-dis
     rm -rf target
 
 # PDFium whole, as packages/rust/pdfium/pdfium.json pins it. The program below
-# links it, and the image ships it.
+# links it, and the image ships it, with a link to its library where musl's
+# loader looks.
 FROM chef AS pdfium
 COPY packages/rust/pdfium/pdfium.json packages/rust/pdfium/fetch.sh /pdfium/
-RUN sh /pdfium/fetch.sh /tmp /opt/pdfium
+RUN sh /pdfium/fetch.sh /tmp /opt/pdfium && \
+    mkdir -p /linked/usr/lib && \
+    ln -s /opt/pdfium/lib/libpdfium.so /linked/usr/lib/libpdfium.so
 
 # The language data `tesseract` reads with, and its LICENSE, as
 # packages/rust/tesseract/languages.json pins them.
@@ -188,23 +191,18 @@ RUN cargo auditable build --release --locked -p xynolog-pdfium && \
 FROM ${TYPST_IMAGE} AS typst
 
 FROM ${RUNTIME_WORKER_IMAGE}
-# Alpine, with its fixes, and the packages the image has of it
-# (worker/runtime.Dockerfile).
-
-# The uid every service image runs as. The Worker mounts nothing: it reads a
+# What the image has beside the service, its user among it
+# (worker/runtime.Dockerfile). The Worker mounts nothing: it reads a
 # resource's bytes, and hands what it makes over, through the gateway.
-RUN addgroup --system --gid 1001 xynolog && \
-    adduser --system --uid 1001 --ingroup xynolog --home /home/xynolog xynolog
 
 # The image's user may run the service and its supervisor and not read them, so
 # Linux hides what they are started with from that user's other processes from
 # their first moment on.
 COPY --from=builder --chmod=0711 /xynolog-worker /usr/local/bin/xynolog-worker
 
-# PDFium, its VERSION and its license texts, and its library where musl's
-# loader finds it.
+# PDFium, its VERSION and its license texts.
 COPY --from=pdfium /opt/pdfium /opt/pdfium
-RUN ln -s /opt/pdfium/lib/libpdfium.so /usr/lib/libpdfium.so
+COPY --from=pdfium /linked /
 COPY --from=pdf-program /xynolog-pdfium /usr/local/bin/xynolog-pdfium
 
 # Where Alpine puts the English data: the one directory `tesseract` looks in,
@@ -215,27 +213,26 @@ COPY --from=tessdata-fast /opt/tessdata /usr/share/tessdata
 # (worker/README.md, What the image carries).
 COPY --from=typst /bin/typst /usr/local/bin/typst
 
-COPY LICENSE shared/GPL-2.0.txt worker/GPL-3.0.txt worker/LGPL-2.1.txt worker/NOTICE /home/xynolog/
+COPY LICENSE worker/GPL-3.0.txt worker/LGPL-2.1.txt worker/NOTICE /home/xynolog/
 
 # The model catalogue (packages/rust/inference/README.md), at the path that the
 # service's document names (modelCatalogue), and its licence notice.
 COPY packages/rust/inference/catalogue/model-catalogue.json /usr/share/xynolog/model-catalogue.json
 COPY packages/rust/inference/catalogue/model-catalogue.LICENSE /usr/share/xynolog/model-catalogue.LICENSE
 COPY --from=supervisor --chmod=0711 /xynolog-supervisor /usr/local/bin/supervise
-COPY shared/boot.sh /usr/local/bin/boot.sh
 
 USER xynolog
 
 EXPOSE 24100
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
-  CMD wget -q -O /dev/null http://localhost:24100/health || exit 1
+  CMD ["/usr/local/bin/supervise", "--probe"]
 
 # PATH is where the Worker finds `tesseract`. It finds no other program by it.
 ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     SUPERVISE_NAME=worker \
     SUPERVISE_PROBE=http://localhost:24100/health
-ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/boot.sh"]
+ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/supervise"]
 # --config names where the launcher mounts the Worker's document; the
 # launcher's census (TestConfigDocumentsAreWhereTheImagesLook) reads it here.
 CMD ["/usr/local/bin/xynolog-worker", "--config", "/etc/xynolog/worker.json"]

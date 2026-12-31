@@ -146,9 +146,10 @@ does. A Weaver that finds none takes the whole record again and ends with the sa
 
 ## What the image carries
 
-The binary, at `/usr/local/bin/xynolog-weaver`, on Alpine, with `tini` and the shared
-`boot.sh` and supervisor. It runs as the user `xynolog`, carries no source, and builds,
-installs or fetches nothing at start.
+The binary, at `/usr/local/bin/xynolog-weaver`, with `tini` and the shared
+[supervisor](../packages/rust/supervisor/README.md). Of Alpine it has only what those need
+(`shared/runtime/Dockerfile`): no shell, and nothing to install a package with. It runs as the
+user `xynolog`, carries no source, and builds, installs or fetches nothing at start.
 
 **Every graph database's store is in the binary:** Neo4j's, over Bolt or the Query API as its
 address's scheme says, and JanusGraph's, over HTTP

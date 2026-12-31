@@ -4,17 +4,22 @@
 # dispatcher's, the Archivist's, the Smelter's, the Weaver's, the Librarian's,
 # the Worker's), checked against a built image:
 #
-#   1. No source: nothing that is Rust or TypeScript source, a Cargo file, a
-#      build tree, node_modules or the spec (the spec is inside the binary).
-#   2. No Node: the image runs a binary, and carries no runtime to run anything else.
-#   3. Run as the image says, with no document mounted where its CMD tells it
+#   1. No source, no Node, no shell and no package manager
+#      (check-image-contents.sh).
+#   2. Run as the image says, with no document mounted where its CMD tells it
 #      to read one, it refuses promptly and by name — exit 1, naming the
 #      document it cannot read — rather than waiting on a broker or a gateway.
 #      Prompt is START_BOUND_MS, from spawning its command to its exit,
 #      measured inside the container.
+#   3. The Archivist's alone: it has the `git` program, which stages a file in
+#      the knowledge base's directory, and trusts that directory whoever owns
+#      it.
 #   4. The Worker's alone: it has the `xynolog-pdfium` program, which loads
 #      PDFium and says which one it is; and the `tesseract` program, with the
 #      data of every language packages/rust/tesseract/languages.json names.
+#
+# The image has no shell, so what is measured in it here is run by a busybox
+# that is mounted there (stage-busybox.sh).
 #
 # check-service-image.sh runs it, in CI and before an image is published.
 set -eu
@@ -34,29 +39,21 @@ if [ -z "$START_BOUND_MS" ]; then
   exit 1
 fi
 
-# As root: the promise covers the whole image, including what the image's own
-# user cannot read (as that user, find stops at /root).
-found=$("$RT" run --rm --user 0 --entrypoint /bin/sh "$IMAGE" -c '
-  find / \( -path /proc -o -path /sys -o -path /dev \) -prune -o \
-    \( -name "*.rs" -o -name "Cargo.toml" -o -name "Cargo.lock" -o -name "*.ts" -o -name "*.js" -o -name "*.mjs" -o -name "*.cjs" \
-       -o -name node -o \( -type d \( -name target -o -name node_modules -o -name specs \) \) \) -print')
-if [ -n "$found" ]; then
-  echo "✗ $IMAGE carries source, build output or Node:"
-  echo "$found" | head -20
-  exit 1
-fi
-echo "✓ $IMAGE carries no source and no Node"
+TOOLS=$(mktemp -d /tmp/document-image-check.XXXXXX)
+trap 'rm -rf "$TOOLS"' EXIT
+"$(dirname "$0")/stage-busybox.sh" "$TOOLS" "$RT"
+"$(dirname "$0")/check-image-contents.sh" "$IMAGE" "$RT" "$TOOLS"
 
 # The script runs, and expands, inside the container: the command's output,
 # then a last line of its exit status and how long it ran.
 # shellcheck disable=SC2016,SC2086
-out=$("$RT" run --rm $LAUNCHED_WITH --entrypoint /bin/sh -e COMMAND="$COMMAND" "$IMAGE" -c '
+out=$("$RT" run --rm $LAUNCHED_WITH -v "$TOOLS:/tools:ro" --entrypoint /tools/busybox -e COMMAND="$COMMAND" "$IMAGE" sh -c '
   read spawned _ < /proc/uptime
   # shellcheck disable=SC2086
-  /usr/local/bin/boot.sh $COMMAND 2>&1
+  /usr/local/bin/supervise $COMMAND 2>&1
   status=$?
   read exited _ < /proc/uptime
-  awk -v from="$spawned" -v to="$exited" -v status="$status" "BEGIN { printf \"\\n%d %d\", status, (to - from) * 1000 }"')
+  /tools/busybox awk -v from="$spawned" -v to="$exited" -v status="$status" "BEGIN { printf \"\\n%d %d\", status, (to - from) * 1000 }"')
 log=$(echo "$out" | sed '$d')
 last=$(echo "$out" | tail -1)
 status=${last% *}
@@ -78,6 +75,25 @@ if [ "$ms" -gt "$START_BOUND_MS" ]; then
 fi
 echo "✓ $IMAGE refused ${ms} ms after its command started (bound ${START_BOUND_MS} ms)"
 
+# As the image's own user, in the directory the image keeps for the knowledge
+# base.
+if [ "$SERVICE" = archivist ]; then
+  # shellcheck disable=SC2016,SC2086
+  if ! answer=$("$RT" run --rm $LAUNCHED_WITH -v "$TOOLS:/tools:ro" --entrypoint /tools/busybox "$IMAGE" sh -euc '
+    git init --quiet
+    echo text >file
+    git add file
+    git rev-parse --git-dir
+    git rm --quiet --cached file
+    git config --get safe.directory
+    git --version' 2>&1); then
+    echo "✗ $IMAGE has no git program that stages a file in a knowledge base whoever owns it:"
+    echo "$answer"
+    exit 1
+  fi
+  echo "✓ $IMAGE has the git program, and it stages a file: $(echo "$answer" | tail -1)"
+fi
+
 # What follows is promised of the worker's image alone.
 if [ "$SERVICE" != worker ]; then
   exit 0
@@ -87,7 +103,7 @@ fi
 # runs it, with no variable set. An answer begins with its length, in bytes
 # that are no text.
 # shellcheck disable=SC2086
-answer=$("$RT" run --rm $LAUNCHED_WITH --entrypoint /usr/bin/env "$IMAGE" -i /usr/local/bin/xynolog-pdfium version 2>&1 | tr -d '\000') || true
+answer=$("$RT" run --rm $LAUNCHED_WITH -v "$TOOLS:/tools:ro" --entrypoint /tools/busybox "$IMAGE" env -i /usr/local/bin/xynolog-pdfium version 2>&1 | tr -d '\000') || true
 version=$(echo "$answer" | grep -ao '[0-9][0-9.]*+pdfium-render-[0-9.]*') || true
 if [ -z "$version" ]; then
   echo "✗ $IMAGE has no xynolog-pdfium program that says which PDFium it has:"
@@ -99,7 +115,7 @@ echo "✓ $IMAGE has the xynolog-pdfium program, with PDFium $version"
 # The program names the directory of its data, and then each language it has
 # data for, on a line of its own.
 # shellcheck disable=SC2086
-if ! listed=$("$RT" run --rm $LAUNCHED_WITH --entrypoint /bin/sh "$IMAGE" -c 'tesseract --list-langs' 2>&1); then
+if ! listed=$("$RT" run --rm $LAUNCHED_WITH --entrypoint tesseract "$IMAGE" --list-langs 2>&1); then
   echo "✗ $IMAGE has no tesseract program that lists its data:"
   echo "$listed"
   exit 1

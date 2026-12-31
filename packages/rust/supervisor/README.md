@@ -6,16 +6,28 @@ when it dies, kills it when it hangs, gives up on it when it refuses to boot,
 and passes a stop on to it.
 
 **Not published, and linked by no crate.** Every image carries it at
-`/usr/local/bin/supervise`, which [`shared/boot.sh`](../../../shared/boot.sh)
-execs when the launcher sets `XYNOLOG_SUPERVISE`
-([`scripts/audit-supervision.sh`](../../../scripts/audit-supervision.sh)).
+`/usr/local/bin/supervise`, and `tini` starts it with the image's `CMD`
+([`scripts/audit-supervision.sh`](../../../scripts/audit-supervision.sh)). It is
+three things there:
+
+- **With `XYNOLOG_SUPERVISE` set**, as the launcher sets it, it is the
+  supervisor.
+- **With it unset or empty**, it becomes the service, in its own process, so the
+  container ends as the service does and whatever runs the container decides what
+  follows.
+- **With `--probe` and nothing else**, it is the image's `HEALTHCHECK`: it asks
+  the service's health once, as the supervisor does, and exits 0 when it is well,
+  and 1 when it is not or cannot be asked.
 
 ## What it reads, and what it writes
 
 - `SUPERVISE_NAME`, the service's name, and `SUPERVISE_PROBE`, the URL of its
-  health, are required: without either, or with either empty, it exits 2, as
-  it does when the probe is no `http://` URL it can ask. With no command, it
-  exits 1. Each refusal is said on stderr.
+  health, are required of a supervisor: without either, or with either empty, it
+  exits 2, as it does when the probe is no `http://` URL it can ask. A health
+  check needs the second alone.
+- With no command, it exits 1. A command that it cannot become makes it exit 127
+  where there is no such program, and 126 where there is.
+- Each refusal is said on stderr.
 - Its events are one line each, `[supervise <UTC time>] <text>`, printed to
   stdout and appended to `/xynolog-state/<name>-supervisor/events.log`, or to
   `/tmp/<name>-supervisor/events.log` where the first cannot be made. Past
@@ -58,5 +70,4 @@ image runs it, over `sh -c` services that die on cue, with an endpoint that
 answers the probe or stops answering.
 
 The process tests run where [`scripts/test-rust.sh`](../../../scripts/test-rust.sh)
-runs them, in its Alpine container, as root: there `sh` is busybox's, as it
-is in the images.
+runs them, in its Alpine container, as root.

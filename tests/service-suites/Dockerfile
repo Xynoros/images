@@ -12,8 +12,10 @@
 # (cli's nats-image.sh), and the packages' is built once (packages.Dockerfile,
 # beside this one). There is no default: without one a FROM names no image.
 #
-# A suite's image is the stage `suite`, or, where the suite starts the services
-# that write the stores its service reads, `with-writers`, which adds them.
+# A suite's image is the stage `suite`, or one that adds to it: `with-writers`,
+# where the suite starts the services that write the stores its service reads,
+# and `with-a-shell`, where it writes a script. So in every other suite the
+# service runs where there is no shell, as in its own image.
 ARG SERVICE_IMAGE
 ARG GATEWAY_IMAGE
 ARG ARCHIVIST_IMAGE
@@ -33,12 +35,12 @@ FROM ${PACKAGES_IMAGE} AS packages
 FROM ${SERVICE_IMAGE} AS suite
 USER root
 # git, which the Archivist's staging driver runs and the suites' knowledge
-# bases are checkouts of; GMP, which the harness links. They come from the
-# package files packages.Dockerfile, beside this one, holds, with no network,
-# and what the service's image has already stays as it is. The files' index is
-# our own, so no key of Alpine's signs it.
-RUN --network=none --mount=type=bind,from=packages,source=/packages,target=/packages \
-    apk add --no-cache --no-network --allow-untrusted --repositories-file /dev/null --repository /packages git gmp
+# bases are checkouts of: the Archivist's image's own, with what it links. GMP,
+# which the harness links.
+COPY --from=archivist /usr/bin/git /usr/bin/git
+COPY --from=archivist /usr/lib/libpcre2-8.so.0 /usr/lib/libpcre2-8.so.0
+COPY --from=archivist /usr/lib/libz.so.1 /usr/lib/libz.so.1
+COPY --from=packages /usr/lib/libgmp.so.10 /usr/lib/libgmp.so.10
 # Each Rust service's binary is static, so it runs here as in its own image,
 # and is where its own image keeps it: the program its image's CMD names
 # (scripts/image_command.py), from which the implementations file names it
@@ -55,15 +57,22 @@ COPY --from=nats /usr/local/bin/nats-server /usr/local/bin/
 # The harness built on this image's Alpine release.
 ARG ALPINE_RELEASE
 COPY .local/service-suites/harness-${ALPINE_RELEASE}/xynolog-conformance /usr/local/bin/
-# A library the harness links that this image lacks fails the build here, by
-# its name, and not the run.
-RUN out="$(ldd /usr/local/bin/xynolog-conformance 2>&1)"; echo "$out"; ! echo "$out" | grep -q Error
 # The implementations file (scripts/service-suites-implementations.py), and
 # Protocol's tree at the commit the SDK bundle was built from, from whose root
 # the harness runs.
 COPY .local/service-suites/implementations.json /opt/xynolog/service-suites/
 COPY --chown=xynolog:xynolog protocol /opt/xynolog/protocol
 WORKDIR /opt/xynolog/protocol
+USER xynolog
+# A library the harness links that this image lacks fails the build here, by
+# its name, and not the run.
+RUN ["/usr/local/bin/xynolog-conformance", "suite-database"]
+
+# The Archivist's suite puts a script in git's place on PATH, which records
+# each run of it.
+FROM suite AS with-a-shell
+USER root
+COPY --from=packages /bin/busybox /bin/sh
 USER xynolog
 
 # The Weaver and the Smelter, which write the graph and the index a Librarian

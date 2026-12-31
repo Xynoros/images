@@ -238,9 +238,11 @@ none for one that reads files), the `jobs` it claims, and what its claims say of
 
 ## What the image carries
 
-The binary, at `/usr/local/bin/xynolog-worker`, on Alpine, with `tini` and the shared
-`boot.sh` and supervisor. It runs as the user `xynolog`, carries no source and no Node, and
-builds, installs or fetches nothing at start. The image also carries the model catalogue, at
+The binary, at `/usr/local/bin/xynolog-worker`, with `tini` and the shared
+[supervisor](../packages/rust/supervisor/README.md). Of Alpine it has only what those and the
+programs below need (`worker/runtime.Dockerfile`): no shell, and nothing to install a package
+with. It runs as the user `xynolog`, carries no source and no Node, and builds, installs or
+fetches nothing at start. The image also carries the model catalogue, at
 `/usr/share/xynolog/model-catalogue.json`, the path the launcher writes into `modelCatalogue`.
 
 **Every provider's driver is in the binary**

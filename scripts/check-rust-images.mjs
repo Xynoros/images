@@ -14,8 +14,8 @@
  *
  * 1. `chef` (the stage FROM that toolchain, which every other one is built on),
  *    `planner` (the workspace's source, and cargo-chef's recipe of it) and
- *    `supervisor` (the supervisor's binary, which boot.sh runs the service
- *    under) are the same text in every one. An image built after, or beside,
+ *    `supervisor` (the supervisor's binary, which tini starts the service
+ *    with) are the same text in every one. An image built after, or beside,
  *    another reuses them instead of preparing the workspace again, and every
  *    image carries the same supervisor. The stage builds (`-p`) and keeps
  *    (`cp target/release/`) exactly the one binary each image copies out of it

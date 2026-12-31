@@ -21,22 +21,51 @@ components:
 
   Alpine Linux - each package's own License
     https://alpinelinux.org
-    The image's own record names every package it has of Alpine (`apk info`),
-    and the license Alpine states for each (`apk info --license <name>`).
-    busybox and others are under the GPL, version 2.0, whose text is beside
-    this file, in GPL-2.0.txt.
+    The entries from here to the blank line are the packages the image has of
+    Alpine. Alpine's own record of them is in the image, in
+    /lib/apk/db/installed: an entry for each, with its name (the line `P:`),
+    the license Alpine states for it (`L:`) and those of its files that the
+    image has (`F:` and `R:`).
     Alpine's recipe and patches for each package are in its repository
     (https://gitlab.alpinelinux.org/alpine/aports), at the commit the package
-    was built from, which is the line `c:` of its entry in
-    /lib/apk/db/installed. The recipe names the original source, which Alpine
-    keeps at https://distfiles.alpinelinux.org/distfiles/, in the folder of
-    the release of Alpine that /etc/alpine-release names.
-  tini - MIT License
-  libgcc (the GCC runtime, libgcc_s.so.1, which the `xynolog-pdfium` program unwinds through) - GPL-3.0-or-later WITH GCC-exception-3.1 License
-    Installed as Alpine Linux packages it. The GPL's text, version 3.0, is
-    beside this file, in GPL-3.0.txt. The GCC Runtime Library Exception
-    leaves a program linked against it under its own license. Its source is
-    where Alpine Linux's entry above says.
+    was built from, which is the line `c:` of its entry. The recipe names the
+    original source, which Alpine keeps at
+    https://distfiles.alpinelinux.org/distfiles/, in the folder of the release
+    of Alpine that /etc/alpine-release names.
+  musl (the C library) - MIT License
+  tini (the container's first process) - MIT License
+  ca-certificates-bundle (the certificates a service trusts) - MPL-2.0 AND MIT License
+  alpine-release (the files that say which release of Alpine this is) - MIT License
+  libgcc (the GCC runtime, libgcc_s.so.1, which the `xynolog-pdfium` program unwinds through) - GPL-3.0-or-later WITH GCC-exception-3.1 AND LGPL-2.1-or-later License
+  libstdc++ (GCC's C++ library, which `tesseract` links) - GPL-3.0-or-later WITH GCC-exception-3.1 License
+  libgomp (GCC's OpenMP library, which `tesseract` links) - GPL-3.0-or-later WITH GCC-exception-3.1 License
+    These three are GCC's runtime. The GPL's text, version 3.0, is beside this
+    file, in GPL-3.0.txt. The GCC Runtime Library Exception leaves a program
+    linked against them under its own license. libgcc's arithmetic on long
+    floating-point numbers is the GNU C Library's, under the LGPL, version
+    2.1 or later, whose text is in LGPL-2.1.txt, with leave to link it into any
+    program. Alpine states GPL-2.0-or-later AND LGPL-2.1-or-later, for all that
+    GCC's recipe builds. Their source is where Alpine Linux's entry above says.
+  tesseract-ocr (Tesseract, the OCR engine: the `tesseract` program) - Apache-2.0 License
+    https://github.com/tesseract-ocr/tesseract
+    Of the package the image has the program, its library, and the file that
+    has it print a table. The Worker runs it as a program of its own.
+  tesseract-ocr-data-eng (the English language data Tesseract reads with) - Apache-2.0 License
+  leptonica (the library Tesseract opens an image with) - BSD-2-Clause License
+    http://www.leptonica.org
+    Alpine states its license as `custom`. Its text is that of BSD-2-Clause:
+    Copyright (C) 2001-2020 Leptonica. All rights reserved.
+  giflib (which leptonica links) - MIT License
+  libjpeg-turbo (which leptonica links) - BSD-3-Clause AND IJG AND Zlib License
+  libpng (which leptonica links) - Libpng License
+  libwebp (which leptonica links) - BSD-3-Clause License
+  libwebpmux (which leptonica links) - BSD-3-Clause License
+  libsharpyuv (which libwebp links) - BSD-3-Clause License
+  tiff (which leptonica links) - libtiff License
+  zlib (which leptonica links) - Zlib License
+  zstd-libs (which tiff links) - BSD-3-Clause License
+    Alpine states BSD-3-Clause OR GPL-2.0-or-later. The image has it under the
+    first.
 
   Typst (typesetting compiler, v0.15.1) - Apache-2.0 License
     The Typst Project Developers - https://github.com/typst/typst
@@ -53,18 +82,6 @@ components:
         Bitstream Vera is a trademark of Bitstream, Inc.
         DejaVu changes are in the public domain.
 
-  tesseract-ocr (Tesseract, the OCR engine: the `tesseract` program) - Apache-2.0 License
-    https://github.com/tesseract-ocr/tesseract
-    Installed as Alpine Linux packages it. Alpine installs with it the
-    packages it depends on, each as Alpine built it. The image's own record
-    names every one of them (`apk info`), and the license Alpine states for
-    each (`apk info --license <name>`). The image links none of them: the
-    Worker runs `tesseract` as a program of its own. glib, pango and others
-    are under the LGPL, version 2.1, whose text is beside this file, in
-    LGPL-2.1.txt. The source of each package, and of Tesseract as packaged,
-    is where Alpine Linux's entry above says.
-  tesseract-ocr-data-eng (the English language data Tesseract reads with) - Apache-2.0 License
-    Installed as Alpine Linux packages it.
   tessdata-fast (the data Tesseract reads every other language with) - Apache-2.0 License
     https://github.com/tesseract-ocr/tessdata_fast
     Trained at Google. Each file is as it is there at the commit that

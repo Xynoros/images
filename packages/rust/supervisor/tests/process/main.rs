@@ -3,8 +3,7 @@
 //! answering.
 //!
 //! They run where `scripts/test-rust.sh` runs them, in `rust:<channel>-alpine`
-//! as root: there `sh` is busybox's, as the images' is, and `/xynolog-state`
-//! can be made.
+//! as root: there `/xynolog-state` can be made.
 
 mod harness;
 
@@ -12,7 +11,7 @@ use std::fs;
 use std::time::{Duration, Instant};
 
 use harness::{
-    Health, NOBODY, Supervised, a_start, event, fallback_directory, fresh_name, lived,
+    Health, NOBODY, Silent, Supervised, a_start, event, fallback_directory, fresh_name, lived,
     state_directory, text,
 };
 use jiff::Timestamp;
@@ -32,6 +31,98 @@ fn the_event(said: &str) -> impl Fn(&str) -> bool {
 /// Whether `line` is a line of the service's that says `said`.
 fn the_line(said: &str) -> impl Fn(&str) -> bool {
     move |line| line == said
+}
+
+/// Whether `line` is one a program printed of its own signals.
+fn a_mask(line: &str) -> bool {
+    line.starts_with("SigIgn:") || line.starts_with("SigBlk:")
+}
+
+#[test]
+fn where_supervision_is_not_asked_for_it_becomes_the_service() {
+    for asked in [None, Some("")] {
+        let mut service = Supervised::unasked(
+            asked,
+            &[
+                "sh",
+                "-c",
+                r#"echo "pid=$$"; read line; echo "read $line"; exit 7"#,
+            ],
+        );
+        // The process is the one that was started, so a stop reaches the service itself.
+        let itself = format!("pid={}", service.pid());
+        service.when(the_line(&itself), 1);
+        service.tell("a line");
+        service.when(the_line("read a line"), 1);
+        assert_eq!(service.ended(), 7, "{asked:?}:\n{}", service.printed());
+        assert_eq!(service.printed(), format!("{itself}\nread a line"));
+    }
+}
+
+#[test]
+fn a_service_it_becomes_takes_every_signal_at_its_default() {
+    let measured =
+        Supervised::unasked(None, &["grep", "-E", "^Sig(Ign|Blk):", "/proc/self/status"]);
+    measured.when(a_mask, 2);
+    for mask in measured.said(a_mask) {
+        assert!(mask.ends_with("\t0000000000000000"), "{mask}");
+    }
+}
+
+#[test]
+fn a_service_it_cannot_become_is_said_with_a_shells_status() {
+    for (command, status) in [("/no/such/service", 127), ("/etc/passwd", 126)] {
+        let mut refused = Supervised::unasked(None, &[command]);
+        assert_eq!(refused.ended(), status, "{command}:\n{}", refused.printed());
+        let said = format!("xynolog-supervisor: {command}: ");
+        refused.when(|line| line.starts_with(&said), 1);
+    }
+    let mut refused = Supervised::unasked(None, &[]);
+    assert_eq!(
+        refused.ended(),
+        1,
+        "with no command:\n{}",
+        refused.printed()
+    );
+}
+
+#[test]
+fn a_check_of_health_asks_the_probe_once_and_exits_with_the_answer() {
+    for asked in [None, Some("1")] {
+        let health = Health::answering_once();
+        let mut healthy = Supervised::check(Some(&health.url), asked);
+        assert_eq!(healthy.ended(), 0, "{}", healthy.printed());
+        assert_eq!(health.asked(), 1);
+        // It answers no more, and says so, which is no health either.
+        assert_eq!(Supervised::check(Some(&health.url), asked).ended(), 1);
+        assert_eq!(health.asked(), 2);
+        assert_eq!(Supervised::check(Some(NOBODY), asked).ended(), 1);
+    }
+}
+
+/// Docker takes 1 for ill, and keeps every status past it for itself.
+#[test]
+fn a_check_of_health_with_no_probe_to_ask_exits_with_1_and_says_why() {
+    for (probe, said) in [
+        (None, "SUPERVISE_PROBE is required"),
+        (Some(""), "SUPERVISE_PROBE is required"),
+        (Some("localhost:4000"), "SUPERVISE_PROBE is no http:// URL"),
+    ] {
+        let mut refused = Supervised::check(probe, None);
+        assert_eq!(refused.ended(), 1, "{probe:?}:\n{}", refused.printed());
+        refused.when(|line| line.contains(said), 1);
+    }
+}
+
+/// A check is started with the service's keys, as the supervisor is.
+#[test]
+fn a_check_of_health_is_hidden_from_its_own_user() {
+    let health = Silent::start();
+    let check = Supervised::check(Some(&health.url), None);
+    // It waits for its answer as long as the connection is open.
+    let _connection = health.asked();
+    let refused = fs::read(format!("/proc/{}/environ", check.pid())).expect_err("it is hidden");
+    assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
 }
 
 #[test]
@@ -495,7 +586,6 @@ fn a_stop_during_a_life_waits_for_the_service_and_says_how_it_ended() {
 #[test]
 fn a_life_reads_nothing_and_takes_every_signal_at_its_default() {
     // The life is no shell, as an image's CMD is none: a shell sets signals of its own.
-    let masks = |line: &str| line.starts_with("SigIgn:") || line.starts_with("SigBlk:");
     // Started with HUP and QUIT ignored, as a parent may start it.
     let measured = Supervised::spawn_ignoring(
         "HUP QUIT",
@@ -503,7 +593,7 @@ fn a_life_reads_nothing_and_takes_every_signal_at_its_default() {
         Some(NOBODY),
         &["grep", "-E", "^Sig(Ign|Blk):", "/proc/self/status"],
     );
-    measured.when(masks, 2);
+    measured.when(a_mask, 2);
     let own = fs::read_to_string(format!("/proc/{}/status", measured.pid()))
         .expect("the supervisor's status is readable");
     let own_ignored = own
@@ -516,7 +606,7 @@ fn a_life_reads_nothing_and_takes_every_signal_at_its_default() {
         0b101,
         "the supervisor was not started with HUP and QUIT ignored"
     );
-    let inherited: Vec<Vec<String>> = measured.said(masks)[..2]
+    let inherited: Vec<Vec<String>> = measured.said(a_mask)[..2]
         .iter()
         .map(|line| line.split_whitespace().map(str::to_owned).collect())
         .collect();

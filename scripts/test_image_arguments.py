@@ -11,6 +11,7 @@ DECLARED: dict[str, dict[str, Any]] = {
     "pulls": {"alpine": "upstream-alpine", "rust": {"command": ["true"], "image": "{}-rust"}, "typst": "upstream-typst"},
     "builds": {"runtime": {"dockerfile": "shared/runtime/Dockerfile", "inputs": [], "images": {"ALPINE_IMAGE": "alpine"}}},
 }
+RUNTIME = "ARG ALPINE_IMAGE\nFROM ${ALPINE_IMAGE} AS filled\nRUN true\n\nFROM scratch\nCOPY --from=filled /image /\n"
 SERVICE = "FROM ${RUST_IMAGE} AS chef\nFROM chef AS builder\nFROM ${TYPST_IMAGE} AS typst\nFROM ${RUNTIME_IMAGE}\n"
 
 
@@ -19,13 +20,13 @@ def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(image_arguments, "ROOT", tmp_path)
     (tmp_path / "ci-images.json").write_text(json.dumps(DECLARED))
     (tmp_path / "shared/runtime").mkdir(parents=True)
-    (tmp_path / "shared/runtime/Dockerfile").write_text("ARG ALPINE_IMAGE\nFROM ${ALPINE_IMAGE}\nRUN true\n")
+    (tmp_path / "shared/runtime/Dockerfile").write_text(RUNTIME)
     (tmp_path / "service").mkdir()
     (tmp_path / "service/Dockerfile").write_text(SERVICE)
     return tmp_path
 
 
-def test_the_recipe_follows_the_last_stage_to_the_upstream_image_under_it(root: Path) -> None:
+def test_the_recipe_follows_the_last_stage_to_the_upstream_image_it_is_filled_from(root: Path) -> None:
     assert image_arguments.recipe("service") == {
         "installs": ["service/Dockerfile", "shared/runtime/Dockerfile"],
         "base": "upstream-alpine",
@@ -45,6 +46,21 @@ def test_the_recipe_follows_the_last_stage_to_the_upstream_image_under_it(root: 
 )
 def test_a_dockerfile_it_cannot_follow_is_refused(root: Path, dockerfile: str, refusal: str) -> None:
     (root / "service/Dockerfile").write_text(dockerfile)
+    with pytest.raises(SystemExit, match=refusal):
+        image_arguments.recipe("service")
+
+
+@pytest.mark.parametrize(
+    ("dockerfile", "refusal"),
+    [
+        ("ARG ALPINE_IMAGE\nFROM ${ALPINE_IMAGE}\nRUN true\n", "not FROM scratch"),
+        (RUNTIME.replace("ALPINE", "OTHER"), "not one stage before its last"),
+        (RUNTIME.replace("FROM scratch", "FROM ${ALPINE_IMAGE} AS more\nFROM scratch"), "not one stage before its last"),
+        ("FROM scratch\n", "not one stage before its last"),
+    ],
+)
+def test_a_runtime_image_that_is_not_filled_from_one_upstream_image_is_refused(root: Path, dockerfile: str, refusal: str) -> None:
+    (root / "shared/runtime/Dockerfile").write_text(dockerfile)
     with pytest.raises(SystemExit, match=refusal):
         image_arguments.recipe("service")
 

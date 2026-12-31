@@ -40,9 +40,15 @@ mod linux {
     /// check of its health is made each second meanwhile.
     const LOOKS_FOR: Duration = Duration::from_secs(10);
 
-    /// The processes of a Worker's container that hold its keys, by name: they
-    /// are looked for until each was looked at.
-    const HOLD_THE_KEYS: [&str; 5] = ["tini", "supervise", "xynolog-worker", "sh", "wget"];
+    /// The processes of a Worker's container that hold its keys, as `called`
+    /// names them: they are looked for until each was looked at. The last is
+    /// the check of its health.
+    const HOLD_THE_KEYS: [&str; 4] = [
+        "tini",
+        "supervise",
+        "xynolog-worker",
+        "supervise from outside",
+    ];
 
     /// The user every service's image runs as.
     const USER: c_long = 1001;
@@ -280,7 +286,7 @@ mod linux {
                 if process == itself {
                     continue;
                 }
-                let named = || name_of_one_that_runs(&process.to_string());
+                let named = || called(&process.to_string());
                 let before = named();
                 let is_read =
                     !variables(process).is_empty() || std::fs::File::open(memory(process)).is_ok();
@@ -387,17 +393,32 @@ mod linux {
         }
     }
 
-    /// The name of the process of this number, if it runs. One that has ended
-    /// and that nobody has asked after yet does not.
-    fn name_of_one_that_runs(number: &str) -> Option<String> {
+    /// The name of the process of this number, and its parent's number, if it
+    /// runs. One that has ended and that nobody has asked after yet does not.
+    fn one_that_runs(number: &str) -> Option<(String, String)> {
         let said = std::fs::read_to_string(format!("/proc/{number}/stat")).ok()?;
-        let (named, state) = said.rsplit_once(") ")?;
+        let (named, rest) = said.rsplit_once(") ")?;
         let (_, name) = named.split_once(" (")?;
-        (!state.starts_with(['Z', 'X'])).then(|| name.to_owned())
+        let (state, rest) = rest.split_once(' ')?;
+        let (parent, _) = rest.split_once(' ')?;
+        (!["Z", "X"].contains(&state)).then(|| (name.to_owned(), parent.to_owned()))
+    }
+
+    /// What the process of this number is called here, if it runs: its name,
+    /// and whether it was started from outside the container, as a check of its
+    /// health is. The parent of such a one is none that the container sees, and
+    /// neither is that of the container's first process.
+    fn called(number: &str) -> Option<String> {
+        let (name, parent) = one_that_runs(number)?;
+        Some(if parent == "0" && number != "1" {
+            format!("{name} from outside")
+        } else {
+            name
+        })
     }
 
     fn runs(number: &str) -> bool {
-        name_of_one_that_runs(number).is_some()
+        one_that_runs(number).is_some()
     }
 
     fn ends(number: &str) {

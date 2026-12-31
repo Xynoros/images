@@ -1,14 +1,23 @@
-//! The supervisor every Xynolog service image runs its service under when the
-//! launcher asks it to (`boot.sh`, under tini). It starts the image's CMD,
-//! starts it again when it dies, kills it when it hangs, gives up on it when
-//! it refuses to boot, and passes a stop on to it and waits for it.
+//! What tini starts in every Xynolog service image, with the image's CMD as its
+//! arguments.
 //!
-//! Its input is two variables, and the CMD as its arguments:
+//! Where the launcher asks for supervision, which is `XYNOLOG_SUPERVISE` set to
+//! anything, it is the service's supervisor: it starts the CMD, starts it again
+//! when it dies, kills it when it hangs, gives up on it when it refuses to
+//! boot, and passes a stop on to it and waits for it. Anywhere else what runs
+//! the container restarts a service that dies, and has to see it die: there it
+//! becomes the CMD.
+//!
+//! The supervisor's input is two variables:
 //!
 //! - `SUPERVISE_NAME`, the service's name, in its events and in the name of
 //!   their log's directory;
 //! - `SUPERVISE_PROBE`, the URL of the service's health, which the supervisor
 //!   asks every ten seconds, and heeds once the service has answered it once.
+//!
+//! With `--probe` alone it is the image's HEALTHCHECK: it asks
+//! `SUPERVISE_PROBE` once, and exits 0 where the service answers for its
+//! health, and 1 where it does not.
 //!
 //! It holds what the service is started with, keys among it, so before anything
 //! else it hides from every other process of its own user's (`hidden`).
@@ -24,9 +33,9 @@ mod probe;
 mod signals;
 
 use std::env::{self, VarError};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{ExitCode, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
@@ -43,6 +52,10 @@ use signals::{at_defaults, terminate};
 
 /// The URL of the service's health: the supervisor's own input, which no Protocol table states.
 const SUPERVISE_PROBE: &str = "SUPERVISE_PROBE";
+/// What the launcher sets to have the service supervised, which no Protocol table states.
+const XYNOLOG_SUPERVISE: &str = "XYNOLOG_SUPERVISE";
+/// The argument that makes it a check of the service's health.
+const CHECK: &str = "--probe";
 /// How long the supervisor waits before each probe.
 const PROBE_EVERY: Duration = Duration::from_secs(10);
 /// Failed probes in a row, after one was answered, that make the service hung.
@@ -52,29 +65,68 @@ const KILL_AFTER: Duration = Duration::from_secs(5);
 
 fn main() -> ExitCode {
     hidden::from_its_user().expect("a process may hide itself");
+    let command: Vec<OsString> = env::args_os().skip(1).collect();
+    if command == [CHECK] {
+        let Some(probe) = probe() else {
+            return ExitCode::FAILURE;
+        };
+        return run(async {
+            Ok(if probe.answered().await {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
+        });
+    }
+    if env::var_os(XYNOLOG_SUPERVISE).is_none_or(|asked| asked.is_empty()) {
+        return become_the(&command);
+    }
     let Some(name) = required(SUPERVISE_NAME) else {
         return ExitCode::from(2);
     };
-    let Some(probe) = required(SUPERVISE_PROBE) else {
+    let Some(probe) = probe() else {
         return ExitCode::from(2);
     };
-    let command: Vec<OsString> = env::args_os().skip(1).collect();
     if command.is_empty() {
-        eprintln!("xynolog-supervisor: no command given — expected the image CMD as arguments");
-        return ExitCode::from(1);
+        return no_command();
     }
-    let Some(probe) = Probe::of(&probe) else {
-        eprintln!("xynolog-supervisor: {SUPERVISE_PROBE} is no http:// URL: {probe}");
-        return ExitCode::from(2);
-    };
-    let supervised = tokio::runtime::Builder::new_current_thread()
+    run(supervise(&name, &probe, &command))
+}
+
+/// Runs `what` to its end.
+fn run(what: impl Future<Output = io::Result<ExitCode>>) -> ExitCode {
+    let ended = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .and_then(|runtime| runtime.block_on(supervise(&name, &probe, &command)));
-    supervised.unwrap_or_else(|error| {
+        .and_then(|runtime| runtime.block_on(what));
+    ended.unwrap_or_else(|error| {
         eprintln!("xynolog-supervisor: {error}");
         ExitCode::FAILURE
     })
+}
+
+/// Becomes `command`, in this same process. It returns where it cannot.
+fn become_the(command: &[OsString]) -> ExitCode {
+    let Some((program, arguments)) = command.split_first() else {
+        return no_command();
+    };
+    let error = std::process::Command::new(program).args(arguments).exec();
+    ExitCode::from(not_started(program, &error))
+}
+
+fn no_command() -> ExitCode {
+    eprintln!("xynolog-supervisor: no command given — expected the image CMD as arguments");
+    ExitCode::FAILURE
+}
+
+/// The probe of the service's health, or `None`, said on stderr, where `SUPERVISE_PROBE` names none.
+fn probe() -> Option<Probe> {
+    let url = required(SUPERVISE_PROBE)?;
+    let probe = Probe::of(&url);
+    if probe.is_none() {
+        eprintln!("xynolog-supervisor: {SUPERVISE_PROBE} is no http:// URL: {url}");
+    }
+    probe
 }
 
 /// The value of `variable`, or `None`, said on stderr, where it is unset or empty.
@@ -113,13 +165,7 @@ async fn supervise(name: &str, probe: &Probe, command: &[OsString]) -> io::Resul
         let spawned = life.spawn();
         let (status, stopped) = match spawned {
             Ok(child) => live(child, name, probe, &events, &mut stops).await?,
-            Err(error) => {
-                eprintln!(
-                    "xynolog-supervisor: {}: {error}",
-                    command[0].to_string_lossy()
-                );
-                (not_started(&error), false)
-            }
+            Err(error) => (not_started(&command[0], &error).into(), false),
         };
         if stopped {
             events.note(&format!("stopped by TERM (exit {status}) — not restarting"));
@@ -257,9 +303,10 @@ fn shell_status(status: ExitStatus) -> i32 {
         .expect("a child that has exited did so with a status or by a signal")
 }
 
-/// The status a shell gives a command it could not start: 127 for one not
-/// found, 126 for any other.
-fn not_started(error: &io::Error) -> i32 {
+/// The status a shell gives a command it could not start, which is said on
+/// stderr: 127 for one not found, 126 for any other.
+fn not_started(program: &OsStr, error: &io::Error) -> u8 {
+    eprintln!("xynolog-supervisor: {}: {error}", program.display());
     if error.kind() == io::ErrorKind::NotFound {
         127
     } else {

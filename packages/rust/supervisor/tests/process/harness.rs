@@ -1,17 +1,18 @@
 //! A supervisor run as an image runs it: its two variables set, and the
-//! image's CMD as its arguments. Every line it and its service print, on
-//! either stream, is kept with when it came; an endpoint started here answers
-//! its probe, or stops answering.
+//! image's CMD as its arguments, by a launcher that asks for supervision or
+//! by one that does not. Every line it and its service print, on either
+//! stream, is kept with when it came; an endpoint started here answers its
+//! probe, or stops answering.
 
-use std::ffi::OsString;
 use std::fs;
 use std::hash::{BuildHasher, RandomState};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -22,6 +23,9 @@ use xynolog::service_texts::service_telemetry_log_lines_supervisor_line;
 
 /// The supervisor's own input: the URL of the service's health, which no Protocol table states.
 pub const SUPERVISE_PROBE: &str = "SUPERVISE_PROBE";
+
+/// What the launcher sets to have the service supervised, which no Protocol table states.
+pub const XYNOLOG_SUPERVISE: &str = "XYNOLOG_SUPERVISE";
 
 /// A probe nothing answers: the service it asks about is never armed for a hang.
 pub const NOBODY: &str = "http://127.0.0.1:9/health";
@@ -71,7 +75,32 @@ impl Supervised {
 
     /// The supervisor with `name` and `probe` set where given, and `arguments` as its CMD.
     pub fn spawn(name: Option<&str>, probe: Option<&str>, arguments: &[&str]) -> Supervised {
-        Supervised::launch(vec![SUPERVISOR.into()], name, probe, arguments)
+        let mut command = Command::new(SUPERVISOR);
+        command.args(arguments).env(XYNOLOG_SUPERVISE, "1");
+        Supervised::launch(command, name, probe)
+    }
+
+    /// The image's CMD, `arguments`, where the launcher does not ask for
+    /// supervision: `XYNOLOG_SUPERVISE` is `asked`, or unset, and so are the
+    /// supervisor's variables.
+    pub fn unasked(asked: Option<&str>, arguments: &[&str]) -> Supervised {
+        let mut command = Command::new(SUPERVISOR);
+        command.args(arguments).env_remove(XYNOLOG_SUPERVISE);
+        if let Some(asked) = asked {
+            command.env(XYNOLOG_SUPERVISE, asked);
+        }
+        Supervised::launch(command, None, None)
+    }
+
+    /// The check of the service's health, as an image's HEALTHCHECK runs it,
+    /// in a container whose service is supervised or is not.
+    pub fn check(probe: Option<&str>, asked: Option<&str>) -> Supervised {
+        let mut command = Command::new(SUPERVISOR);
+        command.arg("--probe").env_remove(XYNOLOG_SUPERVISE);
+        if let Some(asked) = asked {
+            command.env(XYNOLOG_SUPERVISE, asked);
+        }
+        Supervised::launch(command, None, probe)
     }
 
     /// As [`Supervised::spawn`], started by a shell that ignores `ignored`
@@ -83,21 +112,16 @@ impl Supervised {
         arguments: &[&str],
     ) -> Supervised {
         let trap = format!("trap '' {ignored}; exec \"$@\"");
-        let mut line: Vec<OsString> = vec!["sh".into(), "-c".into(), trap.into(), "sh".into()];
-        line.push(SUPERVISOR.into());
-        Supervised::launch(line, name, probe, arguments)
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", &trap, "sh", SUPERVISOR])
+            .args(arguments)
+            .env(XYNOLOG_SUPERVISE, "1");
+        Supervised::launch(command, name, probe)
     }
 
-    fn launch(
-        line: Vec<OsString>,
-        name: Option<&str>,
-        probe: Option<&str>,
-        arguments: &[&str],
-    ) -> Supervised {
-        let mut command = Command::new(&line[0]);
+    fn launch(mut command: Command, name: Option<&str>, probe: Option<&str>) -> Supervised {
         command
-            .args(&line[1..])
-            .args(arguments)
             .env_remove(SUPERVISE_NAME)
             .env_remove(SUPERVISE_PROBE)
             .env_remove(SUPERVISE_EVENTS)
@@ -142,6 +166,12 @@ impl Supervised {
     /// The supervisor's process.
     pub fn pid(&self) -> u32 {
         self.process.id()
+    }
+
+    /// Writes `line` to its standard input.
+    pub fn tell(&mut self, line: &str) {
+        let stdin = self.process.stdin.as_mut().expect("its stdin is piped");
+        writeln!(stdin, "{line}").expect("its stdin is open");
     }
 
     /// Every line printed that `holds` accepts, with when it came.
@@ -316,6 +346,32 @@ pub fn lived(line: &str) -> u64 {
         .and_then(|(_, lived)| lived.strip_suffix('s'))
         .and_then(|lived| lived.parse().ok())
         .unwrap_or_else(|| panic!("{line:?} does not say how long a life lived"))
+}
+
+/// An endpoint that takes a connection and never answers what it is asked.
+pub struct Silent {
+    pub url: String,
+    taken: Receiver<TcpStream>,
+}
+
+impl Silent {
+    pub fn start() -> Silent {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port is free");
+        let port = listener.local_addr().expect("it has an address").port();
+        let (take, taken) = channel();
+        thread::spawn(move || take.send(listener.accept().expect("a connection is taken").0));
+        Silent {
+            url: format!("http://127.0.0.1:{port}/health"),
+            taken,
+        }
+    }
+
+    /// The connection of whoever asks it, once it is made. Fails if none is in time.
+    pub fn asked(&self) -> TcpStream {
+        self.taken
+            .recv_timeout(LONGEST_WAIT)
+            .expect("nobody asked the endpoint")
+    }
 }
 
 /// An endpoint the probe asks: it answers 200 to its first `healthy` requests,

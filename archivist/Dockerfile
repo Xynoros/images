@@ -119,9 +119,9 @@ COPY packages/rust/worker-jobs/src packages/rust/worker-jobs/src
 WORKDIR /build/packages/rust
 RUN cargo chef prepare --recipe-path /recipe.json
 
-# The supervisor (packages/rust/supervisor), which boot.sh runs the service
-# under when the launcher sets XYNOLOG_SUPERVISE: built here alone, static, so
-# every Rust image carries the same program, whatever its own builder links.
+# The supervisor (packages/rust/supervisor), which tini starts, and which
+# checks the service's health: built here alone, static, so every Rust image
+# carries the same program, whatever its own builder links.
 # Its dependencies compile first, from the recipe, and the binary after, from
 # the source. No --locked on the cook, for the reason the builder gives; the
 # build is --locked against the repository's Cargo.lock.
@@ -158,38 +158,27 @@ RUN cargo auditable build --release --locked -p xynolog-archivist -p xynolog-dis
     rm -rf target
 
 FROM ${RUNTIME_ARCHIVIST_IMAGE}
-# Alpine, with its fixes, and the packages the image has of it
+# What the image has beside the service: its user, by the uid that the
+# launcher's state mount is written as, and /kb, which is that user's
 # (archivist/runtime.Dockerfile).
-#
-# The mounted knowledge base is owned by a host uid that need not be this
-# image's user, and git refuses a tree whose owner is not the caller's
-# (CVE-2022-24765) unless told to trust it; --system writes /etc/gitconfig,
-# which applies to every user.
-RUN git config --system --add safe.directory /kb
-
-# The uid the launcher's state mount is written as, as in every service image.
-RUN addgroup --system --gid 1001 xynolog && \
-    adduser --system --uid 1001 --ingroup xynolog --home /home/xynolog xynolog
 
 COPY --from=builder /xynolog-archivist /usr/local/bin/xynolog-archivist
-COPY LICENSE shared/GPL-2.0.txt archivist/NOTICE /home/xynolog/
-COPY --from=supervisor /xynolog-supervisor /usr/local/bin/supervise
-COPY shared/boot.sh /usr/local/bin/boot.sh
+COPY LICENSE archivist/GPL-2.0.txt archivist/NOTICE /home/xynolog/
+COPY --from=supervisor --chmod=0711 /xynolog-supervisor /usr/local/bin/supervise
 
 # The knowledge base is mounted here, and is where git is run.
 WORKDIR /kb
-RUN chown xynolog:xynolog /kb
 
 USER xynolog
 
 EXPOSE 24103
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
-  CMD wget -q -O /dev/null http://localhost:24103/health || exit 1
+  CMD ["/usr/local/bin/supervise", "--probe"]
 
 ENV SUPERVISE_NAME=archivist \
     SUPERVISE_PROBE=http://localhost:24103/health
-ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/boot.sh"]
+ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/supervise"]
 # --config names where the launcher mounts the Archivist's document; the
 # launcher's census (TestConfigDocumentsAreWhereTheImagesLook) reads it here.
 CMD ["/usr/local/bin/xynolog-archivist", "--config", "/etc/xynolog/archivist.json"]

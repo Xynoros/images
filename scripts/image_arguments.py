@@ -19,7 +19,7 @@ stops where there is none.
 (check-notice-components.mjs, audit-supervision.sh):
 
     installs   the Dockerfiles whose last stages make the image's, its own first
-    base       the upstream image under them
+    base       the upstream image that the last of them is filled from
     stages     each stage that is an upstream image, and which
 """
 
@@ -111,11 +111,14 @@ def recipe(service: str) -> dict[str, Any]:
         if name not in builds:
             raise SystemExit(f"{own}'s last stage is FROM {base}, and ci-images.json builds no {name}")
         installs.append(builds[name]["dockerfile"])
-        base = stages(installs[-1])[-1][0]
+        *filled, (under, _) = stages(installs[-1])
+        if under != "scratch":
+            raise SystemExit(f"{installs[-1]}'s last stage is FROM {under}, and not FROM scratch: all that {under} has would ship")
         images: dict[str, str] = builds[name]["images"]
-        if base not in {f"${{{argument}}}" for argument in images}:
-            raise SystemExit(f"{installs[-1]}'s last stage is FROM {base}, which is none of the images ci-images.json gives it")
-        base = upstream(pulls[images[base[2:-1]]])
+        given = [image[2:-1] for image, _ in filled if image in {f"${{{argument}}}" for argument in images}]
+        if len(filled) != 1 or len(given) != 1:
+            raise SystemExit(f"{installs[-1]} has not one stage before its last, FROM an image ci-images.json gives it")
+        base = upstream(pulls[images[given[0]]])
     return {"installs": installs, "base": base, "stages": named}
 
 

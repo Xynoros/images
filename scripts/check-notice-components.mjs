@@ -12,11 +12,16 @@
  *
  * What an image ships is read from its Dockerfile's LAST stage — earlier
  * stages build and are discarded — and from the last stage of the Dockerfile
- * that one is FROM, where it is FROM an image of our own, built once
- * (scripts/image_arguments.py says which, from ci-images.json):
+ * of the image of our own that one is FROM, built once
+ * (scripts/image_arguments.py says which, from ci-images.json). A last stage
+ * only copies: a RUN there could put something in the image that nothing here
+ * reads, so it fails.
  *
- *   - the upstream image under them: `alpine:<tag>` ships Alpine Linux;
- *   - every package named by `apk add`;
+ *   - the upstream image the runtime image is filled from: `alpine:<tag>` is
+ *     Alpine Linux;
+ *   - every package that image is filled with: each one named to `fill.sh` in
+ *     the stage its last stage copies (shared/runtime/fill.sh, which fails the
+ *     build where the image has a package that was not named);
  *   - every binary copied out of another image, `COPY --from=<stage>` where the
  *     stage is an upstream image and nothing else;
  *   - what a stage of the Dockerfile fetches, by a `fetch.sh` it runs, and the
@@ -54,21 +59,18 @@ function shipped(service) {
   for (const dockerfile of installs) {
     const stages = stagesOf(dockerfile);
     const last = stages[stages.length - 1];
-    const fetching = new Set(stages.flatMap((stage) => {
+    if (/^RUN\b/m.test(last)) throw new Error(`${dockerfile}'s last stage has a RUN, and what that adds to the image is read by nothing here`);
+    const named = new Map(stages.flatMap((stage) => {
       const name = /^\S+\s+AS\s+([a-z][a-z0-9-]*)\s*$/m.exec(stage)?.[1];
-      return name && /^RUN\b.*\bfetch\.sh\b/m.test(stage) ? [name] : [];
+      return name ? [[name, stage]] : [];
     }));
 
-    for (const [, args] of last.matchAll(/\bapk\s+add\b([^&;\n]*)/g)) {
-      const tokens = args.trim().split(/\s+/).filter(Boolean);
-      for (let i = 0; i < tokens.length; i++) {
-        if (tokens[i] === '--virtual' || tokens[i] === '-t') { i++; continue; }
-        if (!tokens[i].startsWith('-')) out.add(key(tokens[i].split('=')[0]));
-      }
-    }
-
     for (const [, ref] of last.matchAll(/\bCOPY\s+--from=(\S+)/g)) {
-      if (fetching.has(ref)) out.add(key(ref));
+      const stage = named.get(ref) ?? '';
+      if (/^RUN\b.*\bfetch\.sh\b/m.test(stage)) out.add(key(ref));
+      for (const [, args] of stage.matchAll(/^RUN\s+sh\s+\/fill\.sh\s+\S+([^&;\n]*)/gm)) {
+        for (const word of args.trim().split(/\s+/)) out.add(key(word.replaceAll("'", '').split(':')[0]));
+      }
       if (ref in upstream) out.add(creditedAs(upstream[ref]));
       if (ref.includes('/') || ref.includes(':')) out.add(creditedAs(ref));
     }
@@ -98,7 +100,6 @@ for (const image of readdirSync(IMAGES).sort()) {
   checked++;
   for (const c of ships) if (!credits.has(c)) problems.push(`${image}/NOTICE does not credit "${c}", which the image ships`);
   for (const c of credits) if (!ships.has(c)) problems.push(`${image}/NOTICE credits "${c}", which the image does not ship`);
-
 }
 
 if (checked === 0) {
@@ -108,7 +109,7 @@ if (checked === 0) {
 if (problems.length > 0) {
   console.error('✗ lint:notice — a NOTICE disagrees with what its image ships:');
   for (const p of problems) console.error(`    ${p}`);
-  console.error("  Credit what the last stages of the Dockerfile, and of the one it is FROM, install, and nothing else.");
+  console.error("  Credit what the last stages of the Dockerfile, and of the one it is FROM, put in the image, and nothing else.");
   process.exit(1);
 }
 console.log(`✓ lint:notice — ${checked} service images credit exactly what they ship`);
