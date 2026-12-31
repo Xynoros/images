@@ -6,13 +6,13 @@ This repository builds and publishes the container images of Xynolog's services 
 
 | Image | Source | Default port | Purpose |
 | --- | --- | ---: | --- |
-| `ghcr.io/xynolog/xynolog-gateway` | [gateway](gateway/) | 4000 | Authenticated API and content gateway |
-| `ghcr.io/xynolog/xynolog-archivist` | [archivist](archivist/) | 24103 | Record storage and browse operations |
-| `ghcr.io/xynolog/xynolog-dispatcher` | [dispatcher](dispatcher/) | 24105 | Job queue and lifecycle operations |
-| `ghcr.io/xynolog/xynolog-librarian` | [librarian](librarian/) | 24104 | Search and context assembly |
-| `ghcr.io/xynolog/xynolog-smelter` | [smelter](smelter/) | 24101 | Content extraction and embedding |
-| `ghcr.io/xynolog/xynolog-weaver` | [weaver](weaver/) | 24102 | Knowledge graph projection |
-| `ghcr.io/xynolog/xynolog-worker` | [worker](worker/) | 24100 | Asynchronous detection, generation, and inference |
+| `ghcr.io/xynoros/xynolog-gateway` | [gateway](gateway/) | 4000 | Authenticated API and content gateway |
+| `ghcr.io/xynoros/xynolog-archivist` | [archivist](archivist/) | 24103 | Record storage and browse operations |
+| `ghcr.io/xynoros/xynolog-dispatcher` | [dispatcher](dispatcher/) | 24105 | Job queue and lifecycle operations |
+| `ghcr.io/xynoros/xynolog-librarian` | [librarian](librarian/) | 24104 | Search and context assembly |
+| `ghcr.io/xynoros/xynolog-smelter` | [smelter](smelter/) | 24101 | Content extraction and embedding |
+| `ghcr.io/xynoros/xynolog-weaver` | [weaver](weaver/) | 24102 | Knowledge graph projection |
+| `ghcr.io/xynoros/xynolog-worker` | [worker](worker/) | 24100 | Asynchronous detection, generation, and inference |
 
 ## Build locally
 

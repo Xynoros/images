@@ -18,10 +18,10 @@ runs its gateway as `xynolog-example.org-my-kb-gateway`. Ollama
 and Jaeger are shared by every knowledge base, and keep
 `xynolog-<name>`. So are the workers, each `xynolog-worker-<name>`; the
 knowledge base's own is `xynolog-worker-local`. See
-[the launcher's names](https://github.com/xynolog/docs/blob/main/operator/services/OVERVIEW.md#the-launchers-names).
+[the launcher's names](https://github.com/xynoros/docs/blob/main/operator/services/OVERVIEW.md#the-launchers-names).
 
 **Key fact:** `make build` builds every image of this checkout and tags them
-`ghcr.io/xynolog/xynolog-<service>:local`. It pushes nothing. `make <service>`
+`ghcr.io/xynoros/xynolog-<service>:local`. It pushes nothing. `make <service>`
 rebuilds one image. The knowledge base must be configured to use a `:local` image for that
 image to run; an image still named `:latest` is pulled as published.
 
@@ -84,7 +84,7 @@ The script:
 
 1. Detects the available container runtime, or uses `CONTAINER_RUNTIME` if set.
 2. Builds the selected image, or every image, from its Dockerfile.
-3. Tags the images `ghcr.io/xynolog/xynolog-<service>:local` in that runtime.
+3. Tags the images `ghcr.io/xynoros/xynolog-<service>:local` in that runtime.
 
 Images remain local and are not pushed.
 
