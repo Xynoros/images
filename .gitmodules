@@ -3,4 +3,4 @@
 	url = https://github.com/Xynoros/build-tools.git
 [submodule "cli"]
 	path = cli
-	url = https://github.com/xynolog/cli.git
+	url = https://github.com/Xynoros/cli.git

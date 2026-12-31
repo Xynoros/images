@@ -6,7 +6,7 @@
 it asks a model for, and the reading of a PDF for its text, which it does itself. It is the
 long-running work that a request cannot wait on. It is a Rust
 service, answers for its health on port 24100, and is started by the
-[launcher](https://github.com/xynolog/cli/blob/main/README.md) (`xynolog start`) as a shared service: one worker
+[launcher](https://github.com/Xynoros/cli/blob/main/README.md) (`xynolog start`) as a shared service: one worker
 serves every knowledge base on its list at once, each apart from the others.
 
 | | |
