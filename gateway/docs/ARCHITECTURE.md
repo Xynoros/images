@@ -36,7 +36,8 @@ configuration documents among them, is the SDK's (`xynolog::types`). The
 binary embeds those three documents, and takes each bus channel's facts, the
 schema its payload is validated against among them, from the SDK
 (`xynolog::channels::CHANNEL_FACTS`).
-`xynolog_core::spec` reads them: validators by schema name, each channel's
+`xynolog_core::spec` reads them: validators by schema name, each compiled when
+it is first asked for, each channel's
 schema, and which channels are replies and which write; the registry's
 operations are the SDK's (`xynolog::bus::operation`). Its tests compile every
 schema, so a malformed spec fails

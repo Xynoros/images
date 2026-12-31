@@ -12,7 +12,7 @@ use std::ffi::OsStr;
 use std::fs::{DirEntry, File};
 use std::io::{BufRead, BufReader, Cursor, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use xynolog::service_texts::{
     archivist_layout_chosen_files_given_text_path, archivist_layout_event_file_name,
     archivist_layout_streams_conversation_path, archivist_layout_streams_principal_path,
@@ -276,7 +276,7 @@ pub struct Streams {
 
 /// What a line states that is an event: each member a stored event must have,
 /// and what it must be.
-static STATED: LazyLock<Vec<(&str, &Validator)>> =
+static STATED: LazyLock<Vec<(&str, Arc<Validator>)>> =
     LazyLock::new(|| spec().required("StoredEventResponse"));
 
 /// The event a line of the log is, or none. Whoever reads an event may count on
