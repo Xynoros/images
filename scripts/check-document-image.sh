@@ -16,9 +16,7 @@
 #      PDFium and says which one it is; and the `tesseract` program, with the
 #      data of every language packages/rust/tesseract/languages.json names.
 #
-# Run by the local-build session once every image is built, so nothing else builds
-# while it times the refusal, and by the image publish workflow before it
-# pushes.
+# check-service-image.sh runs it, in CI and before an image is published.
 set -eu
 
 SERVICE="${1:?usage: check-document-image.sh <service> <image> [runtime]}"

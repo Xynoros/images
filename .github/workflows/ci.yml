@@ -115,8 +115,9 @@ jobs:
       - name: Regenerate and compare
         run: npm run generate:model-catalogue:check
 
-  # Each image is built once in a run, and handed to the service suites' jobs
-  # as Docker saves it, an artifact for each group, kept a day.
+  # Each image is built once in a run, held to what it promises, and handed to
+  # the service suites' jobs as Docker saves it, an artifact for each group,
+  # kept a day.
   images:
     name: Build ${{ matrix.group.name }}
     needs: [checks, sdk]
@@ -150,6 +151,16 @@ jobs:
           IMAGES: ${{ matrix.group.images }}
           SDK_ARTIFACTS: ${{ runner.temp }}/sdk-artifacts
         run: make $IMAGES
+
+      # What a release holds each image to before it is published. Here it is
+      # the runner's architecture alone.
+      - name: Check what each image promises
+        env:
+          IMAGES: ${{ matrix.group.images }}
+        run: |
+          for service in $IMAGES; do
+            scripts/check-service-image.sh "$service" "$(scripts/local-image.sh "$service")" docker
+          done
 
       - name: Save the images
         env:
