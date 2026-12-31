@@ -2,7 +2,7 @@
 # image-tags.sh <service> <version> — the image a service publishes to and the
 # tags it carries, as GITHUB_OUTPUT lines:
 #
-#   image  ghcr.io/xynolog/xynolog-<service>
+#   image  ghcr.io/xynoros/xynolog-<service>
 #   tags   <image>:<version>,<image>:sha-<commit>,<image>:latest, since latest
 #          moves with each release published
 #   sha    the checkout's short commit
@@ -16,7 +16,7 @@ SERVICE="${1:?$USAGE}"
 VERSION="${2:?$USAGE}"
 test "$#" -eq 2 || { echo "$USAGE" >&2; exit 2; }
 SHA=$(git rev-parse --short HEAD)
-IMAGE="ghcr.io/xynolog/xynolog-$SERVICE"
+IMAGE="ghcr.io/xynoros/xynolog-$SERVICE"
 echo "tags=$IMAGE:$VERSION,$IMAGE:sha-$SHA,$IMAGE:latest"
 echo "image=$IMAGE"
 echo "sha=$SHA"

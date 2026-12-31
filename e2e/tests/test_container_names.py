@@ -8,11 +8,11 @@ from scripts import container_names
 
 RUNNING = """\
 ID                                    IMAGE                                  STATE
-xynolog-worker-example.org-gateway    ghcr.io/xynolog/xynolog-gateway:local  running
-xynolog-worker-local                  ghcr.io/xynolog/xynolog-worker:local   running
-xynolog-worker-cloud                  ghcr.io/xynolog/xynolog-worker:local   running
-xynolog-kb.example-smelter            ghcr.io/xynolog/xynolog-smelter:local  running
-xynolog-kb.other-smelter              ghcr.io/xynolog/xynolog-smelter:local  running
+xynolog-worker-example.org-gateway    ghcr.io/xynoros/xynolog-gateway:local  running
+xynolog-worker-local                  ghcr.io/xynoros/xynolog-worker:local   running
+xynolog-worker-cloud                  ghcr.io/xynoros/xynolog-worker:local   running
+xynolog-kb.example-smelter            ghcr.io/xynoros/xynolog-smelter:local  running
+xynolog-kb.other-smelter              ghcr.io/xynoros/xynolog-smelter:local  running
 buildkit                              builder                                running
 """
 

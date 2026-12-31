@@ -226,11 +226,11 @@ init_kb() {
     bad "xynolog init ${flags[*]} refused"; return 1
   fi
   for doc in "$dir/$STACK"/*.yaml; do
-    sed "s#\(ghcr.io/xynolog/xynolog-[a-z]*\):latest#\1:$tag#" "$doc" > "$doc.next" && mv "$doc.next" "$doc"
+    sed "s#\(ghcr.io/xynoros/xynolog-[a-z]*\):latest#\1:$tag#" "$doc" > "$doc.next" && mv "$doc.next" "$doc"
   done
-  if ! grep -q "ghcr.io/xynolog/xynolog-[a-z]*:$tag" "$dir/$STACK"/*.yaml; then
+  if ! grep -q "ghcr.io/xynoros/xynolog-[a-z]*:$tag" "$dir/$STACK"/*.yaml; then
     bad "no document in $dir/$STACK names a :$tag image"; return 1
-  elif [ "$tag" != latest ] && grep -q 'ghcr.io/xynolog/xynolog-[a-z]*:latest' "$dir/$STACK"/*.yaml; then
+  elif [ "$tag" != latest ] && grep -q 'ghcr.io/xynoros/xynolog-[a-z]*:latest' "$dir/$STACK"/*.yaml; then
     bad "a document still names a :latest image"; return 1
   else
     ok "the documents name the :$tag images"
@@ -334,8 +334,8 @@ if [ "$COMMAND" = up ]; then
   if ! WORKER_DOC=$(xynolog settings worker --path); then
     bad "the launcher named no worker document"; exit 1
   fi
-  sed "s#\(ghcr.io/xynolog/xynolog-worker\):[^[:space:]]*#\1:$IMAGES#" "$WORKER_DOC" > "$WORKER_DOC.next" && mv "$WORKER_DOC.next" "$WORKER_DOC"
-  if grep -q "image: ghcr.io/xynolog/xynolog-worker:$IMAGES\$" "$WORKER_DOC"; then
+  sed "s#\(ghcr.io/xynoros/xynolog-worker\):[^[:space:]]*#\1:$IMAGES#" "$WORKER_DOC" > "$WORKER_DOC.next" && mv "$WORKER_DOC.next" "$WORKER_DOC"
+  if grep -q "image: ghcr.io/xynoros/xynolog-worker:$IMAGES\$" "$WORKER_DOC"; then
     ok "the worker's document names :$IMAGES"
   else
     bad "the worker's document ($WORKER_DOC) does not name :$IMAGES"; exit 1
@@ -399,7 +399,7 @@ if [ ! -e "$LAUNCHER_HOME" ] || ! xynolog status --root "$KB" >/dev/null 2>&1; t
   echo "No healthy stack from up at $KB: bring one up first (tests/stack/smoke-stack.sh up)." >&2
   exit 1
 fi
-IMAGES=$(grep -ho -m1 'ghcr.io/xynolog/xynolog-gateway:[^[:space:]]*' "$KB/$KNOWLEDGE_BASE" | sed 's/.*://')
+IMAGES=$(grep -ho -m1 'ghcr.io/xynoros/xynolog-gateway:[^[:space:]]*' "$KB/$KNOWLEDGE_BASE" | sed 's/.*://')
 if [ -z "$IMAGES" ]; then
   echo "$KB/$KNOWLEDGE_BASE names no gateway image, so the images up ran cannot be read." >&2
   exit 1

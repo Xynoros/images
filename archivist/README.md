@@ -7,7 +7,7 @@ service that serves HTTP on port 24103, and the launcher starts it with `xynolog
 
 | | |
 | --- | --- |
-| Image | `ghcr.io/xynolog/xynolog-archivist` |
+| Image | `ghcr.io/xynoros/xynolog-archivist` |
 | Port | 24103 |
 | Command | `/usr/local/bin/xynolog-archivist --config /etc/xynolog/archivist.json` |
 | Code | Rust: [src](src) in this directory, and its crates [archivist-answers](../packages/rust/archivist-answers/README.md), [archivist-record](../packages/rust/archivist-record/README.md) and [archivist-staging](../packages/rust/archivist-staging/README.md) |
@@ -196,7 +196,7 @@ From the repository root:
 make archivist
 ```
 
-It is tagged `ghcr.io/xynolog/xynolog-archivist:local`. The images it is built from, the Rust
+It is tagged `ghcr.io/xynoros/xynolog-archivist:local`. The images it is built from, the Rust
 toolchain's and the one it runs on, are arguments of the Dockerfile, each named for its entry in
 [`ci-images.json`](../ci-images.json), and the publish workflow takes the same ones
 ([`scripts/image_arguments.py`](../scripts/image_arguments.py)). The

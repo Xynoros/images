@@ -7,7 +7,7 @@ the gateway's [bus](https://github.com/xynolog/protocol/blob/main/contract/EVENT
 
 | | |
 | --- | --- |
-| Image | `ghcr.io/xynolog/xynolog-dispatcher` |
+| Image | `ghcr.io/xynoros/xynolog-dispatcher` |
 | Port | 24105 (`/health`, and nothing else: everything it answers is on the bus) |
 | Command | `/usr/local/bin/xynolog-dispatcher --config /etc/xynolog/dispatcher.json` |
 | Code | Rust: [src](src) in this directory, and its crates [dispatcher-handlers](../packages/rust/dispatcher-handlers/README.md), [dispatcher-jetstream](../packages/rust/dispatcher-jetstream/README.md) and [steward](../packages/rust/steward/README.md) |
@@ -165,7 +165,7 @@ From the repository root:
 make dispatcher
 ```
 
-It is tagged `ghcr.io/xynolog/xynolog-dispatcher:local`. The images it is built from, the Rust
+It is tagged `ghcr.io/xynoros/xynolog-dispatcher:local`. The images it is built from, the Rust
 toolchain's and the one it runs on, are arguments of the Dockerfile, each named for its entry in
 [`ci-images.json`](../ci-images.json), and the publish workflow takes the same ones
 ([`scripts/image_arguments.py`](../scripts/image_arguments.py)). The
