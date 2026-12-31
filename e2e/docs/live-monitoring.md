@@ -35,7 +35,7 @@ One per container, filtered to errors and warnings. The gateway and the
 smelter are the knowledge base's, `xynolog-<kb>-<product>`, where `<kb>` is
 its did:web domain made safe for a name; a worker is the machine's,
 `xynolog-worker-<name>`, and the knowledge base's own is `local`
-([the launcher's names](https://github.com/xynolog/docs/blob/main/operator/services/OVERVIEW.md#the-launchers-names)):
+([the launcher's names](https://github.com/xynoros/docs/blob/main/operator/services/OVERVIEW.md#the-launchers-names)):
 
 ```sh
 container logs --follow xynolog-<kb>-gateway 2>&1 \

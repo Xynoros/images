@@ -36,7 +36,8 @@ configuration documents among them, is the SDK's (`xynolog::types`). The
 binary embeds those three documents, and takes each bus channel's facts, the
 schema its payload is validated against among them, from the SDK
 (`xynolog::channels::CHANNEL_FACTS`).
-`xynolog_core::spec` reads them: validators by schema name, each channel's
+`xynolog_core::spec` reads them: validators by schema name, each compiled when
+it is first asked for, each channel's
 schema, and which channels are replies and which write; the registry's
 operations are the SDK's (`xynolog::bus::operation`). Its tests compile every
 schema, so a malformed spec fails
@@ -98,7 +99,7 @@ Authentication is per route: [AUTHENTICATION.md](AUTHENTICATION.md).
 
 **In.** The gateway serves plain HTTP/1.1 on its port and terminates no TLS.
 That is done in front of it, by whatever routes clients to it
-([Deployment](https://github.com/xynolog/docs/blob/main/operator/administration/DEPLOYMENT.md), *Ingress
+([Deployment](https://github.com/xynoros/docs/blob/main/operator/administration/DEPLOYMENT.md), *Ingress
 and TLS*). Its credentials are bearer tokens, so a gateway reached from beyond
 its own host with no TLS in front gives them to the network. It sends
 `Strict-Transport-Security` on every response, which a browser honours only on
@@ -288,7 +289,7 @@ read the environment on its own behalf.
 
 ## Related Documentation
 
-- [Container Topology](https://github.com/xynolog/docs/blob/main/operator/CONTAINER-TOPOLOGY.md) - what runs where
+- [Container Topology](https://github.com/xynoros/docs/blob/main/operator/CONTAINER-TOPOLOGY.md) - what runs where
 - [Dispatcher](../../dispatcher/README.md) - the job queue, which the gateway only relays
 - [AUTHENTICATION.md](AUTHENTICATION.md) - the identity plane
 - [TESTING.md](TESTING.md) - what checks the gateway

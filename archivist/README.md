@@ -7,7 +7,7 @@ service that serves HTTP on port 24103, and the launcher starts it with `xynolog
 
 | | |
 | --- | --- |
-| Image | `ghcr.io/xynolog/xynolog-archivist` |
+| Image | `ghcr.io/xynoros/xynolog-archivist` |
 | Port | 24103 |
 | Command | `/usr/local/bin/xynolog-archivist --config /etc/xynolog/archivist.json` |
 | Code | Rust: [src](src) in this directory, and its crates [archivist-answers](../packages/rust/archivist-answers/README.md), [archivist-record](../packages/rust/archivist-record/README.md) and [archivist-staging](../packages/rust/archivist-staging/README.md) |
@@ -137,7 +137,7 @@ checksum of the content it was read from. An event file anywhere else in the kno
 the `folder` there, stops the Archivist from starting, with a message that names the file. The views
 it derives from the log go to the state volume (the document's `stateHome`), at its top; the Librarian
 reads what it needs of them over the bus. No other container mounts the state volume either. [Where a
-knowledge base lives on disk](https://github.com/xynolog/docs/blob/main/architecture/FILESYSTEM.md)
+knowledge base lives on disk](https://github.com/xynoros/docs/blob/main/architecture/FILESYSTEM.md)
 has the layout.
 
 ## When it starts
@@ -198,7 +198,7 @@ From the repository root:
 make archivist
 ```
 
-It is tagged `ghcr.io/xynolog/xynolog-archivist:local`. The images it is built from, the Rust
+It is tagged `ghcr.io/xynoros/xynolog-archivist:local`. The images it is built from, the Rust
 toolchain's and the one it runs on, are arguments of the Dockerfile, each named for its entry in
 [`ci-images.json`](../ci-images.json), and the publish workflow takes the same ones
 ([`scripts/image_arguments.py`](../scripts/image_arguments.py)). The
@@ -214,8 +214,8 @@ that names the document it cannot read.
 
 - [Librarian](../librarian) — the deliberate pair: the Archivist holds the record and answers
   *"what is there?"*; the Librarian searches it and answers *"what is relevant?"*
-- [Knowledge System](https://github.com/xynolog/docs/blob/main/architecture/KNOWLEDGE-SYSTEM.md) — the actors and the stores
-- [Where a knowledge base lives on disk](https://github.com/xynolog/docs/blob/main/architecture/FILESYSTEM.md) — the working
+- [Knowledge System](https://github.com/xynoros/docs/blob/main/architecture/KNOWLEDGE-SYSTEM.md) — the actors and the stores
+- [Where a knowledge base lives on disk](https://github.com/xynoros/docs/blob/main/architecture/FILESYSTEM.md) — the working
   tree, the event log, and what is derived from them
-- [Service catalog](https://github.com/xynolog/docs/blob/main/operator/services/OVERVIEW.md) — what it mounts and reaches, beside
+- [Service catalog](https://github.com/xynoros/docs/blob/main/operator/services/OVERVIEW.md) — what it mounts and reaches, beside
   the other services

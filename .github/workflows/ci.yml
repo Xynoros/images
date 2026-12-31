@@ -20,14 +20,13 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Every commit of a pull request is signed off by its author (the org's
-  # CONTRIBUTING.md).
+  # Every commit of a pull request is signed off by its author.
   dco:
-    uses: xynolog/.github/.github/workflows/dco.yml@b3dcbb9f9db37476c2bd259711ebaac6df777fbf
+    uses: Xynoros/.github/.github/workflows/dco.yml@93485ff5a66e5cbdfee09b08d6955184778103de
 
-  # On a push to main, the repository's labels become the org's seven.
+  # On a push to main, the repository's labels become the shared ones.
   labels:
-    uses: xynolog/.github/.github/workflows/labels.yml@74c9e842355cdb0bafd0ce23fa6f7b9cc8bf6d37
+    uses: Xynoros/.github/.github/workflows/labels.yml@93485ff5a66e5cbdfee09b08d6955184778103de
     permissions:
       issues: write
 
@@ -116,8 +115,9 @@ jobs:
       - name: Regenerate and compare
         run: npm run generate:model-catalogue:check
 
-  # Each image is built once in a run, and handed to the service suites' jobs
-  # as Docker saves it, an artifact for each group, kept a day.
+  # Each image is built once in a run, held to what it promises, and handed to
+  # the service suites' jobs as Docker saves it, an artifact for each group,
+  # kept a day.
   images:
     name: Build ${{ matrix.group.name }}
     needs: [checks, sdk]
@@ -151,6 +151,16 @@ jobs:
           IMAGES: ${{ matrix.group.images }}
           SDK_ARTIFACTS: ${{ runner.temp }}/sdk-artifacts
         run: make $IMAGES
+
+      # What a release holds each image to before it is published. Here it is
+      # the runner's architecture alone.
+      - name: Check what each image promises
+        env:
+          IMAGES: ${{ matrix.group.images }}
+        run: |
+          for service in $IMAGES; do
+            scripts/check-service-image.sh "$service" "$(scripts/local-image.sh "$service")" docker
+          done
 
       - name: Save the images
         env:

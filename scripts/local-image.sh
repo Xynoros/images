@@ -6,4 +6,4 @@ set -eu
 USAGE="usage: local-image.sh <service>"
 SERVICE="${1:?$USAGE}"
 test "$#" -eq 1 || { echo "$USAGE" >&2; exit 2; }
-echo "ghcr.io/xynolog/xynolog-$SERVICE:local"
+echo "ghcr.io/xynoros/xynolog-$SERVICE:local"

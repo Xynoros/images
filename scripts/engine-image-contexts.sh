@@ -10,10 +10,13 @@
 # job, and the build reads the FROM that names it there.
 set -euo pipefail
 
+built="$(python3 build-tools/ci-images.py --root . tag "$(jq -er '.builds | keys[0]' ci-images.json)")"
+package="${built%:*}"
+
 flags=()
 for argument in "$@"; do
   reference="${argument#*=}"
-  [[ "$reference" == ghcr.io/xynolog/ci-images:* ]] || continue
+  [[ "$reference" == "$package":* ]] || continue
   layout="$RUNNER_TEMP/ci-images/${reference##*:}"
   if [[ ! -d "$layout" ]]; then
     mkdir -p "$layout.partial"

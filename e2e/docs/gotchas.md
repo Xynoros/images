@@ -14,7 +14,7 @@ See [containers.md § IP refresh](containers.md#ip-refresh).
 
 `make build` builds every Xynolog image as a local-only `:local`
 tag — but the KB stack runs them only when its documents name them:
-`ghcr.io/xynolog/xynolog-<service>:local` for each `image` in the
+`ghcr.io/xynoros/xynolog-<service>:local` for each `image` in the
 knowledge base's stack documents, and the worker's in its own document, the file
 `xynolog settings worker --path` prints. An image still named `:latest` is
 pulled as **published**, and your local code changes are invisible.

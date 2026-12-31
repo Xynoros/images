@@ -16,9 +16,7 @@
 # The image has no shell, so what runs in it here is run by a busybox that is
 # mounted there (stage-busybox.sh).
 #
-# Run by the local-build session once every image is built, so nothing else builds
-# while it times the start, and by the image publish workflow before it
-# pushes, in a job that builds this image alone.
+# check-service-image.sh runs it, in CI and before an image is published.
 set -eu
 
 IMAGE="${1:?usage: check-gateway-image.sh <image> [runtime]}"

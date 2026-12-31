@@ -4,14 +4,14 @@
 
 **The Weaver keeps the graph in step with the record.** The record is a knowledge base's event
 log, which the [Archivist](../archivist) keeps; the graph is a graph database, Neo4j where the
-[launcher](https://github.com/xynolog/cli) runs it. The Weaver follows the recorded events that change
+[launcher](https://github.com/Xynoros/cli) runs it. The Weaver follows the recorded events that change
 what the graph holds, applies each to the graph, and says how far it has got. It is a Rust
 service that answers `/health` on port 24102, and the launcher starts it with a knowledge base's
 other services (`xynolog start`).
 
 | | |
 | --- | --- |
-| Image | `ghcr.io/xynolog/xynolog-weaver` |
+| Image | `ghcr.io/xynoros/xynolog-weaver` |
 | Port | 24102 (`/health`, and nothing else: everything it does is on the bus and in the graph) |
 | Command | `/usr/local/bin/xynolog-weaver --config /etc/xynolog/weaver.json` |
 | Code | Rust: [src](src) in this directory, and its crate [weaver-follow](../packages/rust/weaver-follow/README.md) |
@@ -188,7 +188,7 @@ From the repository root:
 make weaver
 ```
 
-It is tagged `ghcr.io/xynolog/xynolog-weaver:local`. The images it is built from, the Rust
+It is tagged `ghcr.io/xynoros/xynolog-weaver:local`. The images it is built from, the Rust
 toolchain's and the one it runs on, are arguments of the Dockerfile, each named for its entry in
 [`ci-images.json`](../ci-images.json), and the publish workflow takes the same ones
 ([`scripts/image_arguments.py`](../scripts/image_arguments.py)). The

@@ -6,12 +6,12 @@
 it asks a model for, and the reading of a PDF for its text, which it does itself. It is the
 long-running work that a request cannot wait on. It is a Rust
 service, answers for its health on port 24100, and is started by the
-[launcher](https://github.com/xynolog/cli/blob/main/README.md) (`xynolog start`) as a shared service: one worker
+[launcher](https://github.com/Xynoros/cli/blob/main/README.md) (`xynolog start`) as a shared service: one worker
 serves every knowledge base on its list at once, each apart from the others.
 
 | | |
 | --- | --- |
-| Image | `ghcr.io/xynolog/xynolog-worker` |
+| Image | `ghcr.io/xynoros/xynolog-worker` |
 | Port | 24100 (`/health`, and nothing else) |
 | Command | `/usr/local/bin/xynolog-worker --config /etc/xynolog/worker.json` |
 | Code | Rust: [src](src) in this directory, and its crates [worker-agent](../packages/rust/worker-agent/README.md), [worker-jobs](../packages/rust/worker-jobs/README.md), [pdf-text](../packages/rust/pdf-text/README.md), [pdfium-reader](../packages/rust/pdfium-reader/README.md), [tesseract](../packages/rust/tesseract/README.md) and [typst](../packages/rust/typst/README.md); and the program [pdfium](../packages/rust/pdfium/README.md) |
@@ -188,7 +188,7 @@ detection call with its items, tokens and anchoring outcomes (the `xynolog.detec
 metrics), so a run's cost, yield and precision can be queried. Its own spans and metrics
 name, as `xynolog.kb`, the knowledge base whose job it was; what a provider's driver
 counts of a generation (`xynolog.inference.*`) names none.
-See [Observability](https://github.com/xynolog/docs/blob/main/operator/administration/OBSERVABILITY.md) for the full
+See [Observability](https://github.com/xynoros/docs/blob/main/operator/administration/OBSERVABILITY.md) for the full
 inventory and where the metrics flow.
 
 ## Configuration
@@ -210,7 +210,7 @@ defaults nothing in it.
 
 It reads no configuration of a knowledge base: the launcher resolves the shared WorkerPool
 document and the Inference document of each local knowledge base on the worker's list
-([Configuration](https://github.com/xynolog/docs/blob/main/operator/administration/CONFIGURATION.md#the-worker)) into this
+([Configuration](https://github.com/xynoros/docs/blob/main/operator/administration/CONFIGURATION.md#the-workers)) into this
 document for the worker it starts, and a worker started some other way is given the same
 document.
 
@@ -224,7 +224,7 @@ Started without `--config`, with a document that does not validate, that names o
 or that has a model give a text, without the key, with a named variable unset, or, where an engine
 reads files, without a program that says which it is, it refuses to start before it dials
 anything: one line on stderr that begins `[fatal] ` and says which, and exit status 1. The
-[service catalog](https://github.com/xynolog/docs/blob/main/operator/services/OVERVIEW.md) states this beside the other
+[service catalog](https://github.com/xynoros/docs/blob/main/operator/services/OVERVIEW.md) states this beside the other
 services.
 
 `GET /health` answers once a knowledge base is confirmed, with a
@@ -343,7 +343,7 @@ From the repository root:
 make worker
 ```
 
-It is tagged `ghcr.io/xynolog/xynolog-worker:local`. The images it is built from, the Rust
+It is tagged `ghcr.io/xynoros/xynolog-worker:local`. The images it is built from, the Rust
 toolchain's and the one it runs on, are arguments of the Dockerfile, each named for its entry in
 [`ci-images.json`](../ci-images.json), and the publish workflow takes the same ones
 ([`scripts/image_arguments.py`](../scripts/image_arguments.py)). The
@@ -362,4 +362,4 @@ the document it cannot read, and the two programs that read a file.
 - [WORKER-CONTRACT.md](https://github.com/xynolog/protocol/blob/main/contract/WORKER-CONTRACT.md) — the contract every worker keeps
 - [JOBS.md](https://github.com/xynolog/protocol/blob/main/contract/JOBS.md) — the job protocol, and the dispatcher's side of it
 - [`xynolog-worker` skill](https://github.com/xynolog/sdk/blob/main/skills/xynolog-worker/SKILL.md) — building your own job-claim daemon
-- [Adding a kind of job](https://github.com/xynolog/docs/blob/main/contributor/ADDING-A-JOB.md) — the path of a new kind of job through the spec, the SDKs, the dispatcher, this service, its suite and its rules
+- [Worker behavior](https://github.com/xynoros/docs/blob/main/contributor/WORKER-BEHAVIOR.md) — making this service do a job your way, and what is left to do here for a new kind of job

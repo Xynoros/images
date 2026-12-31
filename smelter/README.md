@@ -10,7 +10,7 @@ starts it on `xynolog start`.
 
 | | |
 | --- | --- |
-| Image | `ghcr.io/xynolog/xynolog-smelter` |
+| Image | `ghcr.io/xynoros/xynolog-smelter` |
 | Port | 24101 (`/health`, and nothing else: everything it does is on the bus and in the index) |
 | Command | `/usr/local/bin/xynolog-smelter --config /etc/xynolog/smelter.json` |
 | Code | Rust: [src](src) in this directory, and its crate [smelter-follow](../packages/rust/smelter-follow/README.md) |
@@ -207,7 +207,7 @@ From the repository root:
 make smelter
 ```
 
-It is tagged `ghcr.io/xynolog/xynolog-smelter:local`. The images it is built from, the Rust
+It is tagged `ghcr.io/xynoros/xynolog-smelter:local`. The images it is built from, the Rust
 toolchain's and the one it runs on, are arguments of the Dockerfile, each named for its entry in
 [`ci-images.json`](../ci-images.json), and the publish workflow takes the same ones
 ([`scripts/image_arguments.py`](../scripts/image_arguments.py)). The

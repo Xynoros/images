@@ -52,14 +52,14 @@ elif command == "init":
     port = 4000 + 10 * count
     document.write_text(
         "kind: KnowledgeBase\\nspec:\\n  gateway:\\n"
-        "    image: ghcr.io/xynolog/xynolog-gateway:latest\\n"
+        "    image: ghcr.io/xynoros/xynolog-gateway:latest\\n"
         f"    port: {port}\\n    publicURL: http://localhost:{port}\\n"
-        "  dispatcher:\\n    image: ghcr.io/xynolog/xynolog-dispatcher:latest\\n"
+        "  dispatcher:\\n    image: ghcr.io/xynoros/xynolog-dispatcher:latest\\n"
     )
 elif command == "settings":
     document = home / f"{arguments[1]}s.yaml"
     if not document.exists():
-        document.write_text("image: ghcr.io/xynolog/xynolog-worker:previous\\nkeep: worker-setting\\n")
+        document.write_text("image: ghcr.io/xynoros/xynolog-worker:previous\\nkeep: worker-setting\\n")
     print(document)
 elif command == "start" and "--dry-run" in arguments:
     # The ports of a start's plan, a line for each container that claims some.
@@ -312,8 +312,8 @@ class SmokeStackTest(unittest.TestCase):
                 result = self.smoke("up", tag)
                 assert result.returncode == 0, result.stdout + result.stderr
                 started = self.starts()[-1]
-                assert started["worker"] == f"image: ghcr.io/xynolog/xynolog-worker:{tag}\nkeep: worker-setting\n"
-                assert f"ghcr.io/xynolog/xynolog-gateway:{tag}\n" in started["gateway"]
+                assert started["worker"] == f"image: ghcr.io/xynoros/xynolog-worker:{tag}\nkeep: worker-setting\n"
+                assert f"ghcr.io/xynoros/xynolog-gateway:{tag}\n" in started["gateway"]
                 result = self.smoke("down")
                 assert result.returncode == 0, result.stdout + result.stderr
                 self.assert_nothing_is_left()
@@ -471,7 +471,7 @@ class SmokeStackTest(unittest.TestCase):
             # A queue that reads empty is read once.
             assert self.asked_status().count(os.path.realpath(e2e["cwd"])) == 1
         for start in self.starts()[1:]:
-            assert "ghcr.io/xynolog/xynolog-gateway:0.7.1\n" in start["gateway"]
+            assert "ghcr.io/xynoros/xynolog-gateway:0.7.1\n" in start["gateway"]
         assert os.path.realpath(self.kb) not in self.stopped()
         assert self.logged("gateways.log") == ["http://localhost:4010", "http://localhost:4020"]
         assert (self.state / "launcher").exists()

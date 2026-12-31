@@ -88,7 +88,7 @@ Defaults:
   container named `xynolog-<product>` (a shared one, such as
   Ollama) or `xynolog-<kb>-<product>` (a knowledge base's, where `<kb>`
   is its did:web domain made safe for a name:
-  [the launcher's names](https://github.com/xynolog/docs/blob/main/operator/services/OVERVIEW.md#the-launchers-names)).
+  [the launcher's names](https://github.com/xynoros/docs/blob/main/operator/services/OVERVIEW.md#the-launchers-names)).
   With several knowledge bases running, a bare product matches several
   and is skipped. `worker` is every worker, `xynolog-worker-<name>`. Override
   with `--containers <comma-list>` of products or full names.

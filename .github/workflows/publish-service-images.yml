@@ -54,7 +54,7 @@ jobs:
     needs: version
     permissions:
       contents: read
-    uses: xynolog/.github/.github/workflows/release-tag.yml@8e5e3b02c34517d3f8b49645330930983d07b7ac
+    uses: Xynoros/.github/.github/workflows/release-tag.yml@93485ff5a66e5cbdfee09b08d6955184778103de
     with:
       tags: ${{ needs.version.outputs.tag }}
 
@@ -310,18 +310,12 @@ jobs:
           fi
           echo "${{ matrix.service }}: entry point and imports resolved, reached config resolution"
 
-      # The gateway image carries no source and starts within its bound.
-      - name: Check the gateway image
-        if: matrix.service == 'gateway'
-        run: scripts/check-gateway-image.sh xynolog-${{ matrix.service }}:scan docker
-
-      # The dispatcher's, the archivist's, the smelter's, the weaver's, the
-      # librarian's and the worker's images carry no source and no Node, and
-      # refuse at once without their document. The worker's has the program
-      # that opens a PDF, and the `tesseract` program with every language's data.
-      - name: Check the image of a service that only reads its document
-        if: matrix.service != 'gateway'
-        run: scripts/check-document-image.sh ${{ matrix.service }} xynolog-${{ matrix.service }}:scan docker
+      # The gateway's image carries no source and starts within its bound. Every
+      # other carries no source and no Node, and refuses at once without its
+      # document. The worker's has the program that opens a PDF, and the
+      # `tesseract` program with every language's data.
+      - name: Check what the image promises
+        run: scripts/check-service-image.sh ${{ matrix.service }} xynolog-${{ matrix.service }}:scan docker
 
       # One architecture, untagged: the manifest job names it. `dry_run` is a
       # boolean input. Comparing it to the STRING 'true' coerces both sides to
