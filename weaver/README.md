@@ -4,7 +4,7 @@
 
 **The Weaver keeps the graph in step with the record.** The record is a knowledge base's event
 log, which the [Archivist](../archivist) keeps; the graph is a graph database, Neo4j where the
-[launcher](https://github.com/xynolog/cli) runs it. The Weaver follows the recorded events that change
+[launcher](https://github.com/Xynoros/cli) runs it. The Weaver follows the recorded events that change
 what the graph holds, applies each to the graph, and says how far it has got. It is a Rust
 service that answers `/health` on port 24102, and the launcher starts it with a knowledge base's
 other services (`xynolog start`).

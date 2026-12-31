@@ -1,6 +1,6 @@
 name: CI's images
 
-# The images ci-images.json builds once, written to ghcr.io/xynolog/ci-images:
+# The images ci-images.json builds once, written to ghcr.io/xynoros/ci-images:
 # what CI's jobs run in, and what each service's image is built from. A push
 # to main writes what the package lacks, so one that changes no image asks
 # ghcr.io alone. Until it has, a job of CI's that needs a changed image builds
