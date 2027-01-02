@@ -28,6 +28,11 @@ RT="$(detect_container_runtime)"
 
 bundle="$(bash build-tools/prepare-sdk-artifacts.sh rust)"
 bash build-tools/checkout-protocol.sh "$bundle" protocol
+# The trial: the Dispatcher's suite alone is taken from another commit of Protocol's.
+trial=e0235b7efe60496ce2f680ff011429dc932a913e
+git -C protocol fetch --quiet --depth=1 origin "$trial"
+git -C protocol checkout --quiet "$trial" -- conformance/ocaml/dispatcher
+git -C protocol status --short
 
 toolchain="HARNESS_TOOLCHAIN_IMAGE=$(ci_image built harness-toolchain)"
 release="$(scripts/alpine-release.sh "${toolchain#*=}")"

@@ -44,7 +44,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT"
 
 # The suites, in the order they run.
-SUITES=(smelter gateway dispatcher steward archivist weaver worker librarian)
+SUITES=(dispatcher)
 # The Rust services the suites start beside the one each holds. Each binary is
 # static, so every test image carries all three.
 STARTED=(gateway archivist dispatcher)

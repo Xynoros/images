@@ -7,7 +7,7 @@
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-images="$(scripts/image-names.sh)"
+images="$(scripts/run-service-suites.sh --images)"
 for image in $images; do
   builder="$(scripts/rust-builder.sh "$image")"
   echo "$builder $image"
