@@ -128,14 +128,13 @@ impl Unauthorized {
 
 /// The limits the Archivist's API states: the most events one answer of a stream
 /// of each kind holds (`x-xynolog-limits`), and the characters the
-/// `Idempotency-Key` of each kind of upload may have.
+/// `Idempotency-Key` of a resource's upload may have.
 pub struct Limits {
     resource_events: usize,
     vocabulary_events: usize,
     principal_events: usize,
     conversation_events: usize,
     upload_key: RangeInclusive<usize>,
-    representation_key: RangeInclusive<usize>,
 }
 
 impl Limits {
@@ -148,34 +147,29 @@ impl Limits {
                 .and_then(|limit| usize::try_from(limit).ok())
                 .ok_or_else(|| format!("the Archivist's API states no maxEvents for get {path}"))
         };
-        let key = |path: &str| -> Result<RangeInclusive<usize>, String> {
-            let schema = document["paths"][path]["post"]["parameters"]
-                .as_array()
-                .and_then(|parameters| {
-                    parameters
-                        .iter()
-                        .find(|p| p["in"] == "header" && p["name"] == "Idempotency-Key")
-                })
-                .map(|parameter| &parameter["schema"])
-                .ok_or_else(|| {
-                    format!("the Archivist's API declares no Idempotency-Key for post {path}")
-                })?;
-            let (Some(shortest), Some(longest)) =
-                (schema["minLength"].as_u64(), schema["maxLength"].as_u64())
-            else {
-                return Err(format!(
-                    "the Archivist's API states no minLength and maxLength for post {path}'s Idempotency-Key"
-                ));
-            };
-            Ok(shortest as usize..=longest as usize)
+        let key = document["paths"]["/resources"]["post"]["parameters"]
+            .as_array()
+            .and_then(|parameters| {
+                parameters
+                    .iter()
+                    .find(|p| p["in"] == "header" && p["name"] == "Idempotency-Key")
+            })
+            .map(|parameter| &parameter["schema"])
+            .ok_or("the Archivist's API declares no Idempotency-Key for post /resources")?;
+        let (Some(shortest), Some(longest)) =
+            (key["minLength"].as_u64(), key["maxLength"].as_u64())
+        else {
+            return Err(
+                "the Archivist's API states no minLength and maxLength for post /resources's Idempotency-Key"
+                    .into(),
+            );
         };
         Ok(Limits {
             resource_events: most_events("/events/resources/{resourceId}")?,
             vocabulary_events: most_events("/events/vocabulary")?,
             principal_events: most_events("/events/principals/{principalDid}")?,
             conversation_events: most_events("/events/conversations/{conversationId}")?,
-            upload_key: key("/resources")?,
-            representation_key: key("/resources/{id}/representations")?,
+            upload_key: shortest as usize..=longest as usize,
         })
     }
 }
@@ -792,8 +786,7 @@ impl Attributed {
     }
 }
 
-/// An upload of a resource or of one more file of one, which its caller names
-/// by a key.
+/// An upload of a resource, which its caller names by a key.
 struct Sent {
     /// Who the gateway says it is from.
     principal: String,
@@ -805,7 +798,6 @@ impl Sent {
     async fn take(
         surface: &Surface,
         request: Request,
-        lengths: &RangeInclusive<usize>,
         refusals: &UploadRefusals,
     ) -> Result<Sent, Box<Response>> {
         let refused = |message: String| Err(Box::new(bad(message)));
@@ -822,6 +814,7 @@ impl Sent {
                 "The Idempotency-Key is not text: only visible ASCII characters".into(),
             );
         };
+        let lengths = &surface.limits.upload_key;
         if !lengths.contains(&key.chars().count()) {
             return refused(format!(
                 "The Idempotency-Key must be {} to {} characters",
@@ -970,7 +963,7 @@ async fn upload(State(surface): Shared, request: Request) -> Response {
         unattributed: archivist_messages_http_upload_unattributed,
         not_multipart: archivist_messages_http_upload_not_multipart,
     };
-    match Sent::take(&surface, request, &surface.limits.upload_key, &refusals).await {
+    match Sent::take(&surface, request, &refusals).await {
         Ok(sent) => recorded(&surface.archivist, sent).await,
         Err(answer) => *answer,
     }
@@ -1205,15 +1198,14 @@ async fn add_representation(
         unattributed: archivist_messages_http_representation_unattributed,
         not_multipart: archivist_messages_http_representation_not_multipart,
     };
-    let lengths = &surface.limits.representation_key;
-    match Sent::take(&surface, request, lengths, &refusals).await {
+    match Attributed::take(&surface, request, &refusals).await {
         Ok(sent) => added(&surface.archivist, &resource_id, sent).await,
         Err(answer) => *answer,
     }
 }
 
 /// Add the file an upload brings to a resource, and answer what it holds.
-async fn added(archivist: &Archivist, resource_id: &str, sent: Sent) -> Response {
+async fn added(archivist: &Archivist, resource_id: &str, sent: Attributed) -> Response {
     let no_resource = || {
         error(
             StatusCode::NOT_FOUND,

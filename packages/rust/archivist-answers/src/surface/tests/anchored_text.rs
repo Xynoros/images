@@ -3,7 +3,7 @@
 
 use super::super::{Attributed, Sent, added, recorded, said};
 use super::unread::asked;
-use super::{DRAWING, Kb, PDF, PERSON, PLACE, STROKES, by_hand, multipart, sent, upload};
+use super::{DRAWING, Kb, PDF, PERSON, PLACE, STROKES, adding, by_hand, multipart, sent, upload};
 use crate::archivist::representations;
 use crate::content::checksum;
 use crate::jobs::testing::{over, taken};
@@ -69,9 +69,8 @@ pub(super) async fn add(
     fields: &[(&str, &str)],
     text: &[u8],
 ) -> (StatusCode, Value) {
-    let sent = Sent {
+    let sent = Attributed {
         principal: sender.to_owned(),
-        key: "an addition".to_owned(),
         request: multipart(fields, &[("file", text)]),
     };
     answer(added(&kb.archivist, resource, sent).await).await
@@ -536,12 +535,7 @@ fn no_other_file_has_an_anchored_text_s_media_type() {
                     sent("b", &brings, &[("file", FIRST), ("representation", &text)]),
                 )
                 .await,
-                added(
-                    &kb.archivist,
-                    &resource,
-                    sent("an addition", &addition, &[("file", &text)]),
-                )
-                .await,
+                added(&kb.archivist, &resource, adding(&addition, &text)).await,
                 said(&kb.archivist, &conversation, turn, message).await,
             ] {
                 let why = format!("This media type is an anchored text's: {TEXT}");

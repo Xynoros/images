@@ -1,6 +1,6 @@
 //! What a file is said to be is what a read of it answers as its `Content-Type`.
 
-use super::{DRAWING, Kb, PERSON, PICTURE, PLACE, STROKES, by_hand, object, sent, upload};
+use super::{DRAWING, Kb, PERSON, PICTURE, PLACE, STROKES, adding, by_hand, object, sent, upload};
 use crate::archivist::locked;
 use crate::bus;
 use crate::surface::{added, content_of, keyed_id, recorded};
@@ -47,7 +47,7 @@ fn a_file_said_to_be_what_no_header_carries_is_not_taken() {
                 assert_eq!(answer.status(), StatusCode::BAD_REQUEST, "{format:?}");
             }
             let fields = [("storageUri", PLACE), ("format", format), ("rel", "source")];
-            let addition = sent("an addition", &fields, &[("file", STROKES)]);
+            let addition = adding(&fields, STROKES);
             let answer = added(&kb.archivist, &resource, addition).await;
             assert_eq!(answer.status(), StatusCode::BAD_REQUEST, "{format:?}");
 
