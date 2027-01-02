@@ -1,7 +1,7 @@
 //! What an upload's files were made with, as it says: read, recorded, answered,
 //! and held to when the upload is sent again.
 
-use super::{DRAWING, Kb, PERSON, PICTURE, PLACE, STROKES, by_hand, sent, upload};
+use super::{DRAWING, Kb, PERSON, PICTURE, PLACE, STROKES, adding, by_hand, sent, upload};
 use crate::archivist::representations;
 use crate::surface::{added, keyed_id, recorded};
 use axum::http::StatusCode;
@@ -79,7 +79,7 @@ fn an_added_file_is_recorded_and_answered_with_what_it_was_made_with() {
                 ("rel", "source"),
                 ("instrument", &said),
             ];
-            let addition = sent("an addition", &fields, &[("file", STROKES)]);
+            let addition = adding(&fields, STROKES);
             let answer = added(&kb.archivist, &resource, addition).await;
             assert_eq!(answer.status(), StatusCode::OK, "{said}");
             let body = body_of(answer).await;
@@ -160,7 +160,7 @@ fn a_file_made_with_what_is_no_instrument_is_refused_and_leaves_nothing() {
                 ("rel", "source"),
                 ("instrument", said),
             ];
-            let addition = sent("an addition", &drawing, &[("file", STROKES)]);
+            let addition = adding(&drawing, STROKES);
             let addition = added(&kb.archivist, &resource, addition).await;
             let further = json!([
                 { "storageUri": PLACE, "format": DRAWING, "rel": "source", "instrument": said },

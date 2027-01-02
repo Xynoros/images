@@ -234,7 +234,7 @@ client-credentials grant, kept until shortly before it expires:
 | Client calls the gateway | The gateway calls the Archivist |
 |---|---|
 | `POST /resources` | `POST /resources`, the multipart body streamed unchanged, naming the caller in `Xynolog-Principal`, with the upload's `Idempotency-Key`; the Archivist's 422 comes back as `unprocessable`, and its 409, for a file whose place is taken, as a 409 with the Archivist's message and no `code` |
-| `POST /resources/{id}/representations` | the same path, in the same way; the Archivist's 412, for an anchored text for a job or an attempt that is not the caller's, and its 400, for one whose job does not ask for it, come back with its message |
+| `POST /resources/{id}/representations` | the same path, in the same way but for the key, which it does not take; the Archivist's 412, for an anchored text for a job or an attempt that is not the caller's, and its 400, for one whose job does not ask for it, come back with its message |
 | `GET /resources/{id}`, `GET /api/resources/{id}` | `GET /resources/{id}/content`, with the client's `checksum`, `Accept`, `Range` and `If-Range` when it sends them; the 200, 206, 406 or 416 is streamed back unchanged |
 | `GET /resources/{id}/annotations` | `GET /resources/{id}/annotations`, streamed back unread |
 | `PUT /conversations/{conversationId}/turns/{turnId}`, `POST /given-texts` | the same path, the multipart body streamed unchanged, naming the caller in `Xynolog-Principal`; neither takes an `Idempotency-Key`, and the Archivist's 409, for a turn the conversation cannot take, comes back with its message |

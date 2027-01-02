@@ -13,7 +13,7 @@ mod listed;
 mod media_type;
 mod unread;
 
-use super::{Sent, added, recorded};
+use super::{Attributed, Sent, added, recorded};
 use crate::archivist::{Archivist, locked, representations, text};
 use crate::content::tests::a_directory_none_is_written_in;
 use crate::{bus, content};
@@ -288,10 +288,18 @@ fn upload_of(key: &str, fields: &[(&str, &str)], bytes: &[u8], further: &[(&str,
     sent(key, &fields, &files)
 }
 
+/// A file that holds `bytes`, to add to a resource.
+fn adding(fields: &[(&str, &str)], bytes: &[u8]) -> Attributed {
+    Attributed {
+        principal: PERSON.to_owned(),
+        request: multipart(fields, &[("file", bytes)]),
+    }
+}
+
 /// `STROKES`, to add to a resource at `uri`.
-fn addition(uri: &str) -> Sent {
+fn addition(uri: &str) -> Attributed {
     let fields = [("storageUri", uri), ("format", DRAWING), ("rel", "source")];
-    sent("an addition", &fields, &[("file", STROKES)])
+    adding(&fields, STROKES)
 }
 
 /// Run a test where file operations are done one at a time, in the order they

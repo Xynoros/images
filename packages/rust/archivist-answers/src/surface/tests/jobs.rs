@@ -8,7 +8,7 @@ use super::{
     upload,
 };
 use crate::jobs::testing::{append_after, appended, ending, over, stands, taken};
-use crate::surface::{Sent, added, recorded};
+use crate::surface::{Attributed, Sent, added, recorded};
 use crate::{bus, content::checksum};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -40,7 +40,7 @@ fn for_the_job<'a>(fields: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
     [fields, &[("jobId", JOB), ("attempt", "1")]].concat()
 }
 
-/// An upload, or one more file of a resource, that `WORKER` brings.
+/// An upload that `WORKER` brings.
 fn brought(sent: Sent) -> Sent {
     Sent {
         principal: WORKER.to_owned(),
@@ -83,11 +83,10 @@ async fn made(kb: &Kb, source: &str) -> bool {
 async fn read(kb: &Kb, resource: &str) -> bool {
     let (content, text) = (checksum(PICTURE), text());
     let fields = super::anchored_text::of(&content, &[]);
-    let sent = brought(Sent {
+    let sent = Attributed {
         principal: WORKER.to_owned(),
-        key: "a text".to_owned(),
         request: multipart(&for_the_job(&fields), &[("file", &text)]),
-    });
+    };
     added(&kb.archivist, resource, sent)
         .await
         .status()

@@ -3,7 +3,7 @@
 
 use super::anchored_text::{of, saying};
 use super::unread::{annotation, asked};
-use super::{Kb, PDF, PERSON, PICTURE, PLACE, addition, by_hand, sent as upload_sent, upload_of};
+use super::{Kb, PDF, PERSON, PICTURE, PLACE, adding, addition, by_hand, upload_of};
 use crate::surface::{added, recorded};
 use crate::{browse, content};
 use axum::http::StatusCode;
@@ -103,7 +103,7 @@ fn a_request_holds_the_view_of_its_resource_once() {
     });
     let add_text = || {
         let content = content::checksum(PICTURE);
-        let text = upload_sent("a text", &of(&content, &[]), &[("file", &saying("A"))]);
+        let text = adding(&of(&content, &[]), &saying("A"));
         most_held(async {
             sent(added(&kb.archivist, &resource, text).await);
         })

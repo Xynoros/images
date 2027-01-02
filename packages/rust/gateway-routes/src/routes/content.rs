@@ -132,7 +132,7 @@ pub async fn add_representation(
         &app,
         &principal,
         &headers,
-        ToldBy::Key(&crate::limits::limits().representation_key_length),
+        ToldBy::Itself,
         body,
         async |body, upload| app.archivist.add_representation(&id, body, upload).await,
     )
